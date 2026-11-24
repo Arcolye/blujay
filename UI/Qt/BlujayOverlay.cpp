@@ -16,6 +16,8 @@
 #include <UI/Qt/WebContentView.h>
 
 #include <QApplication>
+#include <QClipboard>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -161,6 +163,15 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
         note_tab_activated(m_window.tab_at(index));
     });
 
+    m_toast_label = new QLabel(&m_window);
+    m_toast_label->setObjectName("BlujayToast");
+    m_toast_label->setStyleSheet(QStringLiteral("#BlujayToast { background: palette(highlight); color: palette(highlighted-text); border-radius: 8px; padding: 6px 12px; }"));
+    m_toast_label->hide();
+    m_toast_timer = new QTimer(this);
+    m_toast_timer->setSingleShot(true);
+    m_toast_timer->setInterval(1500);
+    connect(m_toast_timer, &QTimer::timeout, this, [this] { hide_toast(); });
+
     // NB: The filter sees every key before the focused widget or a shortcut does, so the page never gets the toggle key.
     qApp->installEventFilter(this);
     m_window.installEventFilter(this);
@@ -245,7 +256,7 @@ void BlujayOverlay::update_hint()
     if (m_mode == Mode::Switcher)
         m_hint->setText(tr("Release Ctrl: switch · Tab / Shift+Tab: move · Ctrl+W: close tab · Esc: cancel"));
     else
-        m_hint->setText(tr("Enter: go · Ctrl+Enter: new tab · Ctrl+Tab: recent tabs · Ctrl+W: close tab · Esc: back to page"));
+        m_hint->setText(tr("Enter: go · Ctrl+Enter: new tab · Ctrl+Tab: recent tabs · Ctrl+Shift+C: copy URL · Ctrl+W: close tab · Esc: back to page"));
 }
 
 void BlujayOverlay::close()
@@ -267,6 +278,81 @@ void BlujayOverlay::toggle()
         close();
     else
         open();
+}
+
+void BlujayOverlay::copy_current_url()
+{
+    auto* tab = m_window.current_tab();
+    if (!tab || is_blank(tab->url()))
+        return;
+    auto url = qstring_from_ak_string(tab->url().serialize());
+    QGuiApplication::clipboard()->setText(url);
+    show_toast(tr("Copied %1").arg(url));
+}
+
+void BlujayOverlay::show_toast(QString const& message)
+{
+    hide_toast();
+
+    auto* tab = m_window.current_tab();
+    if (!tab || !tab->is_loaded())
+        return;
+    auto& view = tab->view();
+    m_toast_tab = tab;
+
+    auto font = m_toast_label->font();
+    QFontMetrics metrics(font);
+    auto text = metrics.elidedText(message, Qt::ElideMiddle, qMax(100, view.width() / 2));
+    static constexpr int horizontal_padding = 12;
+    static constexpr int vertical_padding = 6;
+    QSize size { metrics.horizontalAdvance(text) + 2 * horizontal_padding, metrics.height() + 2 * vertical_padding };
+    QPoint position { (view.width() - size.width()) / 2, 24 };
+
+    auto device_pixel_ratio = view.devicePixelRatioF();
+    QImage image(size * device_pixel_ratio, QImage::Format_ARGB32_Premultiplied);
+    image.setDevicePixelRatio(device_pixel_ratio);
+    image.fill(Qt::transparent);
+    {
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(palette().color(QPalette::Highlight));
+        painter.drawRoundedRect(QRectF { QPointF {}, QSizeF { size } }, 8, 8);
+        painter.setFont(font);
+        painter.setPen(palette().color(QPalette::HighlightedText));
+        painter.drawText(QRect { QPoint {}, size }, Qt::AlignCenter, text);
+    }
+
+    if (view.show_image_over_page(image, position)) {
+        m_toast_is_on_page = true;
+    } else {
+        m_toast_label->setText(text);
+        m_toast_label->adjustSize();
+        m_toast_label->move(view.mapTo(&m_window, position));
+        view.add_floating_surface(*m_toast_label);
+        m_toast_label->show();
+        m_toast_label->raise();
+    }
+    m_toast_timer->start();
+}
+
+void BlujayOverlay::hide_toast()
+{
+    m_toast_timer->stop();
+    // NB: The label goes even when its tab has gone, closed while the toast was up.
+    auto label_was_visible = m_toast_label->isVisible();
+    m_toast_label->hide();
+    if (!m_toast_tab)
+        return;
+    if (m_toast_is_on_page) {
+        m_toast_tab->view().hide_image_over_page();
+        // NB: The page's surface has room for one image, which the address of a hovered link shares with the toast.
+        m_toast_tab->update_hover_label();
+    } else if (label_was_visible) {
+        m_toast_tab->view().remove_floating_surface(*m_toast_label);
+    }
+    m_toast_tab = nullptr;
+    m_toast_is_on_page = false;
 }
 
 void BlujayOverlay::update_navigation_buttons()
@@ -631,6 +717,7 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         OpenNew,
         RecentForward,
         RecentBack,
+        CopyUrl,
     };
     auto action = Action::None;
     if (is_toggle_key(key_event))
@@ -643,6 +730,8 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         action = Action::RecentForward;
     else if (modifiers == (Qt::ControlModifier | Qt::ShiftModifier) && (key_event.key() == Qt::Key_Backtab || key_event.key() == Qt::Key_Tab))
         action = Action::RecentBack;
+    else if (modifiers == (Qt::ControlModifier | Qt::ShiftModifier) && key_event.key() == Qt::Key_C)
+        action = Action::CopyUrl;
 
     // NB: Accepting the shortcut override keeps Qt from running the menu action bound to the same key, so the key
     //     comes back as a key press, which is where it is acted on.
@@ -670,6 +759,10 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         return true;
     case Action::RecentBack:
         cycle_recent_tabs(-1);
+        return true;
+    case Action::CopyUrl:
+        if (!key_event.isAutoRepeat())
+            copy_current_url();
         return true;
     case Action::None:
         break;

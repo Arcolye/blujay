@@ -18,6 +18,7 @@ class QLabel;
 class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
+class QTimer;
 class QToolButton;
 
 namespace Ladybird {
@@ -47,6 +48,8 @@ public:
     void cycle_recent_tabs(int direction);
     void close();
     void toggle();
+    // Copies the address of the current page, and says so for a moment over the page.
+    void copy_current_url();
     bool is_open() const { return isVisible(); }
 
     // The key keyd sends for a tap of left Ctrl. F18 is xkb's XF86Launch9, which nothing else on the desktop binds.
@@ -75,6 +78,8 @@ private:
     void open_page(StringView url);
     void update_navigation_buttons();
     bool handle_overlay_key(QKeyEvent&);
+    void show_toast(QString const&);
+    void hide_toast();
 
     BrowserWindow& m_window;
     Mode m_mode { Mode::CurrentTab };
@@ -88,6 +93,13 @@ private:
     QLineEdit* m_location { nullptr };
     QListWidget* m_rows { nullptr };
     QLabel* m_hint { nullptr };
+
+    // The toast shows as an image on the page's own surface where it can, which costs the page nothing, and as a
+    // widget over the page otherwise.
+    QPointer<Tab> m_toast_tab;
+    bool m_toast_is_on_page { false };
+    QLabel* m_toast_label { nullptr };
+    QTimer* m_toast_timer { nullptr };
 };
 
 }

@@ -44,6 +44,7 @@ class TabBarButton;
 class WebContentView;
 class BrowserWindow;
 class DevToolsBanner;
+class BlujayOverlay;
 
 class ExitFullscreenButton : public QPushButton {
     Q_OBJECT
@@ -347,6 +348,7 @@ private:
     QPointer<WebContentView> m_page_cards_view;
     Vector<QPointer<Tab>> m_background_tabs_from_current_tab;
     DevToolsBanner* m_devtools_banner { nullptr };
+    BlujayOverlay* m_blujay_overlay { nullptr };
 
     QWidget* m_menu_bar_window_controls { nullptr };
     QToolButton* m_menu_bar_minimize_window_button { nullptr };

@@ -1360,7 +1360,8 @@ void Application::will_create_event_loop(Main::Arguments& arguments)
     new PNGMimeConverter;
 #endif
 #if defined(AK_OS_LINUX)
-    QGuiApplication::setDesktopFileName(QStringLiteral("org.ladybird.Ladybird"));
+    // Blujay: Its own Wayland app id, so Hyprland rules and keyd app folders can tell it apart from Ladybird.
+    QGuiApplication::setDesktopFileName(QStringLiteral("blujay"));
     Ladybird::clip_translucent_windows_that_cannot_blend();
 #endif
 #if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)

@@ -18,6 +18,7 @@
 #include <LibWebView/HistoryStore.h>
 #include <LibWebView/URL.h>
 #include <UI/Qt/Application.h>
+#include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeLayout.h>
 #include <UI/Qt/ChromeStyle.h>
@@ -461,6 +462,10 @@ BrowserWindow::BrowserWindow(Vector<URL::URL> const& initial_urls, IsPopupWindow
 
     setCentralWidget(main_widget);
     setContextMenuPolicy(Qt::PreventContextMenu);
+
+    // Blujay: The page fills the window. The tab strip and toolbar stay hidden, and the overlay stands in for them.
+    m_tabs_container->set_tab_bar_visible(false);
+    m_blujay_overlay = new BlujayOverlay(*this);
 
     // The first tab was made current before the tabs were in the window, so its focus never reached the window. Without
     // it, the window would give the focus to its first focusable widget once it is activated, rather than to the page.
@@ -1777,7 +1782,7 @@ void BrowserWindow::exit_fullscreen()
     if (!current_tab())
         return;
 
-    m_tabs_container->set_tab_bar_visible(true);
+    // Blujay: The chrome stays hidden after the page leaves full screen too.
 
     // A full-screen window is no longer maximized, so it has to ask to be maximized again. On macOS, the window is
     // zoomed again as it leaves full screen, and asking for the normal state would then unzoom it.

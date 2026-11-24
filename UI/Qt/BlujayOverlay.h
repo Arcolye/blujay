@@ -1,0 +1,93 @@
+/*
+ * Blujay: the page fills the window, and one key brings up everything else over it.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include <AK/Vector.h>
+#include <AK/kmalloc.h>
+#include <LibURL/URL.h>
+
+#include <QPointer>
+#include <QWidget>
+
+class QKeyEvent;
+class QLabel;
+class QLineEdit;
+class QListWidget;
+class QListWidgetItem;
+class QToolButton;
+
+namespace Ladybird {
+
+class BrowserWindow;
+class Tab;
+
+// Covers the whole browser window while open. Hidden, it costs nothing: the page presents straight to the compositor.
+class BlujayOverlay final : public QWidget {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    explicit BlujayOverlay(BrowserWindow&);
+    virtual ~BlujayOverlay() override;
+
+    enum class Mode : u8 {
+        // Enter acts on the current tab.
+        CurrentTab,
+        // Enter opens a new tab, as Ctrl+T does in other browsers.
+        NewTab,
+        // Ctrl+Tab: the open tabs, most recently used first. Releasing Ctrl switches to the selected one.
+        Switcher,
+    };
+
+    void open(Mode = Mode::CurrentTab);
+    // Opens the switcher, or moves through it while it is open. 1 is Ctrl+Tab, -1 is Ctrl+Shift+Tab.
+    void cycle_recent_tabs(int direction);
+    void close();
+    void toggle();
+    bool is_open() const { return isVisible(); }
+
+    // The key keyd sends for a tap of left Ctrl. F18 is xkb's XF86Launch9, which nothing else on the desktop binds.
+    static bool is_toggle_key(QKeyEvent const&);
+
+protected:
+    virtual bool eventFilter(QObject*, QEvent*) override;
+    virtual void paintEvent(QPaintEvent*) override;
+
+private:
+    enum class RowKind : u8 {
+        Go,
+        OpenTab,
+        Bookmark,
+    };
+
+    void rebuild_rows();
+    void note_tab_activated(Tab*);
+    Vector<Tab*> tabs_by_recency();
+    void update_hint();
+    void select_row(int row);
+    void move_selection(int delta);
+    void activate_selected_row(bool in_new_tab);
+    void close_selected_tab();
+    void navigate_to(URL::URL const&, bool in_new_tab);
+    void open_page(StringView url);
+    void update_navigation_buttons();
+    bool handle_overlay_key(QKeyEvent&);
+
+    BrowserWindow& m_window;
+    Mode m_mode { Mode::CurrentTab };
+    QPointer<Tab> m_tab_under_overlay;
+    // Most recently activated first. Tabs never activated, such as ones opened in the background, are not in it.
+    Vector<QPointer<Tab>> m_recent_tabs;
+
+    QToolButton* m_back_button { nullptr };
+    QToolButton* m_forward_button { nullptr };
+    QToolButton* m_reload_button { nullptr };
+    QLineEdit* m_location { nullptr };
+    QListWidget* m_rows { nullptr };
+    QLabel* m_hint { nullptr };
+};
+
+}

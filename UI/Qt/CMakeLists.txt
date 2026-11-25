@@ -19,7 +19,9 @@ add_library(ladybird_impl STATIC
     ApplicationActions.cpp
     Autocomplete.cpp
     BookmarkDialog.cpp
+    BlujayKeymap.cpp
     BlujayOverlay.cpp
+    BlujayShortcutsPage.cpp
     BookmarkStore.cpp
     BookmarkPopover.cpp
     Bookmarks.cpp

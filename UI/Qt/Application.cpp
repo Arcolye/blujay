@@ -56,6 +56,7 @@
 #include <LibWebView/WebContentPage.h>
 #include <UI/Qt/Application.h>
 #include <UI/Qt/BlujayOverlay.h>
+#include <UI/Qt/BlujayShortcutsPage.h>
 #include <UI/Qt/BookmarkDialog.h>
 #include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/ChromeLayout.h>
@@ -1323,6 +1324,10 @@ void Application::create_platform_actions()
     });
     m_web_ui_pages->register_page("version"_string, "Version"_string, [](u64 web_ui_id, WebView::IsPrivate) -> NonnullOwnPtr<WebUIPage> {
         return make<VersionPage>(web_ui_id);
+    });
+    // Blujay: about:shortcuts lists the keys Blujay adds, which the overlay's ? opens.
+    m_web_ui_pages->register_page("shortcuts"_string, "Keyboard Shortcuts"_string, [](u64 web_ui_id, WebView::IsPrivate) -> NonnullOwnPtr<WebUIPage> {
+        return make<BlujayShortcutsPage>(web_ui_id);
     });
 
     m_open_task_manager_action = Action::create("Open Task Manager"sv, ActionID::OpenTaskManager, [this]() {

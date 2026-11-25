@@ -8,6 +8,7 @@
 #include <LibURL/Parser.h>
 #include <LibWebView/URL.h>
 #include <UI/Qt/Application.h>
+#include <UI/Qt/BlujayKeymap.h>
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BookmarkStore.h>
 #include <UI/Qt/BrowserWindow.h>
@@ -66,6 +67,8 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
 {
     setObjectName("BlujayOverlay");
     setAttribute(Qt::WA_StyledBackground, false);
+    // NB: The overlay itself has the focus while single keys run commands, so that no key types into the address field.
+    setFocusPolicy(Qt::StrongFocus);
     hide();
 
     // One column, as wide as the window up to a comfortable reading width, centered.
@@ -123,7 +126,8 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     //     overlay follows the system theme.
     setStyleSheet(QStringLiteral(R"(
         #BlujayLocation { font-size: 22px; padding: 10px 14px; border-radius: 10px;
-                          border: 2px solid palette(highlight); background: palette(base); }
+                          border: 2px solid palette(mid); background: palette(base); }
+        #BlujayLocation:focus { border-color: palette(highlight); }
         #BlujayRows { font-size: 16px; border: none; background: transparent; outline: none; }
         #BlujayRows::item { padding: 7px 10px; border-radius: 8px; }
         #BlujayRows::item:selected { background: palette(highlight); color: palette(highlighted-text); }
@@ -181,7 +185,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     // A window that opens on a blank page has nothing to show but the overlay, whose address field takes the typing.
     QTimer::singleShot(0, this, [this] {
         if (auto* tab = m_window.current_tab(); tab && is_blank(tab->url()))
-            open();
+            open(Mode::CurrentTab, Focus::Address);
     });
 }
 
@@ -198,9 +202,11 @@ void BlujayOverlay::paintEvent(QPaintEvent*)
     painter.fillRect(rect(), background);
 }
 
-void BlujayOverlay::open(Mode mode)
+void BlujayOverlay::open(Mode mode, Focus focus)
 {
     m_mode = mode;
+    // A new tab has nothing to act on but the address to type, and the switcher takes its keys with Ctrl held.
+    m_is_editing = mode == Mode::NewTab || mode == Mode::Search || (mode == Mode::CurrentTab && focus == Focus::Address);
     if (!isVisible()) {
         m_tab_under_overlay = m_window.current_tab();
         if (m_tab_under_overlay)
@@ -209,6 +215,7 @@ void BlujayOverlay::open(Mode mode)
 
     m_filled_address = mode == Mode::CurrentTab ? address_of(m_tab_under_overlay) : QString {};
     m_location->setText(m_filled_address);
+    m_location->setPlaceholderText(mode == Mode::Search ? tr("Search open tabs and bookmarks") : tr("Search or enter address"));
     update_navigation_buttons();
     update_hint();
     rebuild_rows();
@@ -216,8 +223,42 @@ void BlujayOverlay::open(Mode mode)
     setGeometry(m_window.rect());
     show();
     raise();
+    if (m_is_editing) {
+        m_location->setFocus(Qt::ShortcutFocusReason);
+        m_location->selectAll();
+    } else {
+        m_location->deselect();
+        setFocus(Qt::ShortcutFocusReason);
+    }
+}
+
+void BlujayOverlay::start_editing(Mode mode, bool keep_address)
+{
+    m_mode = mode;
+    m_is_editing = true;
+    m_filled_address = keep_address ? address_of(m_tab_under_overlay) : QString {};
+    m_location->setText(m_filled_address);
+    m_location->setPlaceholderText(mode == Mode::Search ? tr("Search open tabs and bookmarks") : tr("Search or enter address"));
+    update_navigation_buttons();
+    update_hint();
+    rebuild_rows();
     m_location->setFocus(Qt::ShortcutFocusReason);
     m_location->selectAll();
+}
+
+// Esc while typing goes back to single keys, rather than all the way back to the page.
+void BlujayOverlay::stop_editing()
+{
+    m_mode = Mode::CurrentTab;
+    m_is_editing = false;
+    m_filled_address = address_of(m_tab_under_overlay);
+    m_location->setText(m_filled_address);
+    m_location->setPlaceholderText(tr("Search or enter address"));
+    m_location->deselect();
+    update_navigation_buttons();
+    update_hint();
+    rebuild_rows();
+    setFocus(Qt::OtherFocusReason);
 }
 
 void BlujayOverlay::cycle_recent_tabs(int direction)
@@ -257,8 +298,12 @@ void BlujayOverlay::update_hint()
 {
     if (m_mode == Mode::Switcher)
         m_hint->setText(tr("Release Ctrl: switch · Tab / Shift+Tab: move · Ctrl+W: close tab · Esc: cancel"));
+    else if (m_mode == Mode::Search)
+        m_hint->setText(tr("Enter: go to the selected match · Ctrl+Enter: open it in a new tab · Esc: single keys"));
+    else if (m_is_editing)
+        m_hint->setText(tr("Enter: go · Ctrl+Enter: new tab · Esc: single keys"));
     else
-        m_hint->setText(tr("Enter: go · Ctrl+Enter: new tab · Ctrl+Tab: recent tabs · Ctrl+Shift+C: copy URL · Ctrl+W: close tab · Esc: back to page"));
+        m_hint->setText(tr("L: edit address · T: new tab · /: search · W: close tab · ?: all keys · Esc: back to page"));
 }
 
 void BlujayOverlay::close()
@@ -276,7 +321,7 @@ void BlujayOverlay::close()
 
 void BlujayOverlay::edit_address()
 {
-    open(Mode::CurrentTab);
+    open(Mode::CurrentTab, Focus::Address);
 }
 
 void BlujayOverlay::toggle()
@@ -374,7 +419,7 @@ void BlujayOverlay::hide_toast()
 void BlujayOverlay::update_navigation_buttons()
 {
     auto* tab = m_tab_under_overlay.data();
-    auto has_page = tab && tab->is_loaded() && m_mode == Mode::CurrentTab;
+    auto has_page = tab && tab->is_loaded() && (m_mode == Mode::CurrentTab || m_mode == Mode::Search);
     m_back_button->setEnabled(has_page && tab->view().can_navigate_back());
     m_forward_button->setEnabled(has_page && tab->view().can_navigate_forward());
     m_reload_button->setEnabled(has_page);
@@ -415,10 +460,12 @@ void BlujayOverlay::rebuild_rows()
     m_rows->clear();
 
     auto is_switcher = m_mode == Mode::Switcher;
+    auto is_search = m_mode == Mode::Search;
     auto text = is_switcher ? QString {} : m_location->text().trimmed();
     auto current_url = m_tab_under_overlay ? qstring_from_ak_string(m_tab_under_overlay->url().serialize()) : QString {};
-    // The address of the page under the overlay, as it was filled in, filters nothing until the user types.
-    auto is_filtering = !text.isEmpty() && text != current_url;
+    // The address of the page under the overlay, as it was filled in, filters nothing until the user types. In a
+    // search, nothing is filled in, so all of the typing filters.
+    auto is_filtering = !text.isEmpty() && (is_search || text != current_url);
     auto filter = is_filtering ? text : QString {};
 
     auto add_header = [&](QString const& title) {
@@ -430,13 +477,16 @@ void BlujayOverlay::rebuild_rows()
         item->setFont(font);
     };
 
-    if (is_filtering) {
+    if (is_filtering && !is_search) {
         auto* item = new QListWidgetItem(tr("Go to “%1”").arg(text), m_rows);
         item->setData(ROW_KIND_ROLE, to_underlying(RowKind::Go));
         item->setData(ROW_URL_ROLE, text);
     }
 
     bool added_open_header = false;
+    // Single keys 1 to 9 go to the tabs numbered so, which only makes sense while nothing filters the list.
+    auto shows_numbers = !is_filtering && !is_switcher && !m_is_editing;
+    int tab_number = 0;
     for (auto* tab : tabs_by_recency()) {
         auto i = m_window.tab_index(tab);
         auto title = tab->title();
@@ -450,6 +500,14 @@ void BlujayOverlay::rebuild_rows()
         auto label = title.isEmpty() ? url : title;
         if (tab == m_tab_under_overlay)
             label = QStringLiteral("● ") + label;
+        if (shows_numbers && ++tab_number <= 9)
+            label = QStringLiteral("%1   %2").arg(tab_number).arg(label);
+        if (tab->is_pinned())
+            label += tr("  · pinned");
+        if (tab->is_loaded() && tab->view().page_mute_state() == Web::HTML::MuteState::Muted)
+            label += tr("  · muted");
+        else if (tab->is_loaded() && tab->view().tab_indicator_visible(WebView::TabIndicator::PlayingAudio))
+            label += tr("  · playing");
         auto* item = new QListWidgetItem(tab->favicon(), label, m_rows);
         item->setToolTip(url);
         item->setData(ROW_KIND_ROLE, to_underlying(RowKind::OpenTab));
@@ -476,7 +534,9 @@ void BlujayOverlay::rebuild_rows()
 
     // With a filter, Enter takes the first row; without one, it stays on the page under the overlay.
     if (is_filtering) {
-        select_row(0);
+        // NB: A search has no row for the typing itself, so its first row is the header of the first matches.
+        m_rows->setCurrentRow(-1);
+        move_selection(1);
     } else {
         m_rows->setCurrentRow(-1);
         for (int i = 0; i < m_rows->count(); ++i) {
@@ -519,6 +579,9 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
     auto text = m_location->text().trimmed();
 
     if (!item) {
+        // A search that matched nothing goes nowhere; its typing is never an address.
+        if (m_mode == Mode::Search)
+            return;
         // Nothing picked: Enter on the unchanged address reloads it, as it would in a location bar.
         if (text.isEmpty()) {
             close();
@@ -572,6 +635,175 @@ void BlujayOverlay::open_page(StringView url)
     }
 }
 
+Tab* BlujayOverlay::selected_tab() const
+{
+    auto* item = m_rows->currentItem();
+    if (!item || static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt()) != RowKind::OpenTab)
+        return nullptr;
+    return m_window.tab_at(item->data(ROW_TAB_INDEX_ROLE).toInt());
+}
+
+void BlujayOverlay::rebuild_rows_keeping_selection()
+{
+    auto row = m_rows->currentRow();
+    rebuild_rows();
+    select_row(row);
+}
+
+void BlujayOverlay::go_to_tab_number(int number)
+{
+    int seen = 0;
+    for (int row = 0; row < m_rows->count(); ++row) {
+        auto* item = m_rows->item(row);
+        if (static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt()) != RowKind::OpenTab || !item->data(ROW_TAB_INDEX_ROLE).isValid())
+            continue;
+        if (++seen == number) {
+            select_row(row);
+            activate_selected_row(false);
+            return;
+        }
+    }
+}
+
+void BlujayOverlay::toggle_bookmark()
+{
+    auto* tab = m_window.current_tab();
+    if (!tab || is_blank(tab->url()))
+        return;
+    auto& store = Application::bookmark_store();
+    auto url = tab->url();
+    if (auto existing = store.find_bookmark_by_url(url); existing.has_value()) {
+        auto id = existing->id;
+        store.remove_item(id);
+        show_toast(tr("Bookmark removed"));
+        return;
+    }
+    auto title = tab->title();
+    store.add_bookmark(url, title.isEmpty() ? Optional<String> {} : Optional<String> { ak_string_from_qstring(title) }, {});
+    show_toast(tr("Bookmarked ★"));
+}
+
+void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
+{
+    auto* tab = m_window.current_tab();
+    auto has_page = tab && tab->is_loaded();
+
+    switch (binding.command) {
+    case BlujayCommand::EditAddress:
+        start_editing(Mode::CurrentTab, true);
+        return;
+    case BlujayCommand::NewTabAddress:
+        start_editing(Mode::NewTab, false);
+        return;
+    case BlujayCommand::Search:
+        start_editing(Mode::Search, false);
+        return;
+    case BlujayCommand::CloseTab:
+        close_selected_tab();
+        return;
+    case BlujayCommand::ReopenClosedTab:
+        close();
+        Application::the().reopen_recently_closed_tab(&m_window);
+        return;
+    case BlujayCommand::Reload:
+    case BlujayCommand::HardReload:
+        close();
+        if (has_page)
+            tab->view().reload(binding.command == BlujayCommand::HardReload ? WebView::BypassCache::Yes : WebView::BypassCache::No);
+        return;
+    case BlujayCommand::CopyUrl:
+        close();
+        copy_current_url();
+        return;
+    case BlujayCommand::FindInPage:
+        close();
+        m_window.show_find_in_page();
+        return;
+    case BlujayCommand::ToggleBookmark:
+        close();
+        toggle_bookmark();
+        return;
+    case BlujayCommand::History:
+        open_page("about:history"sv);
+        return;
+    case BlujayCommand::Downloads:
+        open_page("about:downloads"sv);
+        return;
+    case BlujayCommand::Settings:
+        open_page("about:settings"sv);
+        return;
+    case BlujayCommand::NewWindow:
+    case BlujayCommand::NewPrivateWindow:
+        close();
+        Application::the().open_new_window(binding.command == BlujayCommand::NewPrivateWindow ? WebView::IsPrivate::Yes : WebView::IsPrivate::No);
+        return;
+    case BlujayCommand::ZoomIn:
+    case BlujayCommand::ZoomOut:
+    case BlujayCommand::ResetZoom:
+        close();
+        if (!has_page)
+            return;
+        if (binding.command == BlujayCommand::ZoomIn)
+            tab->view().zoom_in();
+        else if (binding.command == BlujayCommand::ZoomOut)
+            tab->view().zoom_out();
+        else
+            tab->view().reset_zoom();
+        return;
+    case BlujayCommand::Back:
+        if (m_back_button->isEnabled())
+            m_back_button->click();
+        return;
+    case BlujayCommand::Forward:
+        if (m_forward_button->isEnabled())
+            m_forward_button->click();
+        return;
+    case BlujayCommand::SelectNext:
+        move_selection(1);
+        return;
+    case BlujayCommand::SelectPrevious:
+        move_selection(-1);
+        return;
+    case BlujayCommand::SelectPageDown:
+        move_selection(8);
+        return;
+    case BlujayCommand::SelectPageUp:
+        move_selection(-8);
+        return;
+    case BlujayCommand::Activate:
+        activate_selected_row(ctrl);
+        return;
+    case BlujayCommand::GoToTab:
+        go_to_tab_number(binding.argument);
+        return;
+    case BlujayCommand::ToggleMute:
+        if (auto* selected = selected_tab(); selected && selected->is_loaded()) {
+            selected->view().toggle_page_mute_state();
+            // NB: The page mutes in another process, and the view hears that it did a moment later.
+            QTimer::singleShot(150, this, [this] {
+                if (isVisible())
+                    rebuild_rows_keeping_selection();
+            });
+        }
+        return;
+    case BlujayCommand::TogglePin:
+        if (auto* selected = selected_tab()) {
+            if (selected->is_pinned())
+                m_window.unpin_tab(*selected);
+            else
+                m_window.pin_tab(*selected);
+            rebuild_rows_keeping_selection();
+        }
+        return;
+    case BlujayCommand::ShowShortcuts:
+        open_page("about:shortcuts"sv);
+        return;
+    case BlujayCommand::Close:
+        close();
+        return;
+    }
+}
+
 void BlujayOverlay::close_selected_tab()
 {
     auto* item = m_rows->currentItem();
@@ -605,10 +837,13 @@ void BlujayOverlay::refresh_after_tab_change()
             current->view().add_floating_surface(*this);
         // NB: The address filled in was the page's, which would filter the list once it is another page's. What the
         //     user typed stays.
-        if (m_mode == Mode::CurrentTab && m_location->text() == m_filled_address) {
+        // NB: An empty field the user is about to type a search into stays empty.
+        auto is_empty_search = m_is_editing && m_filled_address.isEmpty();
+        if (m_mode == Mode::CurrentTab && m_location->text() == m_filled_address && !is_empty_search) {
             m_filled_address = address_of(current);
             m_location->setText(m_filled_address);
-            m_location->selectAll();
+            if (m_is_editing)
+                m_location->selectAll();
         }
         update_navigation_buttons();
     }
@@ -624,7 +859,10 @@ void BlujayOverlay::refresh_after_tab_change()
 
 void BlujayOverlay::reclaim_focus()
 {
-    m_location->setFocus(Qt::OtherFocusReason);
+    if (m_is_editing)
+        m_location->setFocus(Qt::OtherFocusReason);
+    else
+        setFocus(Qt::OtherFocusReason);
 }
 
 // The keys handle_overlay_key() takes, some of which are also bound to menu actions, such as Ctrl+W.
@@ -662,7 +900,10 @@ bool BlujayOverlay::handle_overlay_key(QKeyEvent& event)
 
     switch (event.key()) {
     case Qt::Key_Escape:
-        close();
+        if (m_is_editing)
+            stop_editing();
+        else
+            close();
         return true;
     case Qt::Key_Down:
         move_selection(1);
@@ -770,6 +1011,7 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         Toggle,
         OpenCurrent,
         OpenNew,
+        OpenSearch,
         RecentForward,
         RecentBack,
         CopyUrl,
@@ -781,6 +1023,9 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         action = Action::OpenCurrent;
     else if (modifiers == Qt::ControlModifier && key_event.key() == Qt::Key_T)
         action = Action::OpenNew;
+    // NB: / takes Shift on some layouts, such as German, where it is Shift+7.
+    else if ((modifiers & ~Qt::ShiftModifier) == Qt::ControlModifier && key_event.key() == Qt::Key_Slash)
+        action = Action::OpenSearch;
     else if (modifiers == Qt::ControlModifier && key_event.key() == Qt::Key_Tab)
         action = Action::RecentForward;
     else if (modifiers == (Qt::ControlModifier | Qt::ShiftModifier) && (key_event.key() == Qt::Key_Backtab || key_event.key() == Qt::Key_Tab))
@@ -790,8 +1035,12 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
 
     // NB: Accepting the shortcut override keeps Qt from running the menu action bound to the same key, so the key
     //     comes back as a key press, which is where it is acted on.
+    // While single keys run commands, the overlay answers every key it has a command for, before any menu shortcut.
+    auto is_command_key = isVisible() && !m_is_editing && m_mode != Mode::Switcher && (widget == this || isAncestorOf(widget));
+    auto command = is_command_key ? blujay_binding_for(key_event) : Optional<BlujayBinding const&> {};
+
     if (type == QEvent::ShortcutOverride) {
-        if (action != Action::None || (isVisible() && object == m_location && is_overlay_key(key_event))) {
+        if (action != Action::None || command.has_value() || (isVisible() && (widget == this || isAncestorOf(widget)) && is_overlay_key(key_event))) {
             event->accept();
             return true;
         }
@@ -804,7 +1053,10 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
             toggle();
         return true;
     case Action::OpenCurrent:
-        open(Mode::CurrentTab);
+        open(Mode::CurrentTab, Focus::Address);
+        return true;
+    case Action::OpenSearch:
+        open(Mode::Search);
         return true;
     case Action::OpenNew:
         open(Mode::NewTab);
@@ -823,9 +1075,19 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         break;
     }
 
-    if (isVisible() && object == m_location)
-        return handle_overlay_key(key_event);
-    return false;
+    if (!isVisible() || !(widget == this || isAncestorOf(widget)))
+        return false;
+
+    if (is_command_key) {
+        if (command.has_value()) {
+            run_command(*command, modifiers & Qt::ControlModifier);
+            return true;
+        }
+        // A key that has no command does nothing, rather than reaching the page or a menu. Chords with Ctrl, such as
+        // Ctrl+Q, still do what they always do.
+        return !(modifiers & Qt::ControlModifier);
+    }
+    return handle_overlay_key(key_event);
 }
 
 }

@@ -34,6 +34,7 @@ set(ABOUT_PAGES
     licenses.html
     newtab.html
     settings.html
+    shortcuts.html
     support.html
     version.html
     webui.css

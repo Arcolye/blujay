@@ -24,6 +24,7 @@ class QToolButton;
 namespace Ladybird {
 
 class BrowserWindow;
+struct BlujayBinding;
 class Tab;
 
 // Covers the whole browser window while open. Hidden, it costs nothing: the page presents straight to the compositor.
@@ -41,9 +42,17 @@ public:
         NewTab,
         // Ctrl+Tab: the open tabs, most recently used first. Releasing Ctrl switches to the selected one.
         Switcher,
+        // /: the typing only finds open tabs and bookmarks, and Enter goes to the selected one. It is never an address.
+        Search,
     };
 
-    void open(Mode = Mode::CurrentTab);
+    // Where the keys go once the overlay is up: to single-key commands, or to the address field.
+    enum class Focus : u8 {
+        Commands,
+        Address,
+    };
+
+    void open(Mode = Mode::CurrentTab, Focus = Focus::Commands);
     // Opens the switcher, or moves through it while it is open. 1 is Ctrl+Tab, -1 is Ctrl+Shift+Tab.
     void cycle_recent_tabs(int direction);
     void close();
@@ -82,6 +91,13 @@ private:
     void open_page(StringView url);
     void update_navigation_buttons();
     bool handle_overlay_key(QKeyEvent&);
+    void run_command(BlujayBinding const&, bool ctrl);
+    void start_editing(Mode, bool keep_address);
+    void stop_editing();
+    Tab* selected_tab() const;
+    void go_to_tab_number(int number);
+    void toggle_bookmark();
+    void rebuild_rows_keeping_selection();
     void show_toast(QString const&);
     void hide_toast();
     // Follows the window to whichever tab is current now, after a tab closed or another became current.
@@ -92,6 +108,8 @@ private:
 
     BrowserWindow& m_window;
     Mode m_mode { Mode::CurrentTab };
+    // Whether keys type into the address field, rather than run single-key commands.
+    bool m_is_editing { false };
     QPointer<Tab> m_tab_under_overlay;
     // The address the overlay filled in for the page under it. Until the user changes it, it filters nothing.
     QString m_filled_address;

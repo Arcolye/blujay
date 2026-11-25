@@ -1,0 +1,169 @@
+/*
+ * Blujay: the keys the overlay answers, in one table that the overlay acts on and about:shortcuts lists.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#include <AK/Array.h>
+#include <AK/JsonArray.h>
+#include <AK/JsonObject.h>
+#include <UI/Qt/BlujayKeymap.h>
+
+#include <QKeyEvent>
+
+namespace Ladybird {
+
+// NB: In `keys`, the keys to press together are separated by spaces.
+static constexpr auto s_command_bindings = to_array<BlujayBinding>({
+    { Qt::Key_L, Qt::NoModifier, BlujayCommand::EditAddress, 0, "L"sv, "Edit the address of this page"sv },
+    { Qt::Key_T, Qt::NoModifier, BlujayCommand::NewTabAddress, 0, "T"sv, "Type an address or search for a new tab"sv },
+    { Qt::Key_Slash, Qt::NoModifier, BlujayCommand::Search, 0, "/"sv, "Search open tabs and bookmarks"sv },
+    { Qt::Key_W, Qt::NoModifier, BlujayCommand::CloseTab, 0, "W"sv, "Close the selected tab, and stay in the overlay"sv },
+    { Qt::Key_T, Qt::ShiftModifier, BlujayCommand::ReopenClosedTab, 0, "Shift T"sv, "Reopen the last closed tab"sv },
+    { Qt::Key_R, Qt::NoModifier, BlujayCommand::Reload, 0, "R"sv, "Reload"sv },
+    { Qt::Key_R, Qt::ShiftModifier, BlujayCommand::HardReload, 0, "Shift R"sv, "Reload, bypassing the cache"sv },
+    { Qt::Key_F5, Qt::NoModifier, BlujayCommand::Reload, 0, {}, {} },
+    { Qt::Key_C, Qt::NoModifier, BlujayCommand::CopyUrl, 0, "C"sv, "Copy the address of this page"sv },
+    { Qt::Key_F, Qt::NoModifier, BlujayCommand::FindInPage, 0, "F"sv, "Find in page"sv },
+    { Qt::Key_D, Qt::NoModifier, BlujayCommand::ToggleBookmark, 0, "D"sv, "Bookmark this page, or remove its bookmark"sv },
+    { Qt::Key_H, Qt::NoModifier, BlujayCommand::History, 0, "H"sv, "History"sv },
+    { Qt::Key_J, Qt::NoModifier, BlujayCommand::Downloads, 0, "J"sv, "Downloads"sv },
+    { Qt::Key_Comma, Qt::NoModifier, BlujayCommand::Settings, 0, ","sv, "Settings"sv },
+    { Qt::Key_N, Qt::NoModifier, BlujayCommand::NewWindow, 0, "N"sv, "New window"sv },
+    { Qt::Key_N, Qt::ShiftModifier, BlujayCommand::NewPrivateWindow, 0, "Shift N"sv, "New private window"sv },
+    { Qt::Key_Plus, Qt::NoModifier, BlujayCommand::ZoomIn, 0, "+"sv, "Zoom in"sv },
+    { Qt::Key_Equal, Qt::NoModifier, BlujayCommand::ZoomIn, 0, {}, {} },
+    { Qt::Key_Minus, Qt::NoModifier, BlujayCommand::ZoomOut, 0, "-"sv, "Zoom out"sv },
+    { Qt::Key_0, Qt::NoModifier, BlujayCommand::ResetZoom, 0, "0"sv, "Reset zoom"sv },
+    { Qt::Key_Left, Qt::NoModifier, BlujayCommand::Back, 0, "←"sv, "Back"sv },
+    { Qt::Key_Right, Qt::NoModifier, BlujayCommand::Forward, 0, "→"sv, "Forward"sv },
+    { Qt::Key_Down, Qt::NoModifier, BlujayCommand::SelectNext, 0, "↓"sv, "Select the next row"sv },
+    { Qt::Key_Up, Qt::NoModifier, BlujayCommand::SelectPrevious, 0, "↑"sv, "Select the previous row"sv },
+    { Qt::Key_Tab, Qt::NoModifier, BlujayCommand::SelectNext, 0, {}, {} },
+    { Qt::Key_Backtab, Qt::ShiftModifier, BlujayCommand::SelectPrevious, 0, {}, {} },
+    { Qt::Key_PageDown, Qt::NoModifier, BlujayCommand::SelectPageDown, 0, {}, {} },
+    { Qt::Key_PageUp, Qt::NoModifier, BlujayCommand::SelectPageUp, 0, {}, {} },
+    { Qt::Key_Return, Qt::NoModifier, BlujayCommand::Activate, 0, "Enter"sv, "Go to the selected tab or bookmark"sv },
+    { Qt::Key_Enter, Qt::KeypadModifier, BlujayCommand::Activate, 0, {}, {} },
+    { Qt::Key_1, Qt::NoModifier, BlujayCommand::GoToTab, 1, "1–9"sv, "Go to the tab with that number in the list"sv },
+    { Qt::Key_2, Qt::NoModifier, BlujayCommand::GoToTab, 2, {}, {} },
+    { Qt::Key_3, Qt::NoModifier, BlujayCommand::GoToTab, 3, {}, {} },
+    { Qt::Key_4, Qt::NoModifier, BlujayCommand::GoToTab, 4, {}, {} },
+    { Qt::Key_5, Qt::NoModifier, BlujayCommand::GoToTab, 5, {}, {} },
+    { Qt::Key_6, Qt::NoModifier, BlujayCommand::GoToTab, 6, {}, {} },
+    { Qt::Key_7, Qt::NoModifier, BlujayCommand::GoToTab, 7, {}, {} },
+    { Qt::Key_8, Qt::NoModifier, BlujayCommand::GoToTab, 8, {}, {} },
+    { Qt::Key_9, Qt::NoModifier, BlujayCommand::GoToTab, 9, {}, {} },
+    { Qt::Key_M, Qt::NoModifier, BlujayCommand::ToggleMute, 0, "M"sv, "Mute or unmute the selected tab"sv },
+    { Qt::Key_P, Qt::NoModifier, BlujayCommand::TogglePin, 0, "P"sv, "Pin or unpin the selected tab"sv },
+    { Qt::Key_Question, Qt::NoModifier, BlujayCommand::ShowShortcuts, 0, "?"sv, "This list of keyboard shortcuts"sv },
+    { Qt::Key_Escape, Qt::NoModifier, BlujayCommand::Close, 0, "Esc"sv, "Back to the page"sv },
+});
+
+ReadonlySpan<BlujayBinding> blujay_command_bindings()
+{
+    return s_command_bindings;
+}
+
+// Symbols such as ? and + take Shift on some layouts and not on others, so their Shift is not part of the key.
+static bool is_letter_key(int key)
+{
+    return key >= Qt::Key_A && key <= Qt::Key_Z;
+}
+
+Optional<BlujayBinding const&> blujay_binding_for(QKeyEvent const& event)
+{
+    auto key = event.key();
+    auto modifiers = event.modifiers() & (Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier | Qt::KeypadModifier);
+    for (auto const& binding : s_command_bindings) {
+        if (binding.key != key)
+            continue;
+        auto wanted = binding.modifiers;
+        auto pressed = modifiers;
+        if (!is_letter_key(key) && key != Qt::Key_Backtab) {
+            wanted &= ~Qt::ShiftModifier;
+            pressed &= ~Qt::ShiftModifier;
+        }
+        // NB: Keys on the keypad, other than its Enter, mean the same as the ones on the main keyboard.
+        if (!(wanted & Qt::KeypadModifier))
+            pressed &= ~Qt::KeypadModifier;
+        if (wanted == pressed)
+            return binding;
+    }
+    return {};
+}
+
+struct ListedShortcut {
+    StringView keys;
+    StringView description;
+};
+
+// Keys that work while looking at the page, outside the overlay.
+static constexpr auto s_page_shortcuts = to_array<ListedShortcut>({
+    { "Ctrl"sv, "Tap to open or close the overlay (keyd sends F18)"sv },
+    { "Ctrl L"sv, "Edit the address of this page"sv },
+    { "Ctrl T"sv, "Type an address or search for a new tab"sv },
+    { "Ctrl /"sv, "Search open tabs and bookmarks"sv },
+    { "Ctrl Tab"sv, "Recent tabs: keep holding Ctrl and press Tab to move, let go to switch"sv },
+    { "Ctrl Shift Tab"sv, "Recent tabs, starting from the least recent"sv },
+    { "Ctrl Shift C"sv, "Copy the address of this page"sv },
+    { "Ctrl Click"sv, "Open a link in a background tab (so does a middle click)"sv },
+    { "Ctrl Shift Click"sv, "Open a link in a new tab, and go to it"sv },
+});
+
+// Keys that work while typing in the overlay's address field.
+static constexpr auto s_address_shortcuts = to_array<ListedShortcut>({
+    { "Enter"sv, "Go to the selected row: the address, a tab or a bookmark"sv },
+    { "Ctrl Enter"sv, "The same, in a new tab"sv },
+    { "↑ ↓"sv, "Select a row"sv },
+    { "Esc"sv, "Stop typing, and use single keys again"sv },
+});
+
+static JsonArray keys_as_json(StringView keys)
+{
+    JsonArray array;
+    keys.for_each_split_view(' ', SplitBehavior::Nothing, [&](StringView key) {
+        array.must_append(MUST(String::from_utf8(key)));
+    });
+    return array;
+}
+
+static JsonObject section_as_json(StringView title, StringView description, JsonArray shortcuts)
+{
+    JsonObject section;
+    section.set("title"sv, MUST(String::from_utf8(title)));
+    section.set("description"sv, MUST(String::from_utf8(description)));
+    section.set("shortcuts"sv, move(shortcuts));
+    return section;
+}
+
+static JsonObject shortcut_as_json(StringView keys, StringView description)
+{
+    JsonObject shortcut;
+    shortcut.set("keys"sv, keys_as_json(keys));
+    shortcut.set("description"sv, MUST(String::from_utf8(description)));
+    return shortcut;
+}
+
+JsonValue blujay_shortcuts_as_json()
+{
+    JsonArray command_shortcuts;
+    for (auto const& binding : s_command_bindings) {
+        if (!binding.keys.is_empty())
+            command_shortcuts.must_append(shortcut_as_json(binding.keys, binding.description));
+    }
+    JsonArray page_shortcuts;
+    for (auto const& shortcut : s_page_shortcuts)
+        page_shortcuts.must_append(shortcut_as_json(shortcut.keys, shortcut.description));
+    JsonArray address_shortcuts;
+    for (auto const& shortcut : s_address_shortcuts)
+        address_shortcuts.must_append(shortcut_as_json(shortcut.keys, shortcut.description));
+
+    JsonArray sections;
+    sections.must_append(section_as_json("In the overlay"sv, "Tap Ctrl, then one key. Most are the letter of the Ctrl shortcut that does the same: tap Ctrl, then W, is Ctrl+W."sv, move(command_shortcuts)));
+    sections.must_append(section_as_json("On the page"sv, {}, move(page_shortcuts)));
+    sections.must_append(section_as_json("Typing in the address field"sv, {}, move(address_shortcuts)));
+    return sections;
+}
+
+}

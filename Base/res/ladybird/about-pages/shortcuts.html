@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="color-scheme" content="light dark" />
+        <title>Keyboard Shortcuts</title>
+        <link rel="icon" type="image/png" href="resource://icons/48x48/app-browser.png" />
+        <link rel="stylesheet" type="text/css" href="resource://ladybird/ladybird.css" />
+        <link rel="stylesheet" type="text/css" href="resource://ladybird/about-pages/webui.css" />
+        <style>
+            .section-description {
+                color: var(--muted);
+                margin: -4px 4px 10px;
+            }
+
+            .card-body {
+                padding: 6px 20px;
+            }
+
+            .shortcut {
+                display: flex;
+                align-items: baseline;
+                gap: 16px;
+                padding: 9px 0;
+                border-bottom: 1px solid var(--separator-soft);
+            }
+
+            .shortcut:last-child {
+                border-bottom: none;
+            }
+
+            .keys {
+                flex: 0 0 150px;
+                display: flex;
+                flex-wrap: wrap;
+                gap: 4px;
+            }
+
+            kbd {
+                display: inline-block;
+                min-width: 1.6em;
+                padding: 2px 7px;
+                border: 1px solid var(--edge);
+                border-bottom-width: 2px;
+                border-radius: 6px;
+                background-color: var(--tile);
+                color: var(--text);
+                font: inherit;
+                font-size: 13px;
+                text-align: center;
+            }
+
+            .description {
+                flex: 1;
+                color: var(--body);
+            }
+        </style>
+    </head>
+    <body>
+        <header>
+            <h1>Keyboard Shortcuts</h1>
+        </header>
+        <div id="sections"></div>
+
+        <script type="module">
+            function element(tag, className, text) {
+                const node = document.createElement(tag);
+                if (className) node.className = className;
+                if (text) node.textContent = text;
+                return node;
+            }
+
+            function renderShortcuts(sections) {
+                const container = document.querySelector("#sections");
+                container.replaceChildren();
+
+                for (const section of sections) {
+                    container.append(element("h2", "card-title", section.title));
+                    if (section.description) container.append(element("p", "section-description", section.description));
+
+                    const card = element("div", "card");
+                    const body = element("div", "card-body");
+                    for (const shortcut of section.shortcuts) {
+                        const row = element("div", "shortcut");
+                        const keys = element("div", "keys");
+                        for (const key of shortcut.keys) keys.append(element("kbd", null, key));
+                        row.append(keys, element("div", "description", shortcut.description));
+                        body.append(row);
+                    }
+                    card.append(body);
+                    container.append(card);
+                }
+            }
+
+            document.addEventListener("WebUILoaded", () => {
+                ladybird.sendMessage("loadShortcuts");
+            });
+
+            document.addEventListener("WebUIMessage", event => {
+                if (event.detail.name === "renderShortcuts") {
+                    renderShortcuts(event.detail.data);
+                }
+            });
+        </script>
+    </body>
+</html>

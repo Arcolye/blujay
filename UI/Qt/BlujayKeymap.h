@@ -1,0 +1,74 @@
+/*
+ * Blujay: the keys the overlay answers, in one table that the overlay acts on and about:shortcuts lists.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include <AK/JsonValue.h>
+#include <AK/Optional.h>
+#include <AK/Span.h>
+#include <AK/StringView.h>
+
+#include <Qt>
+
+class QKeyEvent;
+
+namespace Ladybird {
+
+// What a single key does while the overlay is up and its address field is not being edited. Most follow the letter of
+// the Ctrl shortcut that does the same thing, as the overlay is opened by tapping Ctrl: tap Ctrl, then W, is Ctrl+W.
+enum class BlujayCommand : u8 {
+    NewTabAddress,
+    EditAddress,
+    Search,
+    CloseTab,
+    ReopenClosedTab,
+    Reload,
+    HardReload,
+    CopyUrl,
+    FindInPage,
+    ToggleBookmark,
+    History,
+    Downloads,
+    Settings,
+    NewWindow,
+    NewPrivateWindow,
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
+    Back,
+    Forward,
+    SelectNext,
+    SelectPrevious,
+    SelectPageDown,
+    SelectPageUp,
+    Activate,
+    GoToTab,
+    ToggleMute,
+    TogglePin,
+    ShowShortcuts,
+    Close,
+};
+
+struct BlujayBinding {
+    int key { 0 };
+    // Exactly the modifiers the key is pressed with, other than Ctrl, which is ignored: Ctrl+W does what W does.
+    Qt::KeyboardModifiers modifiers { Qt::NoModifier };
+    BlujayCommand command;
+    // Which tab GoToTab goes to, counting from 1.
+    int argument { 0 };
+    // How about:shortcuts shows the key, one entry per key to press together. Empty for a second key that does the same
+    // as a listed one, such as = for +.
+    StringView keys;
+    StringView description;
+};
+
+ReadonlySpan<BlujayBinding> blujay_command_bindings();
+Optional<BlujayBinding const&> blujay_binding_for(QKeyEvent const&);
+
+// Every key Blujay adds, by where it works, for about:shortcuts.
+JsonValue blujay_shortcuts_as_json();
+
+}

@@ -6,6 +6,8 @@
 
 #include <AK/TypeCasts.h>
 #include <LibURL/Parser.h>
+#include <LibWebView/Autocomplete.h>
+#include <LibWebView/AutocompleteService.h>
 #include <LibWebView/URL.h>
 #include <UI/Qt/Application.h>
 #include <UI/Qt/BlujayKeymap.h>
@@ -25,6 +27,8 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPainter>
+#include <QPixmap>
+#include <QSet>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -156,7 +160,13 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     connect(bookmarks_button, &QToolButton::clicked, this, [this] { open_page("about:bookmarks"sv); });
     connect(settings_button, &QToolButton::clicked, this, [this] { open_page("about:settings"sv); });
 
-    connect(m_location, &QLineEdit::textEdited, this, [this] { rebuild_rows(); });
+    connect(m_location, &QLineEdit::textEdited, this, [this] {
+        rebuild_rows();
+        query_history();
+    });
+    m_history_client_id = Application::the().autocomplete_service().register_client([this](auto query_id, auto suggestions) {
+        did_receive_history(query_id, AK::move(suggestions));
+    });
     connect(m_rows, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         m_rows->setCurrentItem(item);
         activate_selected_row(QApplication::keyboardModifiers() & Qt::ControlModifier);
@@ -190,6 +200,57 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
 BlujayOverlay::~BlujayOverlay()
 {
     qApp->removeEventFilter(this);
+    Application::the().autocomplete_service().unregister_client(m_history_client_id);
+}
+
+void BlujayOverlay::query_history()
+{
+    auto& service = Application::the().autocomplete_service();
+    auto text = m_location->text().trimmed();
+    if (m_mode == Mode::Switcher || text.isEmpty()) {
+        service.cancel(m_history_client_id);
+        return;
+    }
+    m_pending_history_query = text;
+    service.query(m_history_client_id, ++m_history_query_id, ak_string_from_qstring(text), WebView::default_autocomplete_suggestion_limit);
+}
+
+static QIcon icon_from_png(Optional<ByteBuffer> const& png)
+{
+    if (!png.has_value() || png->is_empty())
+        return {};
+    QPixmap pixmap;
+    if (!pixmap.loadFromData(png->data(), png->size(), "PNG"))
+        return {};
+    return QIcon { pixmap };
+}
+
+void BlujayOverlay::did_receive_history(u64 query_id, Vector<WebView::AutocompleteSuggestion> suggestions)
+{
+    // NB: Matches for typing that has changed since are dropped; the ones for the newest typing are on their way.
+    if (query_id != m_history_query_id)
+        return;
+
+    m_history.clear();
+    for (auto& suggestion : suggestions) {
+        Optional<URL::URL> url;
+        if (suggestion.source == WebView::AutocompleteSuggestionSource::History)
+            url = URL::Parser::basic_parse(suggestion.text);
+        // NB: A learned row holds the address as the user typed it, such as "github.com".
+        else if (suggestion.source == WebView::AutocompleteSuggestionSource::Adaptive)
+            url = WebView::sanitize_url(suggestion.text);
+        if (!url.has_value())
+            continue;
+        auto address = qstring_from_ak_string(url->serialize());
+        if (any_of(m_history, [&](auto const& row) { return row.url == address; }))
+            continue;
+        auto title = suggestion.title.has_value() ? qstring_from_ak_string(*suggestion.title) : QString {};
+        m_history.append({ .title = AK::move(title), .url = AK::move(address), .icon = icon_from_png(suggestion.favicon_png) });
+    }
+    m_history_query = m_pending_history_query;
+
+    if (isVisible())
+        rebuild_rows_keeping_current_item();
 }
 
 void BlujayOverlay::paintEvent(QPaintEvent*)
@@ -213,7 +274,7 @@ void BlujayOverlay::open(Mode mode, Focus focus)
 
     m_filled_address = mode == Mode::CurrentTab ? address_of(m_tab_under_overlay) : QString {};
     m_location->setText(m_filled_address);
-    m_location->setPlaceholderText(mode == Mode::Search ? tr("Search open tabs and bookmarks") : tr("Search or enter address"));
+    m_location->setPlaceholderText(mode == Mode::Search ? tr("Search open tabs, bookmarks and history") : tr("Search or enter address"));
     update_navigation_buttons();
     update_hint();
     rebuild_rows();
@@ -236,7 +297,7 @@ void BlujayOverlay::start_editing(Mode mode, bool keep_address)
     m_is_editing = true;
     m_filled_address = keep_address ? address_of(m_tab_under_overlay) : QString {};
     m_location->setText(m_filled_address);
-    m_location->setPlaceholderText(mode == Mode::Search ? tr("Search open tabs and bookmarks") : tr("Search or enter address"));
+    m_location->setPlaceholderText(mode == Mode::Search ? tr("Search open tabs, bookmarks and history") : tr("Search or enter address"));
     update_navigation_buttons();
     update_hint();
     rebuild_rows();
@@ -481,6 +542,9 @@ void BlujayOverlay::rebuild_rows()
         item->setData(ROW_URL_ROLE, text);
     }
 
+    // History leaves out the pages the list already has as an open tab or a bookmark.
+    QSet<QString> listed_urls;
+
     bool added_open_header = false;
     // Single keys 1 to 9 go to the tabs numbered so, which only makes sense while nothing filters the list.
     auto shows_numbers = !is_filtering && !is_switcher && !m_is_editing;
@@ -492,6 +556,7 @@ void BlujayOverlay::rebuild_rows()
         auto i = m_window.tab_index(tab);
         auto title = tab->title();
         auto url = qstring_from_ak_string(tab->url().serialize());
+        listed_urls.insert(url);
         if (!matches(filter, title, url))
             continue;
         if (!added_open_header) {
@@ -521,6 +586,7 @@ void BlujayOverlay::rebuild_rows()
         collect_bookmarks(Application::bookmark_store().root_items(), {}, bookmarks);
     bool added_bookmarks_header = false;
     for (auto const& [title, url] : bookmarks) {
+        listed_urls.insert(url);
         if (!matches(filter, title, url))
             continue;
         if (!added_bookmarks_header) {
@@ -531,6 +597,27 @@ void BlujayOverlay::rebuild_rows()
         item->setToolTip(url);
         item->setData(ROW_KIND_ROLE, to_underlying(RowKind::Bookmark));
         item->setData(ROW_URL_ROLE, url);
+    }
+
+    // History shows only for typing, as Arc's does. Matches for older typing that no longer fit are left out until the
+    // matches for the newest typing arrive.
+    if (is_filtering && !is_switcher) {
+        bool added_history_header = false;
+        auto matches_are_current = m_history_query == filter;
+        for (auto const& row : m_history) {
+            if (listed_urls.contains(row.url))
+                continue;
+            if (!matches_are_current && !matches(filter, row.title, row.url))
+                continue;
+            if (!added_history_header) {
+                add_header(tr("History"));
+                added_history_header = true;
+            }
+            auto* item = new QListWidgetItem(row.icon, row.title.isEmpty() ? row.url : row.title, m_rows);
+            item->setToolTip(row.url);
+            item->setData(ROW_KIND_ROLE, to_underlying(RowKind::History));
+            item->setData(ROW_URL_ROLE, row.url);
+        }
     }
 
     // With a filter, Enter takes the first row; without one, it stays on the page under the overlay.
@@ -607,6 +694,7 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
             navigate_to(*url, in_new_tab);
         return;
     case RowKind::Bookmark:
+    case RowKind::History:
         if (auto url = URL::Parser::basic_parse(row_url); url.has_value())
             navigate_to(*url, in_new_tab);
         return;
@@ -654,6 +742,23 @@ void BlujayOverlay::schedule_rows_refresh()
         if (isVisible())
             rebuild_rows_keeping_selection();
     });
+}
+
+void BlujayOverlay::rebuild_rows_keeping_current_item()
+{
+    auto* item = m_rows->currentItem();
+    auto kind = item ? item->data(ROW_KIND_ROLE) : QVariant {};
+    auto url = item ? item->data(ROW_URL_ROLE) : QVariant {};
+    rebuild_rows();
+    if (!kind.isValid())
+        return;
+    for (int row = 0; row < m_rows->count(); ++row) {
+        auto* candidate = m_rows->item(row);
+        if (candidate->data(ROW_KIND_ROLE) == kind && candidate->data(ROW_URL_ROLE) == url) {
+            select_row(row);
+            return;
+        }
+    }
 }
 
 void BlujayOverlay::rebuild_rows_keeping_selection()

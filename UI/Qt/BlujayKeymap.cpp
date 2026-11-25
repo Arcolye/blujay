@@ -17,7 +17,7 @@ namespace Ladybird {
 static constexpr auto s_command_bindings = to_array<BlujayBinding>({
     { Qt::Key_L, Qt::NoModifier, BlujayCommand::EditAddress, 0, "L"sv, "Edit the address of this page"sv },
     { Qt::Key_T, Qt::NoModifier, BlujayCommand::NewTabAddress, 0, "T"sv, "Type an address or search for a new tab"sv },
-    { Qt::Key_Slash, Qt::NoModifier, BlujayCommand::Search, 0, "/"sv, "Search open tabs and bookmarks"sv },
+    { Qt::Key_Slash, Qt::NoModifier, BlujayCommand::Search, 0, "/"sv, "Search open tabs, bookmarks and history"sv },
     { Qt::Key_W, Qt::NoModifier, BlujayCommand::CloseTab, 0, "W"sv, "Close the selected tab, and stay in the overlay"sv },
     { Qt::Key_T, Qt::ShiftModifier, BlujayCommand::ReopenClosedTab, 0, "Shift T"sv, "Reopen the last closed tab"sv },
     { Qt::Key_R, Qt::NoModifier, BlujayCommand::Reload, 0, "R"sv, "Reload"sv },
@@ -103,7 +103,7 @@ static constexpr auto s_page_shortcuts = to_array<ListedShortcut>({
     { "Ctrl"sv, "Tap to open or close the overlay (keyd sends F18)"sv },
     { "Ctrl L"sv, "Edit the address of this page"sv },
     { "Ctrl T"sv, "Type an address or search for a new tab"sv },
-    { "Ctrl /"sv, "Search open tabs and bookmarks"sv },
+    { "Ctrl /"sv, "Search open tabs, bookmarks and history"sv },
     { "Ctrl Tab"sv, "Recent tabs: keep holding Ctrl and press Tab to move, let go to switch"sv },
     { "Ctrl Shift Tab"sv, "Recent tabs, starting from the least recent"sv },
     { "Ctrl Shift C"sv, "Copy the address of this page"sv },
@@ -113,7 +113,7 @@ static constexpr auto s_page_shortcuts = to_array<ListedShortcut>({
 
 // Keys that work while typing in the overlay's address field.
 static constexpr auto s_address_shortcuts = to_array<ListedShortcut>({
-    { "Enter"sv, "Go to the selected row: the address, a tab or a bookmark"sv },
+    { "Enter"sv, "Go to the selected row: the address, a tab, a bookmark or a page from history"sv },
     { "Ctrl Enter"sv, "The same, in a new tab"sv },
     { "↑ ↓"sv, "Select a row"sv },
     { "Esc"sv, "Stop typing, and use single keys again"sv },

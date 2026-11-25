@@ -4,11 +4,11 @@ Arc features we don't have yet, by effort.
 
 ## Easy: Ladybird already does the hard part
 
-- [ ] **Pinned tabs ("Favorites")**: show pinned tabs first in the overlay, with a key to pin or unpin; optionally jump back to the pinned URL (`Tab::is_pinned()` exists)
+- [ ] **Pinned tabs ("Favorites")**: show pinned tabs first in the overlay; optionally jump back to the pinned URL. *Partly done:* `p` pins or unpins the selected tab, and the list marks pinned tabs, but doesn't put them first yet
 - [ ] **History in the search**: typing in the overlay matches history after tabs and bookmarks
 - [x] **Copy URL** (Ctrl+Shift+C): a key that copies the current page's URL, with a brief "Copied" toast
-- [ ] **Media in the overlay**: mark tabs that are playing audio, and mute them with one key
-- [ ] **Downloads**: an `about:downloads` button beside History and Settings
+- [x] **Media in the overlay** (`m`): the list marks tabs that are playing or muted, and `m` mutes or unmutes the selected one
+- [x] **Downloads** (`j`): opens `about:downloads`, as Ctrl+J does in other browsers (a key rather than a button)
 - [ ] **Renaming tabs**: give a tab your own title in the overlay list
 
 ## Medium: real features, but self-contained
@@ -18,11 +18,16 @@ Arc features we don't have yet, by effort.
 - [ ] **Little Arc**: links from other apps open in a small throwaway window, floated by a Hyprland rule
 - [ ] **Peek**: preview a link in a small floating window without leaving the page
 - [ ] **Command Palette?**
+- [ ] **Rebindable keys**: pick your own keys in `about:shortcuts`; the overlay and the page already read one table, in `UI/Qt/BlujayKeymap.cpp`
 
 ## Harder or uncertain
 
 - [ ] **Boosts**: your own CSS and JS per site (depends on Ladybird supporting injected styles and scripts)
 - [ ] **Profiles per space**: separate logins per space (Ladybird seems to have only private windows and one profile)
+
+## Ideas: parked, still thinking
+
+- [ ] **Nested tabs**: tabs opened from links become children of the tab they came from, indented in the overlay list; Ctrl+T tabs are top-level. Benefits, challenges and open questions in [ideas/nested-tabs.md](ideas/nested-tabs.md)
 
 ## Free thanks to Hyprland
 

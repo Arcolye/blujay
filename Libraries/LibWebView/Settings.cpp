@@ -452,7 +452,8 @@ void Settings::load_from_json(JsonValue const& json_value)
             m_new_tab_page_url = parsed_new_tab_page_url.release_value();
     }
 
-    m_restore_previous_session = json.get_bool(RESTORE_PREVIOUS_SESSION_KEY).value_or(false);
+    // Blujay: On unless turned off; see m_restore_previous_session.
+    m_restore_previous_session = json.get_bool(RESTORE_PREVIOUS_SESSION_KEY).value_or(true);
 
     if (auto languages = json.get(LANGUAGES_KEY); languages.has_value())
         m_languages = parse_json_languages(*languages);

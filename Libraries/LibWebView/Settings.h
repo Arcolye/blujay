@@ -221,7 +221,8 @@ struct WEBVIEW_API SettingsData {
     WindowSettings m_window_settings;
 
     URL::URL m_new_tab_page_url;
-    bool m_restore_previous_session { false };
+    // Blujay: With no tab strip, the overlay's list of tabs is the whole workspace, so it comes back by default.
+    bool m_restore_previous_session { true };
     Vector<String> m_languages;
     bool m_translation_prefers_higher_quality { false };
 

@@ -182,11 +182,9 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     qApp->installEventFilter(this);
     m_window.installEventFilter(this);
 
-    // A window that opens on a blank page has nothing to show but the overlay, whose address field takes the typing.
-    QTimer::singleShot(0, this, [this] {
-        if (auto* tab = m_window.current_tab(); tab && is_blank(tab->url()))
-            open(Mode::CurrentTab, Focus::Address);
-    });
+    // NB: A window that opens on the new tab page gets the overlay, ready for an address, from Ladybird asking to focus
+    //     its address bar (see edit_address()). A restored window's first tab is briefly blank too, before its page
+    //     loads, so the overlay doesn't guess from that.
 }
 
 BlujayOverlay::~BlujayOverlay()
@@ -488,6 +486,9 @@ void BlujayOverlay::rebuild_rows()
     auto shows_numbers = !is_filtering && !is_switcher && !m_is_editing;
     int tab_number = 0;
     for (auto* tab : tabs_by_recency()) {
+        // A tab that loads while the overlay is up, such as one restored from the last session, gets its title then.
+        connect(tab, &Tab::title_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
+        connect(tab, &Tab::favicon_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
         auto i = m_window.tab_index(tab);
         auto title = tab->title();
         auto url = qstring_from_ak_string(tab->url().serialize());
@@ -641,6 +642,18 @@ Tab* BlujayOverlay::selected_tab() const
     if (!item || static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt()) != RowKind::OpenTab)
         return nullptr;
     return m_window.tab_at(item->data(ROW_TAB_INDEX_ROLE).toInt());
+}
+
+void BlujayOverlay::schedule_rows_refresh()
+{
+    if (!isVisible() || m_rows_refresh_is_pending)
+        return;
+    m_rows_refresh_is_pending = true;
+    QTimer::singleShot(0, this, [this] {
+        m_rows_refresh_is_pending = false;
+        if (isVisible())
+            rebuild_rows_keeping_selection();
+    });
 }
 
 void BlujayOverlay::rebuild_rows_keeping_selection()

@@ -98,6 +98,8 @@ private:
     void go_to_tab_number(int number);
     void toggle_bookmark();
     void rebuild_rows_keeping_selection();
+    // Rebuilds the list once the current turn of the event loop is done, however many tabs changed their titles.
+    void schedule_rows_refresh();
     void show_toast(QString const&);
     void hide_toast();
     // Follows the window to whichever tab is current now, after a tab closed or another became current.
@@ -110,6 +112,7 @@ private:
     Mode m_mode { Mode::CurrentTab };
     // Whether keys type into the address field, rather than run single-key commands.
     bool m_is_editing { false };
+    bool m_rows_refresh_is_pending { false };
     QPointer<Tab> m_tab_under_overlay;
     // The address the overlay filled in for the page under it. Until the user changes it, it filters nothing.
     QString m_filled_address;

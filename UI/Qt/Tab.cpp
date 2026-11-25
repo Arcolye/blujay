@@ -21,6 +21,7 @@
 #include <LibWebView/WebContentClient.h>
 #include <UI/Qt/Application.h>
 #include <UI/Qt/ApplicationActions.h>
+#include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BookmarkPopover.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeStyle.h>
@@ -1060,6 +1061,15 @@ void Tab::focus_location_editor(FocusRingTransition focus_ring_transition)
 {
     if (!is_loaded())
         return;
+
+    // Blujay: The address field is the overlay's, as this one is hidden, and the focus in it would go nowhere. A new
+    //         window asks for it once it shows, after the overlay already opened.
+    if (m_window) {
+        if (auto* overlay = m_window->blujay_overlay()) {
+            overlay->edit_address();
+            return;
+        }
+    }
 
 #if defined(AK_OS_MACOS)
     make_appkit_window_first_responder(*m_location_edit);

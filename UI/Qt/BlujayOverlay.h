@@ -48,6 +48,8 @@ public:
     void cycle_recent_tabs(int direction);
     void close();
     void toggle();
+    // Puts the keys in the overlay's address field, wherever Ladybird would put them in its own, hidden one.
+    void edit_address();
     // Copies the address of the current page, and says so for a moment over the page.
     void copy_current_url();
     // A link opened in a new tab behind the current one, as with a middle click or Ctrl+click.

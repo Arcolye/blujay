@@ -274,6 +274,11 @@ void BlujayOverlay::close()
         tab->view().setFocus(Qt::OtherFocusReason);
 }
 
+void BlujayOverlay::edit_address()
+{
+    open(Mode::CurrentTab);
+}
+
 void BlujayOverlay::toggle()
 {
     if (is_open())

@@ -50,6 +50,8 @@ public:
     void toggle();
     // Copies the address of the current page, and says so for a moment over the page.
     void copy_current_url();
+    // A link opened in a new tab behind the current one, as with a middle click or Ctrl+click.
+    void did_open_background_tab(Tab&);
     bool is_open() const { return isVisible(); }
 
     // The key keyd sends for a tap of left Ctrl. F18 is xkb's XF86Launch9, which nothing else on the desktop binds.

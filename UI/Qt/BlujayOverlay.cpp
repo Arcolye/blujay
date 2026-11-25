@@ -290,6 +290,15 @@ void BlujayOverlay::copy_current_url()
     show_toast(tr("Copied %1").arg(url));
 }
 
+void BlujayOverlay::did_open_background_tab(Tab& tab)
+{
+    // The tab goes right after the current one in the switcher, so a single Ctrl+Tab gets to it. A later one goes in
+    // front of it, as the more recent.
+    m_recent_tabs.remove_all_matching([&](auto const& recent) { return !recent || recent == &tab; });
+    m_recent_tabs.insert(min(static_cast<size_t>(1), m_recent_tabs.size()), QPointer<Tab> { &tab });
+    show_toast(tr("Opened ↴"));
+}
+
 void BlujayOverlay::show_toast(QString const& message)
 {
     hide_toast();

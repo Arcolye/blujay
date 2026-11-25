@@ -55,6 +55,7 @@
 #include <LibWebView/WebCompatReport.h>
 #include <LibWebView/WebContentPage.h>
 #include <UI/Qt/Application.h>
+#include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BookmarkDialog.h>
 #include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/ChromeLayout.h>
@@ -2460,6 +2461,12 @@ void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescri
 
     auto& tab = window->create_new_tab(activate_tab, BrowserWindow::TabLocation::after_current_tab());
     tab.view().load(move(navigation));
+
+    // Blujay: With no tab strip, a tab opened in the background would go unnoticed.
+    if (activate_tab == Web::HTML::ActivateTab::No) {
+        if (auto* overlay = window->blujay_overlay())
+            overlay->did_open_background_tab(tab);
+    }
 }
 
 void Application::open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private)

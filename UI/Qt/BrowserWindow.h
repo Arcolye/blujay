@@ -189,6 +189,7 @@ public:
     // Opens a window's restored tabs, keeping the session rows the store re-adopted for them.
     void restore_tabs(Vector<RestoredSessionTab> const&, i64 active_tab_index);
     Tab* current_tab() const { return m_current_tab; }
+    BlujayOverlay* blujay_overlay() const { return m_blujay_overlay; }
 
     enum class PageCardSlot : u8 {
         RestoreSession,

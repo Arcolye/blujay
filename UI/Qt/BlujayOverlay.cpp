@@ -159,8 +159,10 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     });
 
     note_tab_activated(m_window.current_tab());
+    // NB: This runs after the window's own handler, which gives the page the focus.
     connect(&m_window.tab_widget(), &TabWidget::current_tab_changed, this, [this](int index) {
         note_tab_activated(m_window.tab_at(index));
+        refresh_after_tab_change();
     });
 
     m_toast_label = new QLabel(&m_window);
@@ -205,8 +207,8 @@ void BlujayOverlay::open(Mode mode)
             m_tab_under_overlay->view().add_floating_surface(*this);
     }
 
-    auto leave_empty = mode != Mode::CurrentTab || !m_tab_under_overlay || is_blank(m_tab_under_overlay->url());
-    m_location->setText(leave_empty ? QString {} : qstring_from_ak_string(m_tab_under_overlay->url().serialize()));
+    m_filled_address = mode == Mode::CurrentTab ? address_of(m_tab_under_overlay) : QString {};
+    m_location->setText(m_filled_address);
     update_navigation_buttons();
     update_hint();
     rebuild_rows();
@@ -573,25 +575,51 @@ void BlujayOverlay::close_selected_tab()
     auto* tab = m_window.tab_at(item->data(ROW_TAB_INDEX_ROLE).toInt());
     if (!tab)
         return;
-    auto row = m_rows->currentRow();
-    if (tab == m_tab_under_overlay) {
-        m_tab_under_overlay->view().remove_floating_surface(*this);
-        m_tab_under_overlay = nullptr;
-    }
+    // NB: The tab goes once its page agrees to close, which may take a moment or not happen at all, so the overlay
+    //     follows along once the tab is gone. A tab that was current makes another one current before that.
+    connect(tab, &QObject::destroyed, this, [this] { refresh_after_tab_change(); });
     tab->request_close();
-    // NB: The tab goes once its page agrees to close, which may take a moment, so the rows are rebuilt after it.
-    QTimer::singleShot(50, this, [this, row] {
-        if (!isVisible())
-            return;
-        if (!m_tab_under_overlay && m_window.current_tab()) {
-            m_tab_under_overlay = m_window.current_tab();
-            m_tab_under_overlay->view().add_floating_surface(*this);
+}
+
+QString BlujayOverlay::address_of(Tab const* tab) const
+{
+    return tab && !is_blank(tab->url()) ? qstring_from_ak_string(tab->url().serialize()) : QString {};
+}
+
+void BlujayOverlay::refresh_after_tab_change()
+{
+    if (!isVisible())
+        return;
+
+    auto* current = m_window.current_tab();
+    if (current != m_tab_under_overlay) {
+        if (m_tab_under_overlay)
+            m_tab_under_overlay->view().remove_floating_surface(*this);
+        m_tab_under_overlay = current;
+        if (current)
+            current->view().add_floating_surface(*this);
+        // NB: The address filled in was the page's, which would filter the list once it is another page's. What the
+        //     user typed stays.
+        if (m_mode == Mode::CurrentTab && m_location->text() == m_filled_address) {
+            m_filled_address = address_of(current);
+            m_location->setText(m_filled_address);
+            m_location->selectAll();
         }
-        rebuild_rows();
-        select_row(qMin(row, m_rows->count() - 1));
-        if (!m_rows->currentItem())
-            move_selection(-1);
-    });
+        update_navigation_buttons();
+    }
+
+    // The selection stays at the same place in the list, so that closing one tab after another goes down the list.
+    auto row = m_rows->currentRow();
+    rebuild_rows();
+    select_row(qMin(row, m_rows->count() - 1));
+    if (!m_rows->currentItem())
+        move_selection(-1);
+    reclaim_focus();
+}
+
+void BlujayOverlay::reclaim_focus()
+{
+    m_location->setFocus(Qt::OtherFocusReason);
 }
 
 // The keys handle_overlay_key() takes, some of which are also bound to menu actions, such as Ctrl+W.
@@ -699,6 +727,19 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
     }
 
     auto type = event->type();
+
+    // Nothing in the window but the overlay gets the keys while the overlay is up, such as the page that the window
+    // gives the focus to when its tabs change.
+    if (type == QEvent::FocusIn && isVisible()) {
+        if (auto* widget = as_if<QWidget>(object); widget && widget->window() == &m_window && widget != this && !isAncestorOf(widget)) {
+            QTimer::singleShot(0, this, [this] {
+                if (isVisible())
+                    reclaim_focus();
+            });
+        }
+        return false;
+    }
+
     if (type != QEvent::KeyPress && type != QEvent::KeyRelease && type != QEvent::ShortcutOverride)
         return false;
 

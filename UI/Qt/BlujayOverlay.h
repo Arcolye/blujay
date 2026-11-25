@@ -82,10 +82,17 @@ private:
     bool handle_overlay_key(QKeyEvent&);
     void show_toast(QString const&);
     void hide_toast();
+    // Follows the window to whichever tab is current now, after a tab closed or another became current.
+    void refresh_after_tab_change();
+    // Takes the keys back from the page, or whatever else in the window took them while the overlay is up.
+    void reclaim_focus();
+    QString address_of(Tab const*) const;
 
     BrowserWindow& m_window;
     Mode m_mode { Mode::CurrentTab };
     QPointer<Tab> m_tab_under_overlay;
+    // The address the overlay filled in for the page under it. Until the user changes it, it filters nothing.
+    QString m_filled_address;
     // Most recently activated first. Tabs never activated, such as ones opened in the background, are not in it.
     Vector<QPointer<Tab>> m_recent_tabs;
 

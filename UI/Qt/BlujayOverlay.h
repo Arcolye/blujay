@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <AK/Optional.h>
 #include <AK/Vector.h>
 #include <AK/kmalloc.h>
 #include <LibURL/URL.h>
@@ -71,7 +72,8 @@ public:
     void did_open_background_tab(Tab&);
     bool is_open() const { return isVisible(); }
 
-    // The key keyd sends for a tap of left Ctrl. F18 is xkb's XF86Launch9, which nothing else on the desktop binds.
+    // A key that toggles the overlay by itself. Blujay hears a tap of left Ctrl on its own (see track_ctrl_tap()), but
+    // a key remapper such as keyd can send F18 for it instead. F18 is xkb's XF86Launch9, which nothing else binds.
     static bool is_toggle_key(QKeyEvent const&);
 
 protected:
@@ -125,6 +127,9 @@ private:
     // Takes the keys back from the page, or whatever else in the window took them while the overlay is up.
     void reclaim_focus();
     QString address_of(Tab const*) const;
+    // Watches for a tap of left Ctrl, pressed and let go with nothing else in between, which toggles the overlay.
+    void track_ctrl_tap(QEvent const&);
+    void cancel_ctrl_tap();
 
     BrowserWindow& m_window;
     Mode m_mode { Mode::CurrentTab };
@@ -158,6 +163,11 @@ private:
     bool m_toast_is_on_page { false };
     QLabel* m_toast_label { nullptr };
     QTimer* m_toast_timer { nullptr };
+
+    // When left Ctrl went down, by the event's own clock, while it may still be a tap.
+    Optional<u64> m_ctrl_tap_press_time;
+    // Toggles the overlay a moment after a tap, unless another key comes first.
+    QTimer* m_ctrl_tap_timer { nullptr };
 };
 
 }

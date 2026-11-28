@@ -164,7 +164,8 @@ static Function<void()> s_command_tap_handler;
 static bool s_command_tap_armed { false };
 static bool s_command_tap_caps_lock { false };
 static NSTimeInterval s_command_tap_timestamp { 0 };
-static constexpr NSTimeInterval COMMAND_TAP_MAX_DURATION_SECONDS = 0.5;
+// Holding Command longer than this and letting go is not a tap, matching CTRL_TAP_MAX_HOLD_MS on Linux.
+static constexpr NSTimeInterval COMMAND_TAP_MAX_HOLD_SECONDS = 0.3;
 static Function<bool(int direction)> s_control_tab_step_handler;
 static Function<void()> s_control_tab_release_handler;
 static bool s_control_tab_active { false };
@@ -456,7 +457,7 @@ static void handle_command_tap_event(NSEvent* event)
         }
         if (!command_down) {
             bool within_tap_window = event.timestamp >= s_command_tap_timestamp
-                && (event.timestamp - s_command_tap_timestamp) <= COMMAND_TAP_MAX_DURATION_SECONDS;
+                && (event.timestamp - s_command_tap_timestamp) <= COMMAND_TAP_MAX_HOLD_SECONDS;
             s_command_tap_armed = false;
             if (within_tap_window) {
                 QMetaObject::invokeMethod(

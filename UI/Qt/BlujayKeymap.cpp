@@ -101,7 +101,7 @@ struct ListedShortcut {
 // Keys that work while looking at the page, outside the overlay.
 static constexpr auto s_page_shortcuts = to_array<ListedShortcut>({
 #if defined(AK_OS_MACOS)
-    { "⌘"sv, "Tap to open or close the overlay"sv },
+    { "⌘"sv, "Tap Command to open or close the overlay"sv },
     { "⌘ L"sv, "Edit the address of this page"sv },
     { "⌘ T"sv, "Type an address or search for a new tab"sv },
     { "⌘ /"sv, "Search open tabs, bookmarks and history"sv },
@@ -111,7 +111,7 @@ static constexpr auto s_page_shortcuts = to_array<ListedShortcut>({
     { "⌘ Click"sv, "Open a link in a background tab (so does a middle click)"sv },
     { "⌘ Shift Click"sv, "Open a link in a new tab, and go to it"sv },
 #else
-    { "Ctrl"sv, "Tap to open or close the overlay (keyd sends F18)"sv },
+    { "Ctrl"sv, "Tap left Ctrl to open or close the overlay"sv },
     { "Ctrl L"sv, "Edit the address of this page"sv },
     { "Ctrl T"sv, "Type an address or search for a new tab"sv },
     { "Ctrl /"sv, "Search open tabs, bookmarks and history"sv },

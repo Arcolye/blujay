@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <AK/Optional.h>
+#include <AK/Platform.h>
 #include <AK/Vector.h>
 #include <AK/kmalloc.h>
 #include <LibURL/URL.h>
@@ -18,7 +20,9 @@ class QKeyEvent;
 class QLabel;
 class QListWidget;
 class QListWidgetItem;
+#if defined(AK_OS_MACOS)
 class QMouseEvent;
+#endif
 class QTimer;
 class QToolButton;
 
@@ -62,8 +66,8 @@ public:
     void open(Mode = Mode::CurrentTab, Focus = Focus::Commands);
     // Opens the switcher, or moves through it while it is open. 1 is Ctrl+Tab, -1 is Ctrl+Shift+Tab.
     void cycle_recent_tabs(int direction);
-    // Picks the selected tab if the switcher is currently open.
-    void commit_switcher();
+    // Picks the selected tab if the switcher is currently open, and reports whether it was.
+    bool commit_switcher();
     void close();
     void toggle();
     // Puts the keys in the overlay's address field, wherever Ladybird would put them in its own, hidden one.
@@ -76,12 +80,15 @@ public:
     void did_open_background_tab(Tab&);
     bool is_open() const { return isVisible(); }
 
-    // The key keyd sends for a tap of left Ctrl. F18 is xkb's XF86Launch9, which nothing else on the desktop binds.
+    // A key that toggles the overlay by itself. Blujay hears a modifier tap on its own (left Ctrl on Linux, Command on
+    // macOS), and a key remapper such as keyd can still send F18 instead.
     static bool is_toggle_key(QKeyEvent const&);
 
 protected:
     virtual bool eventFilter(QObject*, QEvent*) override;
+#if defined(AK_OS_MACOS)
     virtual void mousePressEvent(QMouseEvent*) override;
+#endif
     virtual void paintEvent(QPaintEvent*) override;
 
 private:
@@ -130,6 +137,11 @@ private:
     // Takes the keys back from the page, or whatever else in the window took them while the overlay is up.
     void reclaim_focus();
     QString address_of(Tab const*) const;
+#if !defined(AK_OS_MACOS)
+    // Watches for a tap of left Ctrl, pressed and let go with nothing else in between, which toggles the overlay.
+    void track_ctrl_tap(QEvent const&);
+    void cancel_ctrl_tap();
+#endif
 
     BrowserWindow& m_window;
     Mode m_mode { Mode::CurrentTab };
@@ -163,6 +175,13 @@ private:
     bool m_toast_is_on_page { false };
     QLabel* m_toast_label { nullptr };
     QTimer* m_toast_timer { nullptr };
+
+#if !defined(AK_OS_MACOS)
+    // When left Ctrl went down, by the event's own clock, while it may still be a tap.
+    Optional<u64> m_ctrl_tap_press_time;
+    // Toggles the overlay a moment after a tap, unless another key comes first.
+    QTimer* m_ctrl_tap_timer { nullptr };
+#endif
 };
 
 }

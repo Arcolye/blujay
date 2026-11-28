@@ -310,24 +310,23 @@ public:
         setQuitOnLastWindowClosed(false);
         install_appkit_event_capture();
         install_appkit_popup_attachment();
-        // Blujay: Tap Cmd on macOS to toggle the overlay when a browser window is active.
-        set_appkit_command_tap_handler([] {
+
+        // Blujay: Hear a tap of Command and physical Ctrl+Tab directly from AppKit, while a browser window is active.
+        auto active_blujay_overlay = []() -> BlujayOverlay* {
             if (QApplication::applicationState() != Qt::ApplicationActive || QApplication::activePopupWidget() || QApplication::activeModalWidget())
-                return;
-            if (auto* window = as_if<BrowserWindow>(QApplication::activeWindow())) {
-                if (auto* overlay = window->blujay_overlay())
-                    overlay->toggle();
-            }
+                return nullptr;
+            auto* window = as_if<BrowserWindow>(QApplication::activeWindow());
+            return window ? window->blujay_overlay() : nullptr;
+        };
+        set_appkit_command_tap_handler([active_blujay_overlay] {
+            if (auto* overlay = active_blujay_overlay())
+                overlay->toggle();
         });
-        // Blujay: Intercept physical Ctrl+Tab / Ctrl+Shift+Tab before AppKit's key-view handling swallows it.
         set_appkit_control_tab_handler(
-            [](int direction) {
-                if (QApplication::applicationState() != Qt::ApplicationActive || QApplication::activePopupWidget() || QApplication::activeModalWidget())
+            [active_blujay_overlay](int direction) {
+                QPointer<BlujayOverlay> overlay { active_blujay_overlay() };
+                if (!overlay)
                     return false;
-                auto* window = as_if<BrowserWindow>(QApplication::activeWindow());
-                if (!window || !window->blujay_overlay())
-                    return false;
-                QPointer<BlujayOverlay> overlay { window->blujay_overlay() };
                 QMetaObject::invokeMethod(
                     overlay,
                     [overlay, direction] {
@@ -496,16 +495,8 @@ public:
 #endif
         });
         QObject::connect(m_open_next_tab_action, &QAction::triggered, this, []() {
-            auto* window = Application::the().active_window_if_any();
-            if (!window)
-                return;
-#if defined(AK_OS_MACOS)
-            if ((QGuiApplication::keyboardModifiers() & Qt::MetaModifier) && window->blujay_overlay()) {
-                window->blujay_overlay()->cycle_recent_tabs(1);
-                return;
-            }
-#endif
-            window->open_next_tab();
+            if (auto* window = Application::the().active_window_if_any())
+                window->open_next_tab();
         });
 
         m_open_previous_tab_action = make_action("Open &Previous Tab");
@@ -519,16 +510,8 @@ public:
 #endif
         });
         QObject::connect(m_open_previous_tab_action, &QAction::triggered, this, []() {
-            auto* window = Application::the().active_window_if_any();
-            if (!window)
-                return;
-#if defined(AK_OS_MACOS)
-            if ((QGuiApplication::keyboardModifiers() & Qt::MetaModifier) && window->blujay_overlay()) {
-                window->blujay_overlay()->cycle_recent_tabs(-1);
-                return;
-            }
-#endif
-            window->open_previous_tab();
+            if (auto* window = Application::the().active_window_if_any())
+                window->open_previous_tab();
         });
 
         m_search_tabs_action = make_action("&Search Tabs…");

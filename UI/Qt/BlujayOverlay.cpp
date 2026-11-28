@@ -29,7 +29,9 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QListWidget>
-#include <QMouseEvent>
+#if defined(AK_OS_MACOS)
+#    include <QMouseEvent>
+#endif
 #include <QPainter>
 #include <QPixmap>
 #include <QSet>
@@ -43,17 +45,31 @@ static constexpr int ROW_KIND_ROLE = Qt::UserRole;
 static constexpr int ROW_URL_ROLE = Qt::UserRole + 1;
 static constexpr int ROW_TAB_INDEX_ROLE = Qt::UserRole + 2;
 
-#if defined(AK_OS_MACOS)
-// On macOS, Qt reports Command as ControlModifier and Control as MetaModifier. Cmd+Tab belongs to the system app
-// switcher, so the tab switcher uses physical Ctrl+Tab.
-static constexpr auto SWITCHER_MODIFIER = Qt::MetaModifier;
-static constexpr auto SWITCHER_MODIFIER_KEY = Qt::Key_Meta;
-#else
+#if !defined(AK_OS_MACOS)
 // xkb names keys by their evdev code plus 8, so KEY_F18 (188) is 196, whatever the layout makes of it.
 static constexpr quint32 XKB_KEYCODE_F18 = 196;
+// xkb's keysym for left Ctrl, which is also what a key mapped to left Ctrl sends, such as Caps Lock with ctrl:nocaps.
+static constexpr quint32 XKB_KEY_CONTROL_L = 0xffe3;
+// xkb names keys by their evdev code plus 8, so KEY_LEFTCTRL (29) is 37.
+static constexpr quint32 XKB_KEYCODE_LEFT_CONTROL = 37;
 
-static constexpr auto SWITCHER_MODIFIER = Qt::ControlModifier;
-static constexpr auto SWITCHER_MODIFIER_KEY = Qt::Key_Control;
+static bool is_left_control(QKeyEvent const& event)
+{
+    if (event.key() != Qt::Key_Control)
+        return false;
+    if (event.nativeVirtualKey() != 0)
+        return event.nativeVirtualKey() == XKB_KEY_CONTROL_L;
+    return event.nativeScanCode() == XKB_KEYCODE_LEFT_CONTROL;
+}
+
+// Holding Ctrl longer than this and letting go is not a tap, as when you hold it for a chord and change your mind.
+static constexpr u64 CTRL_TAP_MAX_HOLD_MS = 300;
+
+// NB: A key remapper sends a real Ctrl press and release before the key it sends for a tap: keyd does for
+//     overload(control, f18), and for overload(control, esc) on Caps Lock. Waiting this long for such a key keeps a tap
+//     from counting twice, or the overlay from flashing open before an Escape. Remapped keys follow within a
+//     millisecond, and a person can't press another key this soon after letting go of Ctrl.
+static constexpr int CTRL_TAP_SETTLE_MS = 30;
 #endif
 
 bool BlujayOverlay::is_toggle_key(QKeyEvent const& event)
@@ -228,6 +244,13 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_toast_timer->setInterval(1500);
     connect(m_toast_timer, &QTimer::timeout, this, [this] { hide_toast(); });
 
+#if !defined(AK_OS_MACOS)
+    m_ctrl_tap_timer = new QTimer(this);
+    m_ctrl_tap_timer->setSingleShot(true);
+    m_ctrl_tap_timer->setInterval(CTRL_TAP_SETTLE_MS);
+    connect(m_ctrl_tap_timer, &QTimer::timeout, this, [this] { toggle(); });
+#endif
+
     // NB: The filter sees every key before the focused widget or a shortcut does, so the page never gets the toggle key.
     qApp->installEventFilter(this);
     m_window.installEventFilter(this);
@@ -293,6 +316,8 @@ void BlujayOverlay::did_receive_history(u64 query_id, Vector<WebView::Autocomple
         rebuild_rows_keeping_current_item();
 }
 
+#if defined(AK_OS_MACOS)
+// With no title bar on macOS, dragging empty overlay background moves the window.
 void BlujayOverlay::mousePressEvent(QMouseEvent* event)
 {
     if (event->button() == Qt::LeftButton && m_window.start_window_move()) {
@@ -301,6 +326,7 @@ void BlujayOverlay::mousePressEvent(QMouseEvent* event)
     }
     QWidget::mousePressEvent(event);
 }
+#endif
 
 void BlujayOverlay::paintEvent(QPaintEvent*)
 {
@@ -392,10 +418,12 @@ void BlujayOverlay::cycle_recent_tabs(int direction)
     move_selection(direction);
 }
 
-void BlujayOverlay::commit_switcher()
+bool BlujayOverlay::commit_switcher()
 {
-    if (isVisible() && m_mode == Mode::Switcher)
-        activate_selected_row(false);
+    if (!isVisible() || m_mode != Mode::Switcher)
+        return false;
+    activate_selected_row(false);
+    return true;
 }
 
 void BlujayOverlay::note_tab_activated(Tab* tab)
@@ -1074,6 +1102,16 @@ void BlujayOverlay::reclaim_focus()
     }
 }
 
+// On macOS, physical Ctrl (Qt::MetaModifier) stays held while cycling the switcher, so ⌘W still closes the selected tab.
+static bool is_close_tab_modifiers(Qt::KeyboardModifiers modifiers)
+{
+#if defined(AK_OS_MACOS)
+    return (modifiers & ~Qt::MetaModifier) == Qt::ControlModifier;
+#else
+    return modifiers == Qt::ControlModifier;
+#endif
+}
+
 // The keys handle_overlay_key() takes, some of which are also bound to menu actions, such as Ctrl+W.
 static bool is_overlay_key(QKeyEvent const& event)
 {
@@ -1091,7 +1129,7 @@ static bool is_overlay_key(QKeyEvent const& event)
     case Qt::Key_F5:
         return true;
     case Qt::Key_W:
-        return (modifiers & ~SWITCHER_MODIFIER) == Qt::ControlModifier;
+        return is_close_tab_modifiers(modifiers);
     case Qt::Key_R:
         return modifiers == Qt::ControlModifier;
 #if defined(AK_OS_MACOS)
@@ -1146,7 +1184,7 @@ bool BlujayOverlay::handle_overlay_key(QKeyEvent& event)
         activate_selected_row(ctrl);
         return true;
     case Qt::Key_W:
-        if ((modifiers & ~SWITCHER_MODIFIER) == Qt::ControlModifier) {
+        if (is_close_tab_modifiers(modifiers)) {
             close_selected_tab();
             return true;
         }
@@ -1194,11 +1232,69 @@ bool BlujayOverlay::handle_overlay_key(QKeyEvent& event)
     return false;
 }
 
+#if !defined(AK_OS_MACOS)
+void BlujayOverlay::cancel_ctrl_tap()
+{
+    m_ctrl_tap_press_time.clear();
+    m_ctrl_tap_timer->stop();
+}
+
+void BlujayOverlay::track_ctrl_tap(QEvent const& event)
+{
+    switch (event.type()) {
+    // Ctrl with a click opens a link in a new tab, and with the wheel zooms, so neither is a tap.
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonDblClick:
+    case QEvent::Wheel:
+        cancel_ctrl_tap();
+        return;
+    // NB: A key bound to a shortcut, such as Ctrl+Q, comes only as a shortcut override, never as a key press.
+    case QEvent::ShortcutOverride:
+    case QEvent::KeyPress: {
+        auto const& key_event = static_cast<QKeyEvent const&>(event);
+        if (!is_left_control(key_event)) {
+            cancel_ctrl_tap();
+            return;
+        }
+        // Ctrl pressed while another modifier is held is a chord, as is the Ctrl that keyd presses and lets go of
+        // while Alt is held, so that letting go of Alt alone doesn't open a menu.
+        auto modifiers = key_event.modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
+        if (modifiers != Qt::ControlModifier) {
+            cancel_ctrl_tap();
+            return;
+        }
+        if (!key_event.isAutoRepeat() && !m_ctrl_tap_press_time.has_value()) {
+            m_ctrl_tap_timer->stop();
+            m_ctrl_tap_press_time = key_event.timestamp();
+        }
+        return;
+    }
+    case QEvent::KeyRelease: {
+        auto const& key_event = static_cast<QKeyEvent const&>(event);
+        if (!is_left_control(key_event) || key_event.isAutoRepeat())
+            return;
+        auto press_time = m_ctrl_tap_press_time;
+        m_ctrl_tap_press_time.clear();
+        if (press_time.has_value() && key_event.timestamp() - *press_time <= CTRL_TAP_MAX_HOLD_MS)
+            m_ctrl_tap_timer->start();
+        return;
+    }
+    default:
+        return;
+    }
+}
+#endif
+
 bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
 {
     if (object == &m_window) {
         if (event->type() == QEvent::Resize && isVisible())
             setGeometry(m_window.rect());
+#if !defined(AK_OS_MACOS)
+        // Ctrl goes down in this window and up in another, or the other way around, so neither half is a tap.
+        if (event->type() == QEvent::WindowDeactivate || event->type() == QEvent::WindowActivate)
+            cancel_ctrl_tap();
+#endif
         // The release of Ctrl goes to another window now, so the switcher would never hear it.
         if (event->type() == QEvent::WindowDeactivate && isVisible() && m_mode == Mode::Switcher)
             close();
@@ -1219,22 +1315,36 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         return false;
     }
 
-    if (type != QEvent::KeyPress && type != QEvent::KeyRelease && type != QEvent::ShortcutOverride)
+    auto is_key_event = type == QEvent::KeyPress || type == QEvent::KeyRelease || type == QEvent::ShortcutOverride;
+#if defined(AK_OS_MACOS)
+    if (!is_key_event)
         return false;
+#else
+    auto is_pointer_event = type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick || type == QEvent::Wheel;
+    if (!is_key_event && !is_pointer_event)
+        return false;
+#endif
 
     auto* widget = as_if<QWidget>(object);
     if (!widget || widget->window() != &m_window)
         return false;
 
+#if !defined(AK_OS_MACOS)
+    track_ctrl_tap(*event);
+    if (!is_key_event)
+        return false;
+#endif
+
     auto& key_event = static_cast<QKeyEvent&>(*event);
     auto modifiers = key_event.modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
 
     if (type == QEvent::KeyRelease) {
+#if !defined(AK_OS_MACOS)
         // Letting go of Ctrl picks the tab the switcher shows selected, as letting go of Alt does with Alt+Tab.
-        if (key_event.key() == SWITCHER_MODIFIER_KEY && isVisible() && m_mode == Mode::Switcher) {
-            activate_selected_row(false);
-            return true;
-        }
+        // On macOS, AppKit's native event filter handles Ctrl+Tab and Ctrl release directly.
+        if (key_event.key() == Qt::Key_Control)
+            return commit_switcher();
+#endif
         return false;
     }
 
@@ -1245,8 +1355,10 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         OpenCurrent,
         OpenNew,
         OpenSearch,
+#if !defined(AK_OS_MACOS)
         RecentForward,
         RecentBack,
+#endif
         CopyUrl,
     };
     auto action = Action::None;
@@ -1259,10 +1371,12 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
     // NB: / takes Shift on some layouts, such as German, where it is Shift+7.
     else if ((modifiers & ~Qt::ShiftModifier) == Qt::ControlModifier && key_event.key() == Qt::Key_Slash)
         action = Action::OpenSearch;
-    else if (modifiers == SWITCHER_MODIFIER && key_event.key() == Qt::Key_Tab)
+#if !defined(AK_OS_MACOS)
+    else if (modifiers == Qt::ControlModifier && key_event.key() == Qt::Key_Tab)
         action = Action::RecentForward;
-    else if (modifiers == (SWITCHER_MODIFIER | Qt::ShiftModifier) && (key_event.key() == Qt::Key_Backtab || key_event.key() == Qt::Key_Tab))
+    else if (modifiers == (Qt::ControlModifier | Qt::ShiftModifier) && (key_event.key() == Qt::Key_Backtab || key_event.key() == Qt::Key_Tab))
         action = Action::RecentBack;
+#endif
     else if (modifiers == (Qt::ControlModifier | Qt::ShiftModifier) && key_event.key() == Qt::Key_C)
         action = Action::CopyUrl;
 
@@ -1294,12 +1408,14 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
     case Action::OpenNew:
         open(Mode::NewTab);
         return true;
+#if !defined(AK_OS_MACOS)
     case Action::RecentForward:
         cycle_recent_tabs(1);
         return true;
     case Action::RecentBack:
         cycle_recent_tabs(-1);
         return true;
+#endif
     case Action::CopyUrl:
         if (!key_event.isAutoRepeat())
             copy_current_url();

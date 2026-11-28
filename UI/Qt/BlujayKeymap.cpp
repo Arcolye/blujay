@@ -100,6 +100,17 @@ struct ListedShortcut {
 
 // Keys that work while looking at the page, outside the overlay.
 static constexpr auto s_page_shortcuts = to_array<ListedShortcut>({
+#if defined(AK_OS_MACOS)
+    { "⌘"sv, "Tap to open or close the overlay"sv },
+    { "⌘ L"sv, "Edit the address of this page"sv },
+    { "⌘ T"sv, "Type an address or search for a new tab"sv },
+    { "⌘ /"sv, "Search open tabs, bookmarks and history"sv },
+    { "⌃ Tab"sv, "Recent tabs: keep holding Ctrl and press Tab to move, let go to switch"sv },
+    { "⌃ Shift Tab"sv, "Recent tabs, starting from the least recent"sv },
+    { "⌘ Shift C"sv, "Copy the address of this page"sv },
+    { "⌘ Click"sv, "Open a link in a background tab (so does a middle click)"sv },
+    { "⌘ Shift Click"sv, "Open a link in a new tab, and go to it"sv },
+#else
     { "Ctrl"sv, "Tap to open or close the overlay (keyd sends F18)"sv },
     { "Ctrl L"sv, "Edit the address of this page"sv },
     { "Ctrl T"sv, "Type an address or search for a new tab"sv },
@@ -109,12 +120,17 @@ static constexpr auto s_page_shortcuts = to_array<ListedShortcut>({
     { "Ctrl Shift C"sv, "Copy the address of this page"sv },
     { "Ctrl Click"sv, "Open a link in a background tab (so does a middle click)"sv },
     { "Ctrl Shift Click"sv, "Open a link in a new tab, and go to it"sv },
+#endif
 });
 
 // Keys that work while typing in the overlay's address field.
 static constexpr auto s_address_shortcuts = to_array<ListedShortcut>({
     { "Enter"sv, "Go to the selected row: the address, a tab, a bookmark or a page from history"sv },
+#if defined(AK_OS_MACOS)
+    { "⌘ Enter"sv, "The same, in a new tab"sv },
+#else
     { "Ctrl Enter"sv, "The same, in a new tab"sv },
+#endif
     { "↑ ↓"sv, "Select a row"sv },
     { "Esc"sv, "Stop typing, and use single keys again"sv },
 });
@@ -160,7 +176,11 @@ JsonValue blujay_shortcuts_as_json()
         address_shortcuts.must_append(shortcut_as_json(shortcut.keys, shortcut.description));
 
     JsonArray sections;
+#if defined(AK_OS_MACOS)
+    sections.must_append(section_as_json("In the overlay"sv, "Tap ⌘, then one key. Most are the letter of the ⌘ shortcut that does the same: tap ⌘, then W, is ⌘W."sv, move(command_shortcuts)));
+#else
     sections.must_append(section_as_json("In the overlay"sv, "Tap Ctrl, then one key. Most are the letter of the Ctrl shortcut that does the same: tap Ctrl, then W, is Ctrl+W."sv, move(command_shortcuts)));
+#endif
     sections.must_append(section_as_json("On the page"sv, {}, move(page_shortcuts)));
     sections.must_append(section_as_json("Typing in the address field"sv, {}, move(address_shortcuts)));
     return sections;

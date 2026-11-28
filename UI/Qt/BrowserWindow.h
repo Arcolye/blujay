@@ -190,6 +190,7 @@ public:
     void restore_tabs(Vector<RestoredSessionTab> const&, i64 active_tab_index);
     Tab* current_tab() const { return m_current_tab; }
     BlujayOverlay* blujay_overlay() const { return m_blujay_overlay; }
+    bool start_window_move();
 
     enum class PageCardSlot : u8 {
         RestoreSession,
@@ -333,7 +334,6 @@ private:
     void update_window_decoration_state();
     static bool uses_client_side_decorations();
     void toggle_window_maximized();
-    bool start_window_move();
     void set_always_on_top(bool);
 
     QIcon icon_for_page_mute_state(Tab&) const;

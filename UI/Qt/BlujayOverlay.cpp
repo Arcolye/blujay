@@ -14,6 +14,10 @@
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BookmarkStore.h>
 #include <UI/Qt/BrowserWindow.h>
+#if defined(AK_OS_MACOS)
+#    include <UI/Qt/MacWindow.h>
+#endif
+#include <UI/Qt/NativeTextEditingLineEdit.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Tab.h>
 #include <UI/Qt/WebContentView.h>
@@ -24,8 +28,8 @@
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
-#include <QLineEdit>
 #include <QListWidget>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
 #include <QSet>
@@ -39,12 +43,26 @@ static constexpr int ROW_KIND_ROLE = Qt::UserRole;
 static constexpr int ROW_URL_ROLE = Qt::UserRole + 1;
 static constexpr int ROW_TAB_INDEX_ROLE = Qt::UserRole + 2;
 
+#if defined(AK_OS_MACOS)
+// On macOS, Qt reports Command as ControlModifier and Control as MetaModifier. Cmd+Tab belongs to the system app
+// switcher, so the tab switcher uses physical Ctrl+Tab.
+static constexpr auto SWITCHER_MODIFIER = Qt::MetaModifier;
+static constexpr auto SWITCHER_MODIFIER_KEY = Qt::Key_Meta;
+#else
 // xkb names keys by their evdev code plus 8, so KEY_F18 (188) is 196, whatever the layout makes of it.
 static constexpr quint32 XKB_KEYCODE_F18 = 196;
 
+static constexpr auto SWITCHER_MODIFIER = Qt::ControlModifier;
+static constexpr auto SWITCHER_MODIFIER_KEY = Qt::Key_Control;
+#endif
+
 bool BlujayOverlay::is_toggle_key(QKeyEvent const& event)
 {
+#if defined(AK_OS_MACOS)
+    return event.key() == Qt::Key_F18 || event.key() == Qt::Key_Launch9;
+#else
     return event.key() == Qt::Key_F18 || event.key() == Qt::Key_Launch9 || event.nativeScanCode() == XKB_KEYCODE_F18;
+#endif
 }
 
 // A tab showing nothing yet, such as a new one, which the overlay offers to fill.
@@ -71,13 +89,22 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
 {
     setObjectName("BlujayOverlay");
     setAttribute(Qt::WA_StyledBackground, false);
+#if defined(AK_OS_MACOS)
+    // NB: The page view is a native NSView on macOS, so the overlay must also be native to stack above it.
+    setAttribute(Qt::WA_DontCreateNativeAncestors);
+    setAttribute(Qt::WA_NativeWindow);
+#endif
     // NB: The overlay itself has the focus while single keys run commands, so that no key types into the address field.
     setFocusPolicy(Qt::StrongFocus);
     hide();
 
     // One column, as wide as the window up to a comfortable reading width, centered.
     auto* outer = new QHBoxLayout(this);
+#if defined(AK_OS_MACOS)
+    outer->setContentsMargins(32, 44, 32, 32);
+#else
     outer->setContentsMargins(32, 32, 32, 32);
+#endif
     auto* column = new QWidget(this);
     column->setMaximumWidth(980);
     column->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -92,14 +119,23 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     // Back, forward, reload, and the address of the page under the overlay.
     auto* top_row = new QHBoxLayout;
     top_row->setSpacing(6);
+#if defined(AK_OS_MACOS)
+    m_back_button = make_button(column, QStringLiteral("←"), tr("Back (⌘[)"));
+    m_forward_button = make_button(column, QStringLiteral("→"), tr("Forward (⌘])"));
+    m_reload_button = make_button(column, QStringLiteral("↻"), tr("Reload (⌘R)"));
+#else
     m_back_button = make_button(column, QStringLiteral("←"), tr("Back (Alt+Left)"));
     m_forward_button = make_button(column, QStringLiteral("→"), tr("Forward (Alt+Right)"));
     m_reload_button = make_button(column, QStringLiteral("↻"), tr("Reload (F5)"));
+#endif
     for (auto* button : { m_back_button, m_forward_button, m_reload_button })
         top_row->addWidget(button);
 
-    m_location = new QLineEdit(column);
+    m_location = new NativeTextEditingLineEdit(column);
     m_location->setObjectName("BlujayLocation");
+#if defined(AK_OS_MACOS)
+    m_location->setAttribute(Qt::WA_MacShowFocusRect, false);
+#endif
     m_location->setPlaceholderText(tr("Search or enter address"));
     m_location->setClearButtonEnabled(false);
     m_location->installEventFilter(this);
@@ -181,6 +217,10 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
 
     m_toast_label = new QLabel(&m_window);
     m_toast_label->setObjectName("BlujayToast");
+#if defined(AK_OS_MACOS)
+    m_toast_label->setAttribute(Qt::WA_DontCreateNativeAncestors);
+    m_toast_label->setAttribute(Qt::WA_NativeWindow);
+#endif
     m_toast_label->setStyleSheet(QStringLiteral("#BlujayToast { background: palette(highlight); color: palette(highlighted-text); border-radius: 8px; padding: 6px 12px; }"));
     m_toast_label->hide();
     m_toast_timer = new QTimer(this);
@@ -253,11 +293,22 @@ void BlujayOverlay::did_receive_history(u64 query_id, Vector<WebView::Autocomple
         rebuild_rows_keeping_current_item();
 }
 
+void BlujayOverlay::mousePressEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton && m_window.start_window_move()) {
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
 void BlujayOverlay::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
     auto background = palette().color(QPalette::Window);
+#if !defined(AK_OS_MACOS)
     background.setAlphaF(0.96);
+#endif
     painter.fillRect(rect(), background);
 }
 
@@ -282,6 +333,12 @@ void BlujayOverlay::open(Mode mode, Focus focus)
     setGeometry(m_window.rect());
     show();
     raise();
+#if defined(AK_OS_MACOS)
+    set_appkit_view_opacity(*this, 0.96);
+    ensure_appkit_window_is_exposed(*this);
+    set_appkit_window_controls_visible(m_window, true);
+    make_appkit_window_first_responder(*this);
+#endif
     if (m_is_editing) {
         m_location->setFocus(Qt::ShortcutFocusReason);
         m_location->selectAll();
@@ -317,6 +374,9 @@ void BlujayOverlay::stop_editing()
     update_navigation_buttons();
     update_hint();
     rebuild_rows();
+#if defined(AK_OS_MACOS)
+    make_appkit_window_first_responder(*this);
+#endif
     setFocus(Qt::OtherFocusReason);
 }
 
@@ -330,6 +390,12 @@ void BlujayOverlay::cycle_recent_tabs(int direction)
     // The tab under the overlay is first, so one step forward is the tab used before it, and one step back the
     // least recently used one.
     move_selection(direction);
+}
+
+void BlujayOverlay::commit_switcher()
+{
+    if (isVisible() && m_mode == Mode::Switcher)
+        activate_selected_row(false);
 }
 
 void BlujayOverlay::note_tab_activated(Tab* tab)
@@ -355,6 +421,16 @@ Vector<Tab*> BlujayOverlay::tabs_by_recency()
 
 void BlujayOverlay::update_hint()
 {
+#if defined(AK_OS_MACOS)
+    if (m_mode == Mode::Switcher)
+        m_hint->setText(tr("Release Ctrl: switch · Tab / Shift+Tab: move · ⌘W: close tab · Esc: cancel"));
+    else if (m_mode == Mode::Search)
+        m_hint->setText(tr("Enter: go to the selected match · ⌘Enter: open it in a new tab · Esc: single keys"));
+    else if (m_is_editing)
+        m_hint->setText(tr("Enter: go · ⌘Enter: new tab · Esc: single keys"));
+    else
+        m_hint->setText(tr("L: edit address · T: new tab · /: search · W: close tab · ?: all keys · Esc: back to page"));
+#else
     if (m_mode == Mode::Switcher)
         m_hint->setText(tr("Release Ctrl: switch · Tab / Shift+Tab: move · Ctrl+W: close tab · Esc: cancel"));
     else if (m_mode == Mode::Search)
@@ -363,6 +439,7 @@ void BlujayOverlay::update_hint()
         m_hint->setText(tr("Enter: go · Ctrl+Enter: new tab · Esc: single keys"));
     else
         m_hint->setText(tr("L: edit address · T: new tab · /: search · W: close tab · ?: all keys · Esc: back to page"));
+#endif
 }
 
 void BlujayOverlay::close()
@@ -370,12 +447,19 @@ void BlujayOverlay::close()
     if (!isVisible())
         return;
     hide();
+#if defined(AK_OS_MACOS)
+    set_appkit_window_controls_visible(m_window, false);
+#endif
     if (m_tab_under_overlay)
         m_tab_under_overlay->view().remove_floating_surface(*this);
     m_tab_under_overlay = nullptr;
 
-    if (auto* tab = m_window.current_tab())
+    if (auto* tab = m_window.current_tab()) {
+#if defined(AK_OS_MACOS)
+        make_appkit_window_first_responder(tab->view());
+#endif
         tab->view().setFocus(Qt::OtherFocusReason);
+    }
 }
 
 void BlujayOverlay::edit_address()
@@ -452,6 +536,9 @@ void BlujayOverlay::show_toast(QString const& message)
         view.add_floating_surface(*m_toast_label);
         m_toast_label->show();
         m_toast_label->raise();
+#if defined(AK_OS_MACOS)
+        round_appkit_view_corners(*m_toast_label, 8, Qt::transparent);
+#endif
     }
     m_toast_timer->start();
 }
@@ -977,10 +1064,14 @@ void BlujayOverlay::refresh_after_tab_change()
 
 void BlujayOverlay::reclaim_focus()
 {
-    if (m_is_editing)
+    if (m_is_editing) {
         m_location->setFocus(Qt::OtherFocusReason);
-    else
+    } else {
+#if defined(AK_OS_MACOS)
+        make_appkit_window_first_responder(*this);
+#endif
         setFocus(Qt::OtherFocusReason);
+    }
 }
 
 // The keys handle_overlay_key() takes, some of which are also bound to menu actions, such as Ctrl+W.
@@ -1000,11 +1091,18 @@ static bool is_overlay_key(QKeyEvent const& event)
     case Qt::Key_F5:
         return true;
     case Qt::Key_W:
+        return (modifiers & ~SWITCHER_MODIFIER) == Qt::ControlModifier;
     case Qt::Key_R:
         return modifiers == Qt::ControlModifier;
+#if defined(AK_OS_MACOS)
+    case Qt::Key_BracketLeft:
+    case Qt::Key_BracketRight:
+        return modifiers == Qt::ControlModifier;
+#else
     case Qt::Key_Left:
     case Qt::Key_Right:
         return modifiers == Qt::AltModifier;
+#endif
     default:
         return false;
     }
@@ -1014,7 +1112,9 @@ bool BlujayOverlay::handle_overlay_key(QKeyEvent& event)
 {
     auto modifiers = event.modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
     auto ctrl = modifiers == Qt::ControlModifier;
+#if !defined(AK_OS_MACOS)
     auto alt = modifiers == Qt::AltModifier;
+#endif
 
     switch (event.key()) {
     case Qt::Key_Escape:
@@ -1046,11 +1146,25 @@ bool BlujayOverlay::handle_overlay_key(QKeyEvent& event)
         activate_selected_row(ctrl);
         return true;
     case Qt::Key_W:
-        if (ctrl) {
+        if ((modifiers & ~SWITCHER_MODIFIER) == Qt::ControlModifier) {
             close_selected_tab();
             return true;
         }
         break;
+#if defined(AK_OS_MACOS)
+    case Qt::Key_BracketLeft:
+        if (ctrl && m_back_button->isEnabled()) {
+            m_back_button->click();
+            return true;
+        }
+        break;
+    case Qt::Key_BracketRight:
+        if (ctrl && m_forward_button->isEnabled()) {
+            m_forward_button->click();
+            return true;
+        }
+        break;
+#else
     case Qt::Key_Left:
         if (alt && m_back_button->isEnabled()) {
             m_back_button->click();
@@ -1063,6 +1177,7 @@ bool BlujayOverlay::handle_overlay_key(QKeyEvent& event)
             return true;
         }
         break;
+#endif
     case Qt::Key_F5:
         if (m_reload_button->isEnabled())
             m_reload_button->click();
@@ -1116,7 +1231,7 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
 
     if (type == QEvent::KeyRelease) {
         // Letting go of Ctrl picks the tab the switcher shows selected, as letting go of Alt does with Alt+Tab.
-        if (key_event.key() == Qt::Key_Control && isVisible() && m_mode == Mode::Switcher) {
+        if (key_event.key() == SWITCHER_MODIFIER_KEY && isVisible() && m_mode == Mode::Switcher) {
             activate_selected_row(false);
             return true;
         }
@@ -1144,9 +1259,9 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
     // NB: / takes Shift on some layouts, such as German, where it is Shift+7.
     else if ((modifiers & ~Qt::ShiftModifier) == Qt::ControlModifier && key_event.key() == Qt::Key_Slash)
         action = Action::OpenSearch;
-    else if (modifiers == Qt::ControlModifier && key_event.key() == Qt::Key_Tab)
+    else if (modifiers == SWITCHER_MODIFIER && key_event.key() == Qt::Key_Tab)
         action = Action::RecentForward;
-    else if (modifiers == (Qt::ControlModifier | Qt::ShiftModifier) && (key_event.key() == Qt::Key_Backtab || key_event.key() == Qt::Key_Tab))
+    else if (modifiers == (SWITCHER_MODIFIER | Qt::ShiftModifier) && (key_event.key() == Qt::Key_Backtab || key_event.key() == Qt::Key_Tab))
         action = Action::RecentBack;
     else if (modifiers == (Qt::ControlModifier | Qt::ShiftModifier) && key_event.key() == Qt::Key_C)
         action = Action::CopyUrl;

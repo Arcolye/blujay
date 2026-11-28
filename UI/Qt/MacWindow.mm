@@ -160,6 +160,15 @@ namespace Ladybird {
 
 static NSEvent* s_latest_window_drag_event;
 static NSInteger s_last_pressure_stage;
+static Function<void()> s_command_tap_handler;
+static bool s_command_tap_armed { false };
+static bool s_command_tap_caps_lock { false };
+static NSTimeInterval s_command_tap_timestamp { 0 };
+static constexpr NSTimeInterval COMMAND_TAP_MAX_DURATION_SECONDS = 0.5;
+static Function<bool(int direction)> s_control_tab_step_handler;
+static Function<void()> s_control_tab_release_handler;
+static bool s_control_tab_active { false };
+static constexpr unsigned short MACOS_TAB_KEYCODE = 0x30;
 
 static bool is_window_drag_on_gesture_enabled()
 {
@@ -420,6 +429,104 @@ Optional<AppKitScrollMomentumTransition> take_appkit_scroll_momentum_transition_
     return {};
 }
 
+static void handle_command_tap_event(NSEvent* event)
+{
+    if (!event || !s_command_tap_handler || !NSApp.active) {
+        s_command_tap_armed = false;
+        return;
+    }
+
+    switch (event.type) {
+    case NSEventTypeFlagsChanged: {
+        auto flags = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+        bool command_down = (flags & NSEventModifierFlagCommand) != 0;
+        bool other_modifiers = (flags & (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagFunction)) != 0;
+        bool caps_lock = (flags & NSEventModifierFlagCapsLock) != 0;
+        if (!s_command_tap_armed) {
+            if (command_down && !other_modifiers && event.window != nil) {
+                s_command_tap_armed = true;
+                s_command_tap_caps_lock = caps_lock;
+                s_command_tap_timestamp = event.timestamp;
+            }
+            return;
+        }
+        if (other_modifiers || caps_lock != s_command_tap_caps_lock) {
+            s_command_tap_armed = false;
+            return;
+        }
+        if (!command_down) {
+            bool within_tap_window = event.timestamp >= s_command_tap_timestamp
+                && (event.timestamp - s_command_tap_timestamp) <= COMMAND_TAP_MAX_DURATION_SECONDS;
+            s_command_tap_armed = false;
+            if (within_tap_window) {
+                QMetaObject::invokeMethod(
+                    QCoreApplication::instance(),
+                    [] {
+                        if (s_command_tap_handler)
+                            s_command_tap_handler();
+                    },
+                    Qt::QueuedConnection);
+            }
+        }
+        return;
+    }
+    case NSEventTypeMouseMoved:
+    case NSEventTypeMouseEntered:
+    case NSEventTypeMouseExited:
+    case NSEventTypeCursorUpdate:
+    case NSEventTypeAppKitDefined:
+    case NSEventTypeApplicationDefined:
+    case NSEventTypePeriodic:
+        return;
+    default:
+        s_command_tap_armed = false;
+        return;
+    }
+}
+
+static bool handle_control_tab_event(NSEvent* event)
+{
+    if (!event || !s_control_tab_step_handler)
+        return false;
+
+    if (!NSApp.active) {
+        s_control_tab_active = false;
+        return false;
+    }
+
+    if (event.type == NSEventTypeFlagsChanged) {
+        if (s_control_tab_active && !(event.modifierFlags & NSEventModifierFlagControl)) {
+            s_control_tab_active = false;
+            QMetaObject::invokeMethod(
+                QCoreApplication::instance(),
+                [] {
+                    if (s_control_tab_release_handler)
+                        s_control_tab_release_handler();
+                },
+                Qt::QueuedConnection);
+        }
+        return false;
+    }
+
+    if (event.type != NSEventTypeKeyDown || event.keyCode != MACOS_TAB_KEYCODE || event.window == nil)
+        return false;
+
+    auto modifiers = event.modifierFlags & (NSEventModifierFlagControl | NSEventModifierFlagCommand | NSEventModifierFlagOption | NSEventModifierFlagShift);
+    int direction = 0;
+    if (modifiers == NSEventModifierFlagControl)
+        direction = 1;
+    else if (modifiers == (NSEventModifierFlagControl | NSEventModifierFlagShift))
+        direction = -1;
+    else
+        return false;
+
+    if (!s_control_tab_step_handler(direction))
+        return false;
+
+    s_control_tab_active = true;
+    return true;
+}
+
 class LadybirdAppKitEventCaptureFilter final : public QAbstractNativeEventFilter {
 public:
     AK_ALLOC_WITH_KMALLOC;
@@ -430,6 +537,9 @@ public:
             return false;
 
         auto* event = static_cast<NSEvent*>(message);
+        handle_command_tap_event(event);
+        if (handle_control_tab_event(event))
+            return true;
         follow_mouse_while_inactive(event);
         record_appkit_scroll_momentum_transition(event);
 
@@ -459,8 +569,36 @@ void install_appkit_event_capture()
 
     if (auto* application = QCoreApplication::instance()) {
         application->installNativeEventFilter(filter);
+        // NB: App switching (Cmd+Tab) or losing focus while Cmd is held never sends another key event to us.
+        [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillResignActiveNotification
+                                                        object:NSApp
+                                                         queue:nil
+                                                    usingBlock:^(NSNotification*) {
+                                                        s_command_tap_armed = false;
+                                                        s_control_tab_active = false;
+                                                    }];
+        [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification
+                                                        object:nil
+                                                         queue:nil
+                                                    usingBlock:^(NSNotification*) {
+                                                        s_command_tap_armed = false;
+                                                        s_control_tab_active = false;
+                                                    }];
         installed = true;
     }
+}
+
+void set_appkit_command_tap_handler(Function<void()> handler)
+{
+    s_command_tap_handler = move(handler);
+    s_command_tap_armed = false;
+}
+
+void set_appkit_control_tab_handler(Function<bool(int direction)> on_step, Function<void()> on_release)
+{
+    s_control_tab_step_handler = move(on_step);
+    s_control_tab_release_handler = move(on_release);
+    s_control_tab_active = false;
 }
 
 static NSWindow* appkit_window_for(QWidget& widget)
@@ -659,6 +797,25 @@ void reapply_appkit_window_control_offsets(QWidget& widget)
 
     LadybirdWindowControlOffsetObserver* observer = objc_getAssociatedObject(view.window, &s_window_control_offset_observer_key);
     [observer applyWindowControlOffsets];
+}
+
+void set_appkit_window_controls_visible(QWidget& widget, bool visible)
+{
+    if (QGuiApplication::platformName() != "cocoa")
+        return;
+    auto* view = reinterpret_cast<NSView*>(widget.internalWinId());
+    if (!view || !view.window)
+        return;
+
+    auto* window = view.window;
+    if (window.styleMask & NSWindowStyleMaskFullScreen)
+        return;
+
+    constexpr NSWindowButton button_types[] = { NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton };
+    for (auto button_type : button_types) {
+        if (auto* button = [window standardWindowButton:button_type])
+            button.hidden = !visible;
+    }
 }
 
 bool start_appkit_window_drag(QWidget& widget)

@@ -43,7 +43,12 @@ void offset_appkit_window_controls(QWidget&, int x_offset, int y_offset);
 // AppKit puts the window controls back in their default place when the window title changes; this moves them back
 // to their offset right away, before the next frame is drawn.
 void reapply_appkit_window_control_offsets(QWidget&);
+void set_appkit_window_controls_visible(QWidget&, bool visible);
 void install_appkit_event_capture();
+// Called when the Command key is tapped by itself while the application is active.
+void set_appkit_command_tap_handler(Function<void()>);
+// Handles physical Ctrl+Tab / Ctrl+Shift+Tab before AppKit's window key-view handling intercepts it, and notifies when Ctrl is released.
+void set_appkit_control_tab_handler(Function<bool(int direction)> on_step, Function<void()> on_release);
 // Popups, such as popovers and menus, move along with the window they hang from, and cannot be moved on their own.
 void install_appkit_popup_attachment();
 // What AppKit says of a flick's momentum at the scroll event a wheel event came from, which Qt does not pass on.

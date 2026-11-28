@@ -704,6 +704,12 @@ Tab& BrowserWindow::new_tab_from_url(URL::URL const& url, Web::HTML::ActivateTab
 
 void BrowserWindow::open_new_tab()
 {
+    // Blujay: New Tab opens the overlay ready for an address, rather than creating a blank tab first.
+    if (m_blujay_overlay) {
+        m_blujay_overlay->open(BlujayOverlay::Mode::NewTab);
+        return;
+    }
+
     // NB: With the focus already in the selected tab's address field, its focus ring moves to the new tab's field as it
     //     is, rather than fading in again.
     auto focus_ring_transition = focus_is_in_location_edit_of(*this) ? Tab::FocusRingTransition::Immediate : Tab::FocusRingTransition::FadeIn;
@@ -1666,6 +1672,10 @@ QString BrowserWindow::tool_tip_for_page_mute_state(Tab& tab) const
 
 void BrowserWindow::show_all_tabs()
 {
+    if (m_blujay_overlay) {
+        m_blujay_overlay->open(BlujayOverlay::Mode::Search);
+        return;
+    }
     m_tabs_container->show_all_tabs();
 }
 
@@ -1705,6 +1715,9 @@ void BrowserWindow::show_find_in_page()
 {
     if (!m_current_tab)
         return;
+
+    if (m_blujay_overlay)
+        m_blujay_overlay->close();
 
     m_current_tab->show_find_in_page();
 }
@@ -1803,16 +1816,20 @@ bool BrowserWindow::event(QEvent* event)
     if (event->type() == QEvent::Show) {
         hide_appkit_window_title(*this);
         offset_appkit_window_controls(*this, NATIVE_WINDOW_CONTROL_X_OFFSET, NATIVE_WINDOW_CONTROL_Y_OFFSET);
+        set_appkit_window_controls_visible(*this, m_blujay_overlay && m_blujay_overlay->is_open());
     }
     // NB: Qt sends this right after it sets the native title, which also puts the controls back in their default place.
     if (event->type() == QEvent::WindowTitleChange)
         reapply_appkit_window_control_offsets(*this);
+    if (event->type() == QEvent::WindowStateChange)
+        set_appkit_window_controls_visible(*this, m_blujay_overlay && m_blujay_overlay->is_open());
     if (event->type() == QEvent::PlatformSurface) {
         auto* platform_surface_event = static_cast<QPlatformSurfaceEvent*>(event);
         if (platform_surface_event->surfaceEventType() == QPlatformSurfaceEvent::SurfaceCreated) {
             QTimer::singleShot(0, this, [this] {
                 hide_appkit_window_title(*this);
                 offset_appkit_window_controls(*this, NATIVE_WINDOW_CONTROL_X_OFFSET, NATIVE_WINDOW_CONTROL_Y_OFFSET);
+                set_appkit_window_controls_visible(*this, m_blujay_overlay && m_blujay_overlay->is_open());
             });
         }
     }

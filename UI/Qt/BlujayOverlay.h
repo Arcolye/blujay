@@ -16,9 +16,9 @@
 
 class QKeyEvent;
 class QLabel;
-class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
+class QMouseEvent;
 class QTimer;
 class QToolButton;
 
@@ -30,6 +30,7 @@ namespace Ladybird {
 
 class BrowserWindow;
 struct BlujayBinding;
+class NativeTextEditingLineEdit;
 class Tab;
 
 // Covers the whole browser window while open. Hidden, it costs nothing: the page presents straight to the compositor.
@@ -61,12 +62,16 @@ public:
     void open(Mode = Mode::CurrentTab, Focus = Focus::Commands);
     // Opens the switcher, or moves through it while it is open. 1 is Ctrl+Tab, -1 is Ctrl+Shift+Tab.
     void cycle_recent_tabs(int direction);
+    // Picks the selected tab if the switcher is currently open.
+    void commit_switcher();
     void close();
     void toggle();
     // Puts the keys in the overlay's address field, wherever Ladybird would put them in its own, hidden one.
     void edit_address();
     // Copies the address of the current page, and says so for a moment over the page.
     void copy_current_url();
+    // Closes the tab currently selected in the overlay list.
+    void close_selected_tab();
     // A link opened in a new tab behind the current one, as with a middle click or Ctrl+click.
     void did_open_background_tab(Tab&);
     bool is_open() const { return isVisible(); }
@@ -76,6 +81,7 @@ public:
 
 protected:
     virtual bool eventFilter(QObject*, QEvent*) override;
+    virtual void mousePressEvent(QMouseEvent*) override;
     virtual void paintEvent(QPaintEvent*) override;
 
 private:
@@ -100,7 +106,6 @@ private:
     void select_row(int row);
     void move_selection(int delta);
     void activate_selected_row(bool in_new_tab);
-    void close_selected_tab();
     void navigate_to(URL::URL const&, bool in_new_tab);
     void open_page(StringView url);
     void update_navigation_buttons();
@@ -140,7 +145,7 @@ private:
     QToolButton* m_back_button { nullptr };
     QToolButton* m_forward_button { nullptr };
     QToolButton* m_reload_button { nullptr };
-    QLineEdit* m_location { nullptr };
+    NativeTextEditingLineEdit* m_location { nullptr };
     QListWidget* m_rows { nullptr };
     QLabel* m_hint { nullptr };
 

@@ -310,6 +310,39 @@ public:
         setQuitOnLastWindowClosed(false);
         install_appkit_event_capture();
         install_appkit_popup_attachment();
+        // Blujay: Tap Cmd on macOS to toggle the overlay when a browser window is active.
+        set_appkit_command_tap_handler([] {
+            if (QApplication::applicationState() != Qt::ApplicationActive || QApplication::activePopupWidget() || QApplication::activeModalWidget())
+                return;
+            if (auto* window = as_if<BrowserWindow>(QApplication::activeWindow())) {
+                if (auto* overlay = window->blujay_overlay())
+                    overlay->toggle();
+            }
+        });
+        // Blujay: Intercept physical Ctrl+Tab / Ctrl+Shift+Tab before AppKit's key-view handling swallows it.
+        set_appkit_control_tab_handler(
+            [](int direction) {
+                if (QApplication::applicationState() != Qt::ApplicationActive || QApplication::activePopupWidget() || QApplication::activeModalWidget())
+                    return false;
+                auto* window = as_if<BrowserWindow>(QApplication::activeWindow());
+                if (!window || !window->blujay_overlay())
+                    return false;
+                QPointer<BlujayOverlay> overlay { window->blujay_overlay() };
+                QMetaObject::invokeMethod(
+                    overlay,
+                    [overlay, direction] {
+                        if (overlay)
+                            overlay->cycle_recent_tabs(direction);
+                    },
+                    Qt::QueuedConnection);
+                return true;
+            },
+            [] {
+                if (auto* window = as_if<BrowserWindow>(QApplication::activeWindow())) {
+                    if (auto* overlay = window->blujay_overlay())
+                        overlay->commit_switcher();
+                }
+            });
 #endif
         installEventFilter(&m_plain_text_event_filter);
 
@@ -414,14 +447,30 @@ public:
         m_new_private_window_action->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N));
         QObject::connect(m_new_private_window_action, &QAction::triggered, this, []() { Application::the().open_new_window(WebView::IsPrivate::Yes); });
 
+        auto close_active_overlay = []() {
+            if (auto* window = Application::the().active_window_if_any()) {
+                if (auto* overlay = window->blujay_overlay())
+                    overlay->close();
+            }
+        };
+
         m_reopen_recently_closed_tab_action = make_action("&Reopen Closed Tab");
         m_reopen_recently_closed_tab_action->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T));
-        QObject::connect(m_reopen_recently_closed_tab_action, &QAction::triggered, this, []() { Application::the().reopen_recently_closed_tab(Application::the().active_window_if_any()); });
+        QObject::connect(m_reopen_recently_closed_tab_action, &QAction::triggered, this, [close_active_overlay]() {
+            close_active_overlay();
+            Application::the().reopen_recently_closed_tab(Application::the().active_window_if_any());
+        });
         update_reopen_recently_closed_action();
 
         m_close_current_tab_action = make_action("&Close Current Tab");
         m_close_current_tab_action->setShortcuts(QKeySequence::keyBindings(QKeySequence::StandardKey::Close));
         QObject::connect(m_close_current_tab_action, &QAction::triggered, this, []() {
+            if (auto* window = Application::the().active_window_if_any()) {
+                if (auto* overlay = window->blujay_overlay(); overlay && overlay->is_open()) {
+                    overlay->close_selected_tab();
+                    return;
+                }
+            }
             auto* tab = Application::the().active_tab();
             if (!tab)
                 return;
@@ -447,8 +496,16 @@ public:
 #endif
         });
         QObject::connect(m_open_next_tab_action, &QAction::triggered, this, []() {
-            if (auto* window = Application::the().active_window_if_any())
-                window->open_next_tab();
+            auto* window = Application::the().active_window_if_any();
+            if (!window)
+                return;
+#if defined(AK_OS_MACOS)
+            if ((QGuiApplication::keyboardModifiers() & Qt::MetaModifier) && window->blujay_overlay()) {
+                window->blujay_overlay()->cycle_recent_tabs(1);
+                return;
+            }
+#endif
+            window->open_next_tab();
         });
 
         m_open_previous_tab_action = make_action("Open &Previous Tab");
@@ -462,8 +519,16 @@ public:
 #endif
         });
         QObject::connect(m_open_previous_tab_action, &QAction::triggered, this, []() {
-            if (auto* window = Application::the().active_window_if_any())
-                window->open_previous_tab();
+            auto* window = Application::the().active_window_if_any();
+            if (!window)
+                return;
+#if defined(AK_OS_MACOS)
+            if ((QGuiApplication::keyboardModifiers() & Qt::MetaModifier) && window->blujay_overlay()) {
+                window->blujay_overlay()->cycle_recent_tabs(-1);
+                return;
+            }
+#endif
+            window->open_previous_tab();
         });
 
         m_search_tabs_action = make_action("&Search Tabs…");
@@ -499,6 +564,8 @@ public:
 
         m_reload_action = create_application_action(*m_application_widget, application.reload_action(), IncludeActionIcon::No);
         m_reload_bypassing_cache_action = create_application_action(*m_application_widget, application.reload_bypassing_cache_action(), IncludeActionIcon::No);
+        for (auto* action : { m_open_settings_action, m_open_downloads_action, m_reload_action, m_reload_bypassing_cache_action })
+            QObject::connect(action, &QAction::triggered, this, close_active_overlay);
 
         // NB: Esc only labels the item. The page view stops a load on Esc itself, after the node picker has had its
         //     chance at the key, so it isn't a window-wide shortcut that would take Esc from every widget.
@@ -534,6 +601,8 @@ public:
         m_zoom_in_action = create_application_action(*m_application_widget, application.zoom_in_action(), IncludeActionIcon::No);
         m_zoom_out_action = create_application_action(*m_application_widget, application.zoom_out_action(), IncludeActionIcon::No);
         m_reset_zoom_action = create_application_action(*m_application_widget, application.reset_zoom_action(), IncludeActionIcon::No);
+        for (auto* action : { m_zoom_in_action, m_zoom_out_action, m_reset_zoom_action })
+            QObject::connect(action, &QAction::triggered, this, close_active_overlay);
 
         m_quit_action = make_action("&Quit");
         m_quit_action->setShortcuts(QKeySequence::keyBindings(QKeySequence::StandardKey::Quit));

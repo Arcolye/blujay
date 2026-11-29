@@ -306,6 +306,7 @@ public:
         : QApplication(arguments.argc, arguments.argv)
         , m_application_widget(make<QWidget>())
     {
+        setApplicationDisplayName(QStringLiteral("Blujay"));
 #if defined(AK_OS_MACOS)
         setQuitOnLastWindowClosed(false);
         install_appkit_event_capture();
@@ -857,9 +858,9 @@ Hub::UIInfo Application::current_ui_info() const
 {
     QMessageBox dialog;
     dialog.setIcon(QMessageBox::Warning);
-    dialog.setText(QObject::tr("Ladybird is already running, but it is not responding."));
-    dialog.setInformativeText(QObject::tr("To open Ladybird with this profile, the Ladybird that is running must be closed first. What its pages have not saved will be lost."));
-    auto* close_button = dialog.addButton(QObject::tr("Close Ladybird"), QMessageBox::DestructiveRole);
+    dialog.setText(QObject::tr("Blujay is already running, but it is not responding."));
+    dialog.setInformativeText(QObject::tr("To open Blujay with this profile, the Blujay that is running must be closed first. What its pages have not saved will be lost."));
+    auto* close_button = dialog.addButton(QObject::tr("Close Blujay"), QMessageBox::DestructiveRole);
     dialog.setDefaultButton(dialog.addButton(QMessageBox::Cancel));
     // NB: Nothing else of this launch is on the screen yet, so the question has to be where the user sees it.
     dialog.setWindowFlag(Qt::WindowStaysOnTopHint);
@@ -915,7 +916,7 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
     // NB: This must answer while the main thread waits for the Hub to initialize, so it answers on its own thread.
     //     Every round uses the same server, as its name cannot be registered again right after it was let go of.
     auto hub_bootstrap = adopt_ref(*new HubBootstrap);
-    IPC::MachBootstrapListener bootstrap_listener { WebView::mach_server_name_for_process("Ladybird-UI"sv, Core::System::getpid()) };
+    IPC::MachBootstrapListener bootstrap_listener { WebView::mach_server_name_for_process("Blujay-UI"sv, Core::System::getpid()) };
     if (!bootstrap_listener.is_initialized())
         return Error::from_string_literal("Unable to start the Mach server for the Hub");
     bootstrap_listener.on_bootstrap_request = [hub_bootstrap](IPC::MachBootstrapListener::BootstrapRequest request) {
@@ -1418,8 +1419,8 @@ void Application::will_create_event_loop(Main::Arguments& arguments)
     new PNGMimeConverter;
 #endif
 #if defined(AK_OS_LINUX)
-    // Blujay: Its own Wayland app id, so Hyprland rules and keyd app folders can tell it apart from Ladybird.
-    QGuiApplication::setDesktopFileName(QStringLiteral("blujay"));
+    // Blujay: Match org.blujay.Blujay.desktop so Wayland, DefaultBrowserLinux, and desktop rules stay consistent and distinct from Ladybird.
+    QGuiApplication::setDesktopFileName(QStringLiteral("org.blujay.Blujay"));
     Ladybird::clip_translucent_windows_that_cannot_blend();
 #endif
 #if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
@@ -1832,7 +1833,7 @@ void Application::offer_to_restore_unexpectedly_closed_tabs(BrowserWindow& windo
     Vector<PageCard::Button> buttons;
     buttons.append({ "Not now", PageCard::ButtonRole::Secondary, {} });
     buttons.append({ "Restore tabs", PageCard::ButtonRole::Primary, AK::move(restore_tabs) });
-    window.show_page_card(BrowserWindow::PageCardSlot::RestoreSession, "Ladybird quit unexpectedly", question, AK::move(buttons));
+    window.show_page_card(BrowserWindow::PageCardSlot::RestoreSession, "Blujay quit unexpectedly", question, AK::move(buttons));
 }
 
 void Application::open_startup_tabs(BrowserWindow& window, Vector<URL::URL> const& urls)
@@ -2220,7 +2221,7 @@ bool Application::confirm_stop_active_downloads(QWidget* parent)
 
     if (downloader.has_unresumable_downloads()) {
         QMessageBox dialog(parent ? parent : active_window_if_any());
-        dialog.setWindowTitle("Ladybird");
+        dialog.setWindowTitle("Blujay");
         dialog.setIcon(QMessageBox::Warning);
         dialog.setText("Downloads are still in progress.");
         dialog.setInformativeText("Quitting will cancel downloads that cannot be resumed.");
@@ -2554,7 +2555,7 @@ static QMessageBox* create_message_box(QMessageBox::Icon icon, StringView text, 
 {
     auto* dialog = new QMessageBox(parent);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowTitle("Ladybird");
+    dialog->setWindowTitle("Blujay");
     dialog->setIcon(icon);
     dialog->setTextFormat(Qt::PlainText);
     dialog->setText(qstring_from_ak_string(text));
@@ -2589,13 +2590,13 @@ void Application::display_update_check_result(WebView::UpdateCheckResult::Kind k
 
     switch (kind) {
     case WebView::UpdateCheckResult::Kind::UpToDate:
-        create_message_box(QMessageBox::Information, MUST(String::formatted("Ladybird {} is the newest version.", current_version)), active_window_if_any())->open();
+        create_message_box(QMessageBox::Information, MUST(String::formatted("Blujay {} is the newest version.", current_version)), active_window_if_any())->open();
         return;
     case WebView::UpdateCheckResult::Kind::DevelopmentBuild:
-        create_message_box(QMessageBox::Information, "Development builds of Ladybird do not check for updates."sv, active_window_if_any())->open();
+        create_message_box(QMessageBox::Information, "Development builds of Blujay do not check for updates."sv, active_window_if_any())->open();
         return;
     case WebView::UpdateCheckResult::Kind::Failed:
-        display_error_dialog("Ladybird could not check for updates. Check your internet connection, and try again."sv);
+        display_error_dialog("Blujay could not check for updates. Check your internet connection, and try again."sv);
         return;
     case WebView::UpdateCheckResult::Kind::UpdateAvailable:
         break;
@@ -2626,9 +2627,9 @@ void Application::display_update_check_result(WebView::UpdateCheckResult::Kind k
                             HubConnection::the().async_skip_update_version(version);
                     } });
 
-    auto text = qformatted("You have Ladybird {}.", current_version);
+    auto text = qformatted("You have Blujay {}.", current_version);
     if (first_is_one_of(install_method, WebView::InstallMethod::DEB, WebView::InstallMethod::RPM, WebView::InstallMethod::Flatpak)) {
-        text = qformatted("You have Ladybird {}. Update it with your system's software updater.", current_version);
+        text = qformatted("You have Blujay {}. Update it with your system's software updater.", current_version);
         buttons.append({ "Remind me later", PageCard::ButtonRole::Primary, {} });
 #    if defined(LADYBIRD_HAS_SPARKLE)
     } else if (install_method == WebView::InstallMethod::MacOSApp) {
@@ -2651,7 +2652,7 @@ void Application::display_update_check_result(WebView::UpdateCheckResult::Kind k
                         } });
     }
 
-    window->show_page_card(BrowserWindow::PageCardSlot::Update, qformatted("Ladybird {} is available", *version), text, move(buttons));
+    window->show_page_card(BrowserWindow::PageCardSlot::Update, qformatted("Blujay {} is available", *version), text, move(buttons));
 }
 #endif
 
@@ -2704,8 +2705,8 @@ void Application::offer_restart_after_update()
     // A temporary profile is gone once Ladybird quits, and its windows and tabs with it. A session that could not be
     // saved, as when its database would not open, is gone as well.
     auto reopens = !m_profile_is_temporary && m_session_store && m_session_store->is_persistent();
-    auto text = reopens ? "Restart Ladybird to use the new version. Your windows and tabs will reopen, except private ones."_string : "Restart Ladybird to use the new version."_string;
-    window->show_page_card(BrowserWindow::PageCardSlot::Update, "Ladybird was updated", qstring_from_ak_string(text), move(buttons));
+    auto text = reopens ? "Restart Blujay to use the new version. Your windows and tabs will reopen, except private ones."_string : "Restart Blujay to use the new version."_string;
+    window->show_page_card(BrowserWindow::PageCardSlot::Update, "Blujay was updated", qstring_from_ak_string(text), move(buttons));
 }
 
 void Application::restart()

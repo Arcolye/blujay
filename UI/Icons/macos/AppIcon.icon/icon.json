@@ -1,8 +1,8 @@
 {
   "fill" : {
     "linear-gradient" : [
-      "srgb:0.96078,0.94902,0.98431,1.00000",
-      "srgb:0.91373,0.89804,0.94902,1.00000"
+      "srgb:0.96078,0.97647,0.98824,1.00000",
+      "srgb:0.89412,0.93725,0.96863,1.00000"
     ]
   },
   "fill-specializations" : [
@@ -10,8 +10,8 @@
       "appearance" : "dark",
       "value" : {
         "linear-gradient" : [
-          "srgb:0.17255,0.16471,0.20000,1.00000",
-          "srgb:0.11373,0.10980,0.13333,1.00000"
+          "srgb:0.12157,0.17647,0.25098,1.00000",
+          "srgb:0.07059,0.10588,0.15686,1.00000"
         ]
       }
     }
@@ -23,15 +23,15 @@
           "glass" : false,
           "image-name-specializations" : [
             {
-              "value" : "mark.svg"
+              "value" : "mark.png"
             },
             {
               "appearance" : "dark",
-              "value" : "mark-dark.svg"
+              "value" : "mark-dark.png"
             },
             {
               "appearance" : "tinted",
-              "value" : "mark-mono.svg"
+              "value" : "mark-mono.png"
             }
           ],
           "name" : "Mark"

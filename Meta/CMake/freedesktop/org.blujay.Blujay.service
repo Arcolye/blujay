@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.blujay.Blujay
+Exec=Blujay

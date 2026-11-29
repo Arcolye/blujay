@@ -45,7 +45,7 @@ void set_mach_server_name(ByteString name)
 
 ByteString mach_server_name_for_process(StringView process_name, pid_t pid)
 {
-    return ByteString::formatted("org.ladybird.{}.helper.{}", process_name, pid);
+    return ByteString::formatted("org.blujay.{}.helper.{}", process_name, pid);
 }
 
 static ErrorOr<ByteString> application_directory()

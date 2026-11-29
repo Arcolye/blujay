@@ -808,12 +808,12 @@ ErrorOr<void> Application::create_profile([[maybe_unused]] Optional<StringView> 
         .temporary = Core::StandardPaths::tempfile_directory(),
     };
 #if defined(AK_OS_WINDOWS)
-    // These StandardPaths values already contain "Ladybird" on Windows. Use their parents as the platform roots for profile layouts.
+    // These StandardPaths values already contain "Blujay" on Windows. Use their parents as the platform roots for profile layouts.
     profile_roots.data = LexicalPath { profile_roots.data }.parent().string();
     profile_roots.cache = LexicalPath { profile_roots.cache }.parent().string();
 #endif
 
-    m_instance_data_directory = LexicalPath::join(profile_roots.data, "Ladybird"sv).string();
+    m_instance_data_directory = LexicalPath::join(profile_roots.data, "Blujay"sv).string();
 
 #if defined(AK_OS_ANDROID)
     m_profile = TRY(Profile::create_legacy(profile_roots));
@@ -835,7 +835,7 @@ ErrorOr<void> Application::create_profile([[maybe_unused]] Optional<StringView> 
 void Application::create_mach_port_server([[maybe_unused]] ByteString const& profile_identity)
 {
 #if defined(AK_OS_MACOS)
-    auto mach_process_name = ByteString::formatted("Ladybird-{}", profile_identity);
+    auto mach_process_name = ByteString::formatted("Blujay-{}", profile_identity);
     m_mach_port_server = make<IPC::MachBootstrapListener>(mach_server_name_for_process(mach_process_name, Core::System::getpid()));
     set_mach_server_name(m_mach_port_server->server_port_name());
 

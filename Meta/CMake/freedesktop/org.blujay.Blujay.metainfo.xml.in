@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Copyright 2025-present, the Ladybird developers. -->
 <component type="desktop-application">
-  <id>org.ladybird.Ladybird</id>
+  <id>org.blujay.Blujay</id>
 
-  <name>Ladybird</name>
+  <name>Blujay</name>
   <summary>Truly independent web browser</summary>
 
   <developer id="org.ladybird">
@@ -24,8 +24,8 @@
 
   <description>
     <p>
-      Ladybird is a brand-new browser and web engine.
-      Driven by a web standards first approach, Ladybird aims to render the modern web with good performance, stability and security.
+      Blujay is a web browser built on the Ladybird web engine.
+      Driven by a web standards first approach, Blujay aims to render the modern web with good performance, stability and security.
     </p>
   </description>
 
@@ -37,7 +37,7 @@
     <mediatype>x-scheme-handler/https</mediatype>
   </provides>
 
-  <launchable type="desktop-id">org.ladybird.Ladybird.desktop</launchable>
+  <launchable type="desktop-id">org.blujay.Blujay.desktop</launchable>
   <releases>
     <release version="@METAINFO_RELEASE_VERSION@" type="@METAINFO_RELEASE_TYPE@" date="@DATE@">
       <description>

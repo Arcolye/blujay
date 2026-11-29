@@ -45,14 +45,14 @@ endif()
 
 function(create_ladybird_bundle target_name)
     set_target_properties(${target_name} PROPERTIES
-        OUTPUT_NAME "Ladybird"
-        MACOSX_BUNDLE_GUI_IDENTIFIER org.ladybird.Ladybird
+        OUTPUT_NAME "Blujay"
+        MACOSX_BUNDLE_GUI_IDENTIFIER org.blujay.Blujay
         MACOSX_BUNDLE_BUNDLE_VERSION ${LADYBIRD_BROWSER_VERSION}
         MACOSX_BUNDLE_SHORT_VERSION_STRING ${LADYBIRD_BROWSER_VERSION}
         MACOSX_BUNDLE_INFO_PLIST "${LADYBIRD_SOURCE_DIR}/UI/Info.plist"
         MACOSX_BUNDLE TRUE
         WIN32_EXECUTABLE TRUE
-        XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER org.ladybird.Ladybird
+        XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER org.blujay.Blujay
     )
 
     if (APPLE)
@@ -79,9 +79,9 @@ function(create_ladybird_bundle target_name)
             set(icon_composer_icon "${LADYBIRD_SOURCE_DIR}/UI/Icons/macos/AppIcon.icon")
             set_property(TARGET ${target_name} APPEND PROPERTY LINK_DEPENDS
                 "${icon_composer_icon}/icon.json"
-                "${icon_composer_icon}/Assets/mark.svg"
-                "${icon_composer_icon}/Assets/mark-dark.svg"
-                "${icon_composer_icon}/Assets/mark-mono.svg"
+                "${icon_composer_icon}/Assets/mark.png"
+                "${icon_composer_icon}/Assets/mark-dark.png"
+                "${icon_composer_icon}/Assets/mark-mono.png"
             )
 
             set(asset_catalog_dir "${CMAKE_CURRENT_BINARY_DIR}/${target_name}_asset_catalog")

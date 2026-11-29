@@ -42,7 +42,7 @@ case "$architecture" in
         ;;
 esac
 
-name="ladybird-${version}-Linux-${architecture}.AppImage"
+name="blujay-${version}-Linux-${architecture}.AppImage"
 update_information="zsync|https://download.ladybird.org/linux/latest/ladybird-Linux-${architecture}.AppImage.zsync"
 
 work_directory=$(mktemp -d)
@@ -70,9 +70,9 @@ echo AppImage >"$appdir/usr/share/Lagom/package-format"
 
 "$work_directory/linuxdeploy" --appdir "$appdir" \
     --deploy-deps-only "$appdir/usr/lib" --deploy-deps-only "$appdir/usr/libexec" \
-    --executable "$appdir/usr/bin/Ladybird" \
-    --desktop-file "$appdir/usr/share/applications/org.ladybird.Ladybird.desktop" \
-    --icon-file "$appdir/usr/share/icons/hicolor/scalable/apps/org.ladybird.Ladybird.svg"
+    --executable "$appdir/usr/bin/Blujay" \
+    --desktop-file "$appdir/usr/share/applications/org.blujay.Blujay.desktop" \
+    --icon-file "$appdir/usr/share/icons/hicolor/scalable/apps/org.blujay.Blujay.svg"
 
 # linuxdeploy gives every library the runpath of one in usr/lib, which the plugins in directories below it do not share.
 while IFS= read -r library; do
@@ -81,7 +81,7 @@ while IFS= read -r library; do
     fi
 done < <(find "$appdir/usr/lib" -mindepth 2 -type f -name '*.so*')
 
-ln -sf usr/bin/Ladybird "$appdir/AppRun"
+ln -sf usr/bin/Blujay "$appdir/AppRun"
 
 ARCH="$architecture" "$work_directory/appimagetool" --no-appstream --runtime-file "$work_directory/runtime" \
     -u "$update_information" "$appdir" "$output_directory/$name"

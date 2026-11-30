@@ -13,6 +13,7 @@
 #include <LibURL/URL.h>
 #include <LibWebView/Settings.h>
 #include <UI/Qt/BlujayTabTree.h>
+#include <UI/Qt/BlujayTheme.h>
 #if defined(AK_OS_MACOS)
 #    include <UI/Qt/MacWindow.h>
 #endif
@@ -111,6 +112,7 @@ public:
 
 protected:
     virtual bool eventFilter(QObject*, QEvent*) override;
+    virtual void changeEvent(QEvent*) override;
 #if defined(AK_OS_MACOS)
     virtual void mousePressEvent(QMouseEvent*) override;
 #endif
@@ -146,7 +148,9 @@ private:
     void schedule_persist_tab_tree();
     void persist_tab_tree();
     void schedule_tab_change_refresh();
+    virtual void appearance_changed() override;
     virtual void tab_settings_changed() override;
+    void apply_theme();
     void update_hint();
     void select_row(int row);
     void move_selection(int delta);
@@ -194,6 +198,9 @@ private:
 #endif
 
     BrowserWindow& m_window;
+    BlujayOverlayColors m_colors;
+    bool m_has_applied_theme { false };
+    bool m_is_applying_theme { false };
     Mode m_mode { Mode::CurrentTab };
     // Whether keys type into the address field, rather than run single-key commands.
     bool m_is_editing { false };

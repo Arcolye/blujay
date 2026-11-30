@@ -30,6 +30,7 @@ set(TEST_SOURCES
     TestBackingStoreRelease.cpp
     TestBlujayOverlayBlur.cpp
     TestBlujayTabTree.cpp
+    TestBlujayTheme.cpp
     TestChromeIcons.cpp
     TestDownloadPresentation.cpp
     TestHiddenPageSizing.cpp

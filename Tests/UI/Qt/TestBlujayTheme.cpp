@@ -1,0 +1,160 @@
+/*
+ * Copyright (c) 2026-present, the Ladybird developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#include <LibTest/TestCase.h>
+#include <UI/Qt/BlujayTheme.h>
+#include <UI/Qt/Theme.h>
+
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
+#include <QWidget>
+
+using namespace Ladybird;
+
+static constexpr auto CATPPUCCIN_TOML = R"(
+mode = "dark"
+
+accent = "#89b4fa"
+selection = "#45475a"
+muted = "#585b70"
+
+background = "#1e1e2e"
+dark_background = "#161622"
+darker_background = "#101019"
+lighter_background = "#313244"
+
+foreground = "#cdd6f4"
+dark_foreground = "#6c7086"
+light_foreground = "#bac2de"
+)";
+
+static constexpr auto LATTE_TOML = R"(
+mode = "light"
+
+accent = "#1e66f5"
+selection = "#ccd0da"
+muted = "#acb0be"
+
+background = "#eff1f5"
+dark_background = "#e3e4e8"
+darker_background = "#d7d8dc"
+lighter_background = "#dce0e8"
+
+foreground = "#4c4f69"
+)";
+
+TEST_CASE(parse_omarchy_colors_toml_reads_dark_and_light_themes)
+{
+    auto dark = parse_omarchy_colors_toml(QString::fromUtf8(CATPPUCCIN_TOML));
+    EXPECT(dark.has_value());
+    EXPECT(dark->is_dark);
+    EXPECT_EQ(dark->background, QColor("#1e1e2e"));
+    EXPECT_EQ(dark->lighter_background, QColor("#313244"));
+    EXPECT_EQ(dark->foreground, QColor("#cdd6f4"));
+    EXPECT_EQ(dark->accent, QColor("#89b4fa"));
+    EXPECT_EQ(dark->selection, QColor("#45475a"));
+
+    auto light = parse_omarchy_colors_toml(QString::fromUtf8(LATTE_TOML));
+    EXPECT(light.has_value());
+    EXPECT(!light->is_dark);
+    EXPECT_EQ(light->background, QColor("#eff1f5"));
+    EXPECT_EQ(light->accent, QColor("#1e66f5"));
+}
+
+TEST_CASE(contrasting_text_color_picks_readable_foreground_for_pastel_and_deep_accents)
+{
+    // Bright pastel/neon accents need dark text.
+    auto on_catppuccin_blue = contrasting_text_color(QColor("#89b4fa"), QColor("#101019"));
+    EXPECT(on_catppuccin_blue.lightness() < 40);
+
+    auto on_hackerman_green = contrasting_text_color(QColor("#82fb9c"));
+    EXPECT(on_hackerman_green.lightness() < 40);
+
+    // Deep saturated accents need white text.
+    auto on_latte_blue = contrasting_text_color(QColor("#1e66f5"));
+    EXPECT_EQ(on_latte_blue, QColor(Qt::white));
+}
+
+TEST_CASE(blujay_overlay_color_precedence_respects_private_ladybird_theme_and_omarchy)
+{
+    auto omarchy = parse_omarchy_colors_toml(QString::fromUtf8(CATPPUCCIN_TOML));
+    EXPECT(omarchy.has_value());
+
+    QWidget normal_window;
+    QWidget private_window;
+    Theme::mark_private_window(private_window);
+
+    WebView::Appearance settings;
+    settings.interface_theme = WebView::ThemePreference::System;
+    settings.color_theme = WebView::ColorTheme::Neutral;
+    Theme::set_interface_theme(settings.interface_theme);
+    Theme::set_color_theme(settings.color_theme);
+
+    // 1. Neutral + Omarchy uses Omarchy's full palette with bold accent selection.
+    auto omarchy_resolved = resolve_blujay_overlay_colors(normal_window, false, settings, omarchy);
+    EXPECT_EQ(omarchy_resolved.backdrop, QColor("#1e1e2e"));
+    EXPECT_EQ(omarchy_resolved.accent, QColor("#89b4fa"));
+    EXPECT_EQ(omarchy_resolved.selection, QColor("#89b4fa"));
+    EXPECT(omarchy_resolved.selection_text.lightness() < 40);
+
+    // 2. Explicit Ladybird Color Theme overrides Omarchy.
+    settings.color_theme = WebView::ColorTheme::Moss;
+    Theme::set_color_theme(settings.color_theme);
+    auto moss_resolved = resolve_blujay_overlay_colors(normal_window, false, settings, omarchy);
+    EXPECT_EQ(moss_resolved.backdrop, Theme::panel().surface);
+    EXPECT_EQ(moss_resolved.accent, Theme::accent());
+    EXPECT_EQ(moss_resolved.selection, Theme::selected_row());
+
+    // 3. Private window overrides both Ladybird Color Theme and Omarchy.
+    auto private_resolved = resolve_blujay_overlay_colors(private_window, true, settings, omarchy);
+    EXPECT_EQ(private_resolved.backdrop, Theme::chrome(private_window).toolbar);
+    EXPECT(private_resolved.is_dark);
+
+    // 4. Explicit Light mode in Ladybird with a dark Omarchy theme keeps Light surfaces and Omarchy accent.
+    settings.color_theme = WebView::ColorTheme::Neutral;
+    settings.interface_theme = WebView::ThemePreference::Light;
+    Theme::set_color_theme(settings.color_theme);
+    Theme::set_interface_theme(settings.interface_theme);
+    auto light_override = resolve_blujay_overlay_colors(normal_window, false, settings, omarchy);
+    EXPECT(!light_override.is_dark);
+    EXPECT_EQ(light_override.backdrop, Theme::panel().surface);
+    EXPECT_EQ(light_override.accent, QColor("#89b4fa"));
+
+    // Restore defaults for subsequent tests.
+    Theme::set_interface_theme(WebView::ThemePreference::System);
+    Theme::set_color_theme(WebView::ColorTheme::Neutral);
+}
+
+TEST_CASE(omarchy_theme_watcher_reloads_on_theme_file_change)
+{
+    QTemporaryDir temp_dir;
+    EXPECT(temp_dir.isValid());
+
+    auto theme_dir = temp_dir.path() + QStringLiteral("/theme");
+    EXPECT(QDir().mkpath(theme_dir));
+
+    auto write_colors = [&](char const* content) {
+        QFile file(theme_dir + QStringLiteral("/colors.toml"));
+        EXPECT(file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text));
+        file.write(content);
+    };
+
+    write_colors(CATPPUCCIN_TOML);
+    BlujayOmarchyThemeWatcher watcher(temp_dir.path());
+    EXPECT(watcher.colors().has_value());
+    EXPECT_EQ(watcher.colors()->accent, QColor("#89b4fa"));
+
+    int changes = 0;
+    QObject::connect(&watcher, &BlujayOmarchyThemeWatcher::changed, [&] { ++changes; });
+
+    write_colors(LATTE_TOML);
+    watcher.reload();
+    EXPECT_EQ(changes, 1);
+    EXPECT(watcher.colors().has_value());
+    EXPECT_EQ(watcher.colors()->accent, QColor("#1e66f5"));
+    EXPECT(!watcher.colors()->is_dark);
+}

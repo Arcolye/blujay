@@ -5,6 +5,7 @@
  */
 
 #include <AK/LexicalPath.h>
+#include <AK/TemporaryChange.h>
 #include <AK/TypeCasts.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/Autocomplete.h>
@@ -248,21 +249,6 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
         bottom_row->addWidget(button);
     layout->addLayout(bottom_row);
 
-    // NB: Fonts are sized for a full-screen window seen from a desk, and colors come from the palette so that the
-    //     overlay follows the system theme.
-    setStyleSheet(QStringLiteral(R"(
-        #BlujayLocation { font-size: 22px; padding: 10px 14px; border-radius: 10px;
-                          border: 2px solid palette(mid); background: palette(base); }
-        #BlujayLocation:focus { border-color: palette(highlight); }
-        #BlujayRows { font-size: 16px; border: none; background: transparent; outline: none; }
-        #BlujayRows::item { padding: 7px 10px; border-radius: 8px; }
-        #BlujayRows::item:selected { background: palette(highlight); color: palette(highlighted-text); }
-        #BlujayHint { color: palette(placeholder-text); }
-        QToolButton { font-size: 18px; padding: 6px 12px; border-radius: 8px; }
-        QToolButton:hover { background: palette(button); }
-        QToolButton:disabled { color: palette(placeholder-text); }
-    )"));
-
     connect(m_back_button, &QToolButton::clicked, this, [this] {
         if (auto* tab = m_window.current_tab())
             tab->view().traverse_the_history_by_delta(-1);
@@ -308,12 +294,16 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_toast_label->setAttribute(Qt::WA_DontCreateNativeAncestors);
     m_toast_label->setAttribute(Qt::WA_NativeWindow);
 #endif
-    m_toast_label->setStyleSheet(QStringLiteral("#BlujayToast { background: palette(highlight); color: palette(highlighted-text); border-radius: 8px; padding: 6px 12px; }"));
     m_toast_label->hide();
     m_toast_timer = new QTimer(this);
     m_toast_timer->setSingleShot(true);
     m_toast_timer->setInterval(1500);
     connect(m_toast_timer, &QTimer::timeout, this, [this] { hide_toast(); });
+
+    apply_theme();
+#if defined(AK_OS_LINUX)
+    connect(&BlujayOmarchyThemeWatcher::the(), &BlujayOmarchyThemeWatcher::changed, this, [this] { apply_theme(); });
+#endif
 
 #if !defined(AK_OS_MACOS)
     m_backdrop_refresh_timer = new QTimer(this);
@@ -572,10 +562,92 @@ void BlujayOverlay::schedule_backdrop_refresh()
 }
 #endif
 
+static QString qss_color(QColor const& color)
+{
+    return QStringLiteral("rgba(%1, %2, %3, %4)").arg(color.red()).arg(color.green()).arg(color.blue()).arg(color.alpha());
+}
+
+void BlujayOverlay::apply_theme()
+{
+    if (m_is_applying_theme)
+        return;
+
+    Optional<OmarchyThemeColors> omarchy;
+#if defined(AK_OS_LINUX)
+    omarchy = BlujayOmarchyThemeWatcher::the().colors();
+#endif
+    auto colors = resolve_blujay_overlay_colors(
+        m_window,
+        m_window.is_private() == WebView::IsPrivate::Yes,
+        Application::settings().appearance(),
+        omarchy);
+    if (m_has_applied_theme && colors == m_colors)
+        return;
+
+    TemporaryChange applying { m_is_applying_theme, true };
+    m_colors = colors;
+    m_has_applied_theme = true;
+
+    auto overlay_palette = palette();
+    overlay_palette.setColor(QPalette::Window, colors.backdrop);
+    overlay_palette.setColor(QPalette::WindowText, colors.text);
+    overlay_palette.setColor(QPalette::Base, colors.field_background);
+    overlay_palette.setColor(QPalette::Text, colors.text);
+    overlay_palette.setColor(QPalette::ButtonText, colors.text);
+    overlay_palette.setColor(QPalette::Mid, colors.guide);
+    overlay_palette.setColor(QPalette::PlaceholderText, colors.muted_text);
+    overlay_palette.setColor(QPalette::Highlight, colors.selection);
+    overlay_palette.setColor(QPalette::HighlightedText, colors.selection_text);
+    setPalette(overlay_palette);
+    m_location->setPalette(overlay_palette);
+    m_rows->setPalette(overlay_palette);
+
+    // NB: Fonts are sized for a full-screen window seen from a desk, and colors follow Omarchy or Ladybird Appearance.
+    setStyleSheet(QStringLiteral(R"(
+        #BlujayLocation { font-size: 22px; padding: 10px 14px; border-radius: 10px;
+                          border: 2px solid %1; background: %2; color: %3;
+                          selection-background-color: %4; selection-color: %5; }
+        #BlujayLocation:focus { border-color: %6; }
+        #BlujayRows { font-size: 16px; border: none; background: transparent; outline: none; color: %3; }
+        #BlujayRows::item { padding: 7px 10px; border-radius: 8px; color: %3; }
+        #BlujayRows::item:selected { background: %4; color: %5; }
+        #BlujayHint { color: %7; }
+        QToolButton { font-size: 18px; padding: 6px 12px; border-radius: 8px; color: %3; }
+        QToolButton:hover { background: %8; }
+        QToolButton:disabled { color: %7; }
+    )")
+                      .arg(qss_color(colors.field_border), qss_color(colors.field_background), qss_color(colors.text),
+                          qss_color(colors.selection), qss_color(colors.selection_text), qss_color(colors.accent),
+                          qss_color(colors.muted_text), qss_color(colors.hover)));
+
+    m_toast_label->setStyleSheet(
+        QStringLiteral("#BlujayToast { background: %1; color: %2; border-radius: 8px; padding: 6px 12px; }")
+            .arg(qss_color(colors.selection), qss_color(colors.selection_text)));
+
+    if (isVisible()) {
+#if defined(AK_OS_MACOS)
+        m_appkit_backdrop_blur.follow(*this, m_window.is_private() == WebView::IsPrivate::Yes);
+#endif
+        update();
+    }
+}
+
+void BlujayOverlay::appearance_changed()
+{
+    apply_theme();
+}
+
+void BlujayOverlay::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
+        apply_theme();
+}
+
 void BlujayOverlay::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
-    auto background = palette().color(QPalette::Window);
+    auto background = m_colors.backdrop.isValid() ? m_colors.backdrop : palette().color(QPalette::Window);
 #if defined(AK_OS_MACOS)
     // NSVisualEffectView below supplies the live GPU blur and base frosted tint; layer a light window tint over it.
     background.setAlphaF(MACOS_OVERLAY_TINT_OPACITY);
@@ -612,7 +684,7 @@ void BlujayOverlay::open(Mode mode, Focus focus)
     show();
     raise();
 #if defined(AK_OS_MACOS)
-    m_appkit_backdrop_blur.follow(*this);
+    m_appkit_backdrop_blur.follow(*this, m_window.is_private() == WebView::IsPrivate::Yes);
     ensure_appkit_window_is_exposed(*this);
     set_appkit_window_controls_visible(m_window, true);
     make_appkit_window_first_responder(*this);
@@ -1959,7 +2031,7 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         if (event->type() == QEvent::Resize && isVisible()) {
             setGeometry(m_window.rect());
 #if defined(AK_OS_MACOS)
-            m_appkit_backdrop_blur.follow(*this);
+            m_appkit_backdrop_blur.follow(*this, m_window.is_private() == WebView::IsPrivate::Yes);
 #else
             schedule_backdrop_refresh();
 #endif

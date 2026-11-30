@@ -1177,7 +1177,7 @@ AppKitViewBackdropBlur::~AppKitViewBackdropBlur()
     [view release];
 }
 
-void AppKitViewBackdropBlur::follow(QWidget& widget)
+void AppKitViewBackdropBlur::follow(QWidget& widget, bool force_dark)
 {
     if (QGuiApplication::platformName() != "cocoa")
         return;
@@ -1187,6 +1187,7 @@ void AppKitViewBackdropBlur::follow(QWidget& widget)
     auto* view = static_cast<NSVisualEffectView*>(m_view);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    view.appearance = force_dark ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua] : nil;
     view.frame = surface.frame;
     [surface.superview addSubview:view positioned:NSWindowBelow relativeTo:surface];
     view.hidden = NO;

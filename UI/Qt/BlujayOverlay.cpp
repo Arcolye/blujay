@@ -111,7 +111,9 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     setAttribute(Qt::WA_NativeWindow);
 #endif
     // NB: The overlay itself has the focus while single keys run commands, so that no key types into the address field.
-    setFocusPolicy(Qt::StrongFocus);
+    //     TabFocus lets it take focus programmatically without clicks on the list or background stealing focus from the
+    //     address field while editing.
+    setFocusPolicy(Qt::TabFocus);
     hide();
 
     // One column, as wide as the window up to a comfortable reading width, centered.
@@ -386,6 +388,19 @@ void BlujayOverlay::start_editing(Mode mode, bool keep_address)
     rebuild_rows();
     m_location->setFocus(Qt::ShortcutFocusReason);
     m_location->selectAll();
+}
+
+void BlujayOverlay::did_focus_location()
+{
+    if (m_is_editing)
+        return;
+    if (m_mode == Mode::Switcher) {
+        m_mode = Mode::CurrentTab;
+        update_navigation_buttons();
+    }
+    m_is_editing = true;
+    update_hint();
+    rebuild_rows();
 }
 
 // Esc while typing goes back to single keys, rather than all the way back to the page.
@@ -1306,6 +1321,10 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
     // Nothing in the window but the overlay gets the keys while the overlay is up, such as the page that the window
     // gives the focus to when its tabs change.
     if (type == QEvent::FocusIn && isVisible()) {
+        if (object == m_location) {
+            did_focus_location();
+            return false;
+        }
         if (auto* widget = as_if<QWidget>(object); widget && widget->window() == &m_window && widget != this && !isAncestorOf(widget)) {
             QTimer::singleShot(0, this, [this] {
                 if (isVisible())

@@ -119,6 +119,7 @@ private:
     bool handle_overlay_key(QKeyEvent&);
     void run_command(BlujayBinding const&, bool ctrl);
     void start_editing(Mode, bool keep_address);
+    void did_focus_location();
     void stop_editing();
     Tab* selected_tab() const;
     void go_to_tab_number(int number);

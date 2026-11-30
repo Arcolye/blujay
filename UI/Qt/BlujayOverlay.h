@@ -112,16 +112,23 @@ private:
     void update_hint();
     void select_row(int row);
     void move_selection(int delta);
+    void sync_location_to_selection();
     void activate_selected_row(bool in_new_tab);
+    void handle_middle_click(QListWidgetItem&);
     void navigate_to(URL::URL const&, bool in_new_tab);
     void open_page(StringView url);
     void update_navigation_buttons();
     bool handle_overlay_key(QKeyEvent&);
     void run_command(BlujayBinding const&, bool ctrl);
     void start_editing(Mode, bool keep_address);
+    void paste_into_address();
     void did_focus_location();
     void stop_editing();
+    void copy_url(QString const&);
+    void copy_selected_url();
+    void close_tab(Tab*);
     Tab* selected_tab() const;
+    QString selected_row_url() const;
     void go_to_tab_number(int number);
     void toggle_bookmark();
     void rebuild_rows_keeping_selection();
@@ -150,8 +157,11 @@ private:
     bool m_is_editing { false };
     bool m_rows_refresh_is_pending { false };
     QPointer<Tab> m_tab_under_overlay;
-    // The address the overlay filled in for the page under it. Until the user changes it, it filters nothing.
+    // The tab whose address is being edited, when editing started from a highlighted open tab.
+    QPointer<Tab> m_edit_target_tab;
+    // The address the overlay filled in for the selected row. Until the user changes it, it filters nothing.
     QString m_filled_address;
+    int m_middle_pressed_row { -1 };
     // Most recently activated first. Tabs never activated, such as ones opened in the background, are not in it.
     Vector<QPointer<Tab>> m_recent_tabs;
 

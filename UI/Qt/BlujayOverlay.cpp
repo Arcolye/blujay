@@ -29,9 +29,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QListWidget>
-#if defined(AK_OS_MACOS)
-#    include <QMouseEvent>
-#endif
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
 #include <QSet>
@@ -235,6 +233,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
 
     m_toast_label = new QLabel(&m_window);
     m_toast_label->setObjectName("BlujayToast");
+    m_toast_label->setAttribute(Qt::WA_TransparentForMouseEvents);
 #if defined(AK_OS_MACOS)
     m_toast_label->setAttribute(Qt::WA_DontCreateNativeAncestors);
     m_toast_label->setAttribute(Qt::WA_NativeWindow);
@@ -343,6 +342,7 @@ void BlujayOverlay::paintEvent(QPaintEvent*)
 void BlujayOverlay::open(Mode mode, Focus focus)
 {
     m_mode = mode;
+    m_edit_target_tab = nullptr;
     // A new tab has nothing to act on but the address to type, and the switcher takes its keys with Ctrl held.
     m_is_editing = mode == Mode::NewTab || mode == Mode::Search || (mode == Mode::CurrentTab && focus == Focus::Address);
     if (!isVisible()) {
@@ -372,6 +372,7 @@ void BlujayOverlay::open(Mode mode, Focus focus)
         m_location->selectAll();
     } else {
         m_location->deselect();
+        m_location->setCursorPosition(0);
         setFocus(Qt::ShortcutFocusReason);
     }
 }
@@ -380,14 +381,37 @@ void BlujayOverlay::start_editing(Mode mode, bool keep_address)
 {
     m_mode = mode;
     m_is_editing = true;
-    m_filled_address = keep_address ? address_of(m_tab_under_overlay) : QString {};
+    m_edit_target_tab = keep_address ? selected_tab() : nullptr;
+    m_filled_address = keep_address ? (m_rows->currentItem() ? selected_row_url() : address_of(m_tab_under_overlay)) : QString {};
     m_location->setText(m_filled_address);
     m_location->setPlaceholderText(mode == Mode::Search ? tr("Search open tabs, bookmarks and history") : tr("Search or enter address"));
     update_navigation_buttons();
     update_hint();
-    rebuild_rows();
+    if (keep_address)
+        rebuild_rows_keeping_selection();
+    else
+        rebuild_rows();
     m_location->setFocus(Qt::ShortcutFocusReason);
     m_location->selectAll();
+}
+
+static QString clean_pasted_address(QString text)
+{
+    text.replace(QStringLiteral("\r\n"), QStringLiteral(" "));
+    text.replace('\r', ' ');
+    text.replace('\n', ' ');
+    return text.trimmed();
+}
+
+void BlujayOverlay::paste_into_address()
+{
+    auto text = clean_pasted_address(QGuiApplication::clipboard()->text());
+    if (text.isEmpty())
+        return;
+    start_editing(Mode::NewTab, false);
+    m_location->setText(text);
+    rebuild_rows();
+    query_history();
 }
 
 void BlujayOverlay::did_focus_location()
@@ -398,23 +422,35 @@ void BlujayOverlay::did_focus_location()
         m_mode = Mode::CurrentTab;
         update_navigation_buttons();
     }
+    m_edit_target_tab = selected_tab();
     m_is_editing = true;
     update_hint();
-    rebuild_rows();
+    rebuild_rows_keeping_selection();
 }
 
 // Esc while typing goes back to single keys, rather than all the way back to the page.
 void BlujayOverlay::stop_editing()
 {
+    auto* target_tab = m_edit_target_tab.data();
+    m_edit_target_tab = nullptr;
     m_mode = Mode::CurrentTab;
     m_is_editing = false;
-    m_filled_address = address_of(m_tab_under_overlay);
+    m_filled_address = address_of(target_tab ? target_tab : m_tab_under_overlay.data());
     m_location->setText(m_filled_address);
+    m_location->setCursorPosition(0);
     m_location->setPlaceholderText(tr("Search or enter address"));
     m_location->deselect();
     update_navigation_buttons();
     update_hint();
     rebuild_rows();
+    if (target_tab) {
+        for (int i = 0; i < m_rows->count(); ++i) {
+            if (m_rows->item(i)->data(ROW_TAB_INDEX_ROLE).isValid() && m_window.tab_at(m_rows->item(i)->data(ROW_TAB_INDEX_ROLE).toInt()) == target_tab) {
+                select_row(i);
+                break;
+            }
+        }
+    }
 #if defined(AK_OS_MACOS)
     make_appkit_window_first_responder(*this);
 #endif
@@ -489,6 +525,8 @@ void BlujayOverlay::close()
 {
     if (!isVisible())
         return;
+    m_middle_pressed_row = -1;
+    m_edit_target_tab = nullptr;
     hide();
 #if defined(AK_OS_MACOS)
     set_appkit_window_controls_visible(m_window, false);
@@ -518,14 +556,25 @@ void BlujayOverlay::toggle()
         open();
 }
 
-void BlujayOverlay::copy_current_url()
+void BlujayOverlay::copy_url(QString const& url)
 {
-    auto* tab = m_window.current_tab();
-    if (!tab || is_blank(tab->url()))
+    if (url.isEmpty())
         return;
-    auto url = qstring_from_ak_string(tab->url().serialize());
     QGuiApplication::clipboard()->setText(url);
     show_toast(tr("Copied %1").arg(url));
+}
+
+void BlujayOverlay::copy_current_url()
+{
+    copy_url(address_of(m_window.current_tab()));
+}
+
+void BlujayOverlay::copy_selected_url()
+{
+    auto url = selected_row_url();
+    if (selected_tab() == m_window.current_tab())
+        close();
+    copy_url(url);
 }
 
 void BlujayOverlay::did_open_background_tab(Tab& tab)
@@ -540,6 +589,27 @@ void BlujayOverlay::did_open_background_tab(Tab& tab)
 void BlujayOverlay::show_toast(QString const& message)
 {
     hide_toast();
+
+    if (isVisible()) {
+        auto font = m_toast_label->font();
+        QFontMetrics metrics(font);
+        auto text = metrics.elidedText(message, Qt::ElideMiddle, qMax(100, m_window.width() / 2));
+        m_toast_label->setText(text);
+        m_toast_label->adjustSize();
+        auto y = qMax(24, m_window.height() - m_toast_label->height() - 72);
+        m_toast_label->move({ (m_window.width() - m_toast_label->width()) / 2, y });
+        if (m_tab_under_overlay && m_tab_under_overlay->is_loaded()) {
+            m_toast_tab = m_tab_under_overlay;
+            m_tab_under_overlay->view().add_floating_surface(*m_toast_label);
+        }
+        m_toast_label->show();
+        m_toast_label->raise();
+#if defined(AK_OS_MACOS)
+        round_appkit_view_corners(*m_toast_label, 8, Qt::transparent);
+#endif
+        m_toast_timer->start();
+        return;
+    }
 
     auto* tab = m_window.current_tab();
     if (!tab || !tab->is_loaded())
@@ -646,15 +716,15 @@ static void collect_bookmarks(Vector<BookmarkItem> const& items, QString const& 
 
 void BlujayOverlay::rebuild_rows()
 {
+    m_middle_pressed_row = -1;
     m_rows->clear();
 
     auto is_switcher = m_mode == Mode::Switcher;
     auto is_search = m_mode == Mode::Search;
     auto text = is_switcher ? QString {} : m_location->text().trimmed();
-    auto current_url = m_tab_under_overlay ? qstring_from_ak_string(m_tab_under_overlay->url().serialize()) : QString {};
-    // The address of the page under the overlay, as it was filled in, filters nothing until the user types. In a
-    // search, nothing is filled in, so all of the typing filters.
-    auto is_filtering = !text.isEmpty() && (is_search || text != current_url);
+    // The address filled in for the selected row filters nothing until the user edits it. In a search, nothing is
+    // filled in, so all of the typing filters.
+    auto is_filtering = m_is_editing && !text.isEmpty() && (is_search || text != m_filled_address);
     auto filter = is_filtering ? text : QString {};
 
     auto add_header = [&](QString const& title) {
@@ -774,6 +844,19 @@ void BlujayOverlay::select_row(int row)
         return;
     m_rows->setCurrentRow(row);
     m_rows->scrollToItem(m_rows->item(row));
+    sync_location_to_selection();
+}
+
+void BlujayOverlay::sync_location_to_selection()
+{
+    if (m_is_editing || m_mode != Mode::CurrentTab)
+        return;
+    auto preview = m_rows->currentItem() ? selected_row_url() : address_of(m_tab_under_overlay);
+    m_filled_address = preview;
+    if (m_location->text() != m_filled_address) {
+        m_location->setText(m_filled_address);
+        m_location->setCursorPosition(0);
+    }
 }
 
 void BlujayOverlay::move_selection(int delta)
@@ -833,12 +916,14 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
 
 void BlujayOverlay::navigate_to(URL::URL const& url, bool in_new_tab)
 {
-    auto* tab = m_tab_under_overlay.data();
+    auto* tab = m_edit_target_tab ? m_edit_target_tab.data() : m_tab_under_overlay.data();
     close();
     if (in_new_tab || m_mode == Mode::NewTab || !tab) {
         m_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab());
         return;
     }
+    if (tab != m_window.current_tab())
+        m_window.tab_widget().set_current_tab(tab);
     tab->navigate(url);
     tab->view().setFocus(Qt::OtherFocusReason);
 }
@@ -860,6 +945,29 @@ Tab* BlujayOverlay::selected_tab() const
     if (!item || static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt()) != RowKind::OpenTab)
         return nullptr;
     return m_window.tab_at(item->data(ROW_TAB_INDEX_ROLE).toInt());
+}
+
+QString BlujayOverlay::selected_row_url() const
+{
+    if (auto* tab = selected_tab())
+        return address_of(tab);
+    if (auto* item = m_rows->currentItem()) {
+        auto kind = static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt());
+        if (kind == RowKind::Bookmark || kind == RowKind::History)
+            return item->data(ROW_URL_ROLE).toString();
+    }
+    return {};
+}
+
+void BlujayOverlay::handle_middle_click(QListWidgetItem& item)
+{
+    auto kind = static_cast<RowKind>(item.data(ROW_KIND_ROLE).toInt());
+    if (kind == RowKind::OpenTab) {
+        close_tab(m_window.tab_at(item.data(ROW_TAB_INDEX_ROLE).toInt()));
+        return;
+    }
+    m_rows->setCurrentItem(&item);
+    activate_selected_row(true);
 }
 
 void BlujayOverlay::schedule_rows_refresh()
@@ -915,20 +1023,47 @@ void BlujayOverlay::go_to_tab_number(int number)
 
 void BlujayOverlay::toggle_bookmark()
 {
-    auto* tab = m_window.current_tab();
-    if (!tab || is_blank(tab->url()))
-        return;
     auto& store = Application::bookmark_store();
-    auto url = tab->url();
-    if (auto existing = store.find_bookmark_by_url(url); existing.has_value()) {
-        auto id = existing->id;
-        store.remove_item(id);
-        show_toast(tr("Bookmark removed"));
+    if (auto* tab = selected_tab()) {
+        auto is_current_tab = tab == m_window.current_tab();
+        if (is_current_tab)
+            close();
+        if (is_blank(tab->url()))
+            return;
+        auto url = tab->url();
+        if (auto existing = store.find_bookmark_by_url(url); existing.has_value()) {
+            auto id = existing->id;
+            store.remove_item(id);
+            if (!is_current_tab)
+                rebuild_rows_keeping_selection();
+            show_toast(tr("Bookmark removed"));
+            return;
+        }
+        auto title = tab->title();
+        store.add_bookmark(url, title.isEmpty() ? Optional<String> {} : Optional<String> { ak_string_from_qstring(title) }, {});
+        if (!is_current_tab)
+            rebuild_rows_keeping_selection();
+        show_toast(tr("Bookmarked ★"));
         return;
     }
-    auto title = tab->title();
-    store.add_bookmark(url, title.isEmpty() ? Optional<String> {} : Optional<String> { ak_string_from_qstring(title) }, {});
-    show_toast(tr("Bookmarked ★"));
+
+    auto* item = m_rows->currentItem();
+    if (!item || static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt()) != RowKind::Bookmark)
+        return;
+    auto url = URL::Parser::basic_parse(ak_string_from_qstring(item->data(ROW_URL_ROLE).toString()));
+    if (!url.has_value())
+        return;
+    auto existing = store.find_bookmark_by_url(*url);
+    if (!existing.has_value())
+        return;
+    auto id = existing->id;
+    store.remove_item(id);
+    auto row = m_rows->currentRow();
+    rebuild_rows();
+    select_row(qMin(row, m_rows->count() - 1));
+    if (!m_rows->currentItem())
+        move_selection(-1);
+    show_toast(tr("Bookmark removed"));
 }
 
 void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
@@ -955,20 +1090,29 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
         return;
     case BlujayCommand::Reload:
     case BlujayCommand::HardReload:
-        close();
-        if (has_page)
-            tab->view().reload(binding.command == BlujayCommand::HardReload ? WebView::BypassCache::Yes : WebView::BypassCache::No);
+        if (auto* target = selected_tab()) {
+            auto bypass_cache = binding.command == BlujayCommand::HardReload ? WebView::BypassCache::Yes : WebView::BypassCache::No;
+            auto is_current_tab = target == m_window.current_tab();
+            if (is_current_tab)
+                close();
+            if (target->is_loaded()) {
+                target->view().reload(bypass_cache);
+                if (!is_current_tab)
+                    show_toast(tr("Reloading…"));
+            }
+        }
         return;
     case BlujayCommand::CopyUrl:
-        close();
-        copy_current_url();
+        copy_selected_url();
+        return;
+    case BlujayCommand::PasteAddress:
+        paste_into_address();
         return;
     case BlujayCommand::FindInPage:
         close();
         m_window.show_find_in_page();
         return;
     case BlujayCommand::ToggleBookmark:
-        close();
         toggle_bookmark();
         return;
     case BlujayCommand::History:
@@ -1052,18 +1196,19 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
     }
 }
 
-void BlujayOverlay::close_selected_tab()
+void BlujayOverlay::close_tab(Tab* tab)
 {
-    auto* item = m_rows->currentItem();
-    if (!item || static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt()) != RowKind::OpenTab)
-        return;
-    auto* tab = m_window.tab_at(item->data(ROW_TAB_INDEX_ROLE).toInt());
     if (!tab)
         return;
     // NB: The tab goes once its page agrees to close, which may take a moment or not happen at all, so the overlay
     //     follows along once the tab is gone. A tab that was current makes another one current before that.
     connect(tab, &QObject::destroyed, this, [this] { refresh_after_tab_change(); });
     tab->request_close();
+}
+
+void BlujayOverlay::close_selected_tab()
+{
+    close_tab(selected_tab());
 }
 
 QString BlujayOverlay::address_of(Tab const* tab) const
@@ -1317,6 +1462,30 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
     }
 
     auto type = event->type();
+
+    if (object == m_rows->viewport() && isVisible()) {
+        if (type == QEvent::MouseButtonPress) {
+            auto const& mouse_event = static_cast<QMouseEvent const&>(*event);
+            if (mouse_event.button() == Qt::MiddleButton) {
+#if !defined(AK_OS_MACOS)
+                cancel_ctrl_tap();
+#endif
+                auto* item = m_rows->itemAt(mouse_event.position().toPoint());
+                m_middle_pressed_row = (item && (item->flags() & Qt::ItemIsSelectable)) ? m_rows->row(item) : -1;
+                return true;
+            }
+        } else if (type == QEvent::MouseButtonRelease) {
+            auto const& mouse_event = static_cast<QMouseEvent const&>(*event);
+            if (mouse_event.button() == Qt::MiddleButton) {
+                auto pressed_row = m_middle_pressed_row;
+                m_middle_pressed_row = -1;
+                auto* item = m_rows->itemAt(mouse_event.position().toPoint());
+                if (item && m_rows->row(item) == pressed_row && (item->flags() & Qt::ItemIsSelectable))
+                    handle_middle_click(*item);
+                return true;
+            }
+        }
+    }
 
     // Nothing in the window but the overlay gets the keys while the overlay is up, such as the page that the window
     // gives the focus to when its tabs change.

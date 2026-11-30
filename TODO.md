@@ -2,6 +2,11 @@
 
 Arc features we don't have yet, by effort.
 
+## Bugs
+
+- [ ] **Search suggestions?**: I enabled search suggestions in Ladybird settings, but I don't see them in the Blujay URL bar
+- [x] V (paste) command should open new tab, not replace current tab
+
 ## Easy: Ladybird already does the hard part
 
 - [ ] **Pinned tabs ("Favorites")**: show pinned tabs first in the overlay; optionally jump back to the pinned URL. *Partly done:* `p` pins or unpins the selected tab, and the list marks pinned tabs, but doesn't put them first yet
@@ -25,6 +30,8 @@ Arc features we don't have yet, by effort.
 
 - [ ] **Boosts**: your own CSS and JS per site (depends on Ladybird supporting injected styles and scripts)
 - [ ] **Profiles per space**: separate logins per space (Ladybird seems to have only private windows and one profile)
+- [ ] **Reading mode**
+- [ ] **Hide element**
 
 ## Ideas: parked, still thinking
 

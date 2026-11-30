@@ -15,17 +15,18 @@ namespace Ladybird {
 
 // NB: In `keys`, the keys to press together are separated by spaces.
 static constexpr auto s_command_bindings = to_array<BlujayBinding>({
-    { Qt::Key_L, Qt::NoModifier, BlujayCommand::EditAddress, 0, "L"sv, "Edit the address of this page"sv },
+    { Qt::Key_L, Qt::NoModifier, BlujayCommand::EditAddress, 0, "L"sv, "Edit the address of the selected tab"sv },
     { Qt::Key_T, Qt::NoModifier, BlujayCommand::NewTabAddress, 0, "T"sv, "Type an address or search for a new tab"sv },
     { Qt::Key_Slash, Qt::NoModifier, BlujayCommand::Search, 0, "/"sv, "Search open tabs, bookmarks and history"sv },
     { Qt::Key_W, Qt::NoModifier, BlujayCommand::CloseTab, 0, "W"sv, "Close the selected tab, and stay in the overlay"sv },
     { Qt::Key_T, Qt::ShiftModifier, BlujayCommand::ReopenClosedTab, 0, "Shift T"sv, "Reopen the last closed tab"sv },
-    { Qt::Key_R, Qt::NoModifier, BlujayCommand::Reload, 0, "R"sv, "Reload"sv },
-    { Qt::Key_R, Qt::ShiftModifier, BlujayCommand::HardReload, 0, "Shift R"sv, "Reload, bypassing the cache"sv },
+    { Qt::Key_R, Qt::NoModifier, BlujayCommand::Reload, 0, "R"sv, "Reload the selected tab"sv },
+    { Qt::Key_R, Qt::ShiftModifier, BlujayCommand::HardReload, 0, "Shift R"sv, "Reload the selected tab, bypassing the cache"sv },
     { Qt::Key_F5, Qt::NoModifier, BlujayCommand::Reload, 0, {}, {} },
-    { Qt::Key_C, Qt::NoModifier, BlujayCommand::CopyUrl, 0, "C"sv, "Copy the address of this page"sv },
+    { Qt::Key_C, Qt::NoModifier, BlujayCommand::CopyUrl, 0, "C"sv, "Copy the address of the selected tab or bookmark"sv },
+    { Qt::Key_V, Qt::NoModifier, BlujayCommand::PasteAddress, 0, "V"sv, "Paste into the address field"sv },
     { Qt::Key_F, Qt::NoModifier, BlujayCommand::FindInPage, 0, "F"sv, "Find in page"sv },
-    { Qt::Key_D, Qt::NoModifier, BlujayCommand::ToggleBookmark, 0, "D"sv, "Bookmark this page, or remove its bookmark"sv },
+    { Qt::Key_D, Qt::NoModifier, BlujayCommand::ToggleBookmark, 0, "D"sv, "Bookmark the selected tab, or remove its bookmark"sv },
     { Qt::Key_H, Qt::NoModifier, BlujayCommand::History, 0, "H"sv, "History"sv },
     { Qt::Key_J, Qt::NoModifier, BlujayCommand::Downloads, 0, "J"sv, "Downloads"sv },
     { Qt::Key_Comma, Qt::NoModifier, BlujayCommand::Settings, 0, ","sv, "Settings"sv },

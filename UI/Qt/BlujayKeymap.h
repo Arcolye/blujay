@@ -28,6 +28,7 @@ enum class BlujayCommand : u8 {
     Reload,
     HardReload,
     CopyUrl,
+    PasteAddress,
     FindInPage,
     ToggleBookmark,
     History,

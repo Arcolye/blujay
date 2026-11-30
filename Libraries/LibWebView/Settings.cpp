@@ -63,6 +63,7 @@ static constexpr auto VERTICAL_TABS_EXPANDED_WIDTH_KEY = "verticalTabsExpandedWi
 static constexpr auto EVERYTHING_IN_SIDEBAR_KEY = "everythingInSidebar"sv;
 static constexpr auto DISCARD_HIDDEN_TABS_AFTER_MINUTES_KEY = "discardHiddenTabsAfterMinutes"sv;
 static constexpr auto TAB_PROCESSES_KEY = "tabProcesses"sv;
+static constexpr auto NESTED_TABS_ENABLED_KEY = "nestedTabsEnabled"sv;
 
 static constexpr auto BROWSING_BEHAVIOR_KEY = "browsingBehavior"sv;
 static constexpr auto ENABLE_AUTOSCROLL_KEY = "enableAutoscroll"sv;
@@ -879,6 +880,7 @@ JsonValue Settings::serialize_json() const
     tab_settings.set(EVERYTHING_IN_SIDEBAR_KEY, m_tab_settings.everything_in_sidebar);
     tab_settings.set(DISCARD_HIDDEN_TABS_AFTER_MINUTES_KEY, m_tab_settings.discard_hidden_tabs_after_minutes);
     tab_settings.set(TAB_PROCESSES_KEY, tab_processes_to_string(m_tab_settings.tab_processes));
+    tab_settings.set(NESTED_TABS_ENABLED_KEY, m_tab_settings.nested_tabs_enabled);
     settings.set(TAB_SETTINGS_KEY, move(tab_settings));
 
     JsonObject browsing_behavior;
@@ -1308,6 +1310,8 @@ TabSettings Settings::parse_tab_settings(JsonValue const& settings)
         if (auto parsed_tab_processes = tab_processes_from_string(*tab_processes); parsed_tab_processes.has_value())
             tab_settings.tab_processes = *parsed_tab_processes;
     }
+    if (auto nested_tabs_enabled = settings.as_object().get_bool(NESTED_TABS_ENABLED_KEY); nested_tabs_enabled.has_value())
+        tab_settings.nested_tabs_enabled = *nested_tabs_enabled;
 
     return tab_settings;
 }

@@ -107,6 +107,7 @@ public:
 
     // The windows and tabs of each kind of window, which this run keeps for the next one unless they are private.
     static SessionStore& session_store(WebView::IsPrivate);
+    ByteString const& data_directory() const { return m_data_directory; }
 
     // Browsing history and the favicons it, the bookmarks and the open tabs show. Private windows keep no history.
     static WebView::HistoryStore& history_store() { return *s_the->m_history_store; }
@@ -369,6 +370,7 @@ private:
 #if defined(LADYBIRD_HAS_SPARKLE)
     OwnPtr<SoftwareUpdater> m_software_updater;
 #endif
+    ByteString m_data_directory;
     OwnPtr<SessionStore> m_session_store;
     OwnPtr<SessionStore> m_private_session_store;
     OwnPtr<WebView::FaviconStore> m_favicon_store;

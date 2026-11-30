@@ -740,6 +740,8 @@ void BrowserWindow::duplicate_tab(Tab& source_tab, Web::HTML::ActivateTab activa
     }
 
     auto& duplicate = create_new_tab(activate_tab, TabLocation::after_tab(source_tab));
+    if (m_blujay_overlay)
+        m_blujay_overlay->did_duplicate_tab(duplicate, source_tab);
     if (!history.has_value() || duplicate.view().restore_session_history_from_snapshot(history.release_value()).is_error())
         duplicate.navigate(fallback_url);
 }
@@ -763,6 +765,8 @@ void BrowserWindow::restore_tabs(Vector<RestoredSessionTab> const& tabs, i64 act
         if (i != active_index)
             create_restored_tab(tabs[i], static_cast<int>(i), !tabs[i].pinned);
     }
+    if (m_blujay_overlay)
+        m_blujay_overlay->restore_tab_tree();
 }
 
 SessionStore& BrowserWindow::session() const
@@ -945,7 +949,7 @@ void BrowserWindow::initialize_tab_view(Tab* tab)
         }
     });
 
-    tab->view().on_open_new_view = [this](auto activate_tab, Web::HTML::WebViewHints hints, u64 hub_view_id) {
+    tab->view().on_open_new_view = [this, parent_tab = QPointer<Tab>(tab)](auto activate_tab, Web::HTML::WebViewHints hints, u64 hub_view_id) {
         if (hints.popup) {
             auto cascaded_configuration = Application::the().configuration_for_new_window();
             WindowConfiguration configuration {
@@ -956,7 +960,13 @@ void BrowserWindow::initialize_tab_view(Tab* tab)
             window.place_popup_window(hints, *screen());
             return;
         }
-        create_new_tab(activate_tab, hub_view_id);
+        auto& new_tab = create_new_tab(activate_tab, hub_view_id);
+        if (m_blujay_overlay) {
+            if (parent_tab)
+                m_blujay_overlay->did_open_child_tab(new_tab, *parent_tab);
+            if (activate_tab == Web::HTML::ActivateTab::No)
+                m_blujay_overlay->did_open_background_tab(new_tab);
+        }
     };
 }
 
@@ -1032,6 +1042,8 @@ void BrowserWindow::move_tab_to_window(int index, BrowserWindow& target_window, 
         tab->view().prepare_for_window_move();
     uninitialize_tab(tab);
     m_tabs_container->take_tab(index);
+    if (m_blujay_overlay)
+        m_blujay_overlay->did_detach_tab(*tab);
     if (m_current_tab == tab)
         set_current_tab(m_tabs_container->count() > 0 ? m_tabs_container->tab(m_tabs_container->current_index()) : nullptr);
 
@@ -1194,6 +1206,8 @@ bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for
 
     auto* tab = m_tabs_container->tab(index);
     m_tabs_container->remove_tab(index);
+    if (m_blujay_overlay)
+        m_blujay_overlay->did_close_tab(*tab);
     if (auto session_tab_id = tab->session_tab_id(); session_tab_id.has_value()) {
         SessionStore::TabClosed closed {
             .tab_id = *session_tab_id,
@@ -1267,6 +1281,8 @@ void BrowserWindow::discard_tab(Tab& tab)
     }
 
     m_tabs_container->replace_tab(index, discarded_tab);
+    if (m_blujay_overlay)
+        m_blujay_overlay->did_replace_tab(tab, *discarded_tab);
     initialize_tab(discarded_tab);
     tab_title_changed(index, discarded_tab->title());
     tab_favicon_changed(index, discarded_tab->favicon());

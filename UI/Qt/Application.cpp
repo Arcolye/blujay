@@ -1597,6 +1597,7 @@ SessionLaunchPolicy Application::launch_restore_policy() const
 
 void Application::create_session_store(ByteString const& data_directory, bool persists_sessions)
 {
+    m_data_directory = data_directory;
     auto session_store = [&]() -> ErrorOr<NonnullOwnPtr<SessionStore>> {
         if (!persists_sessions)
             return SessionStore::create();
@@ -2054,6 +2055,9 @@ void Application::reopen_recently_closed_tab(BrowserWindow* target_window, Optio
         if (!closed_tab.history.has_value() || tab.view().restore_session_history_from_snapshot(closed_tab.history.release_value()).is_error())
             tab.navigate(closed_tab.active_url);
 
+        if (auto* overlay = window->blujay_overlay())
+            overlay->did_reopen_tab(tab, closed_tab.active_url);
+
         if (closed_tab.pinned) {
             // Back in its own window, a pinned tab goes back to its place in the pinned group.
             Optional<int> pinned_index;
@@ -2364,7 +2368,16 @@ void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Opt
         new_window({ url }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private);
         return;
     }
-    window->new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end());
+    Tab* parent_tab = nullptr;
+    if (view_id.has_value()) {
+        if (auto* view = RemoteView::find(*view_id))
+            parent_tab = window->tab_for_view(*view);
+    }
+    auto& tab = window->new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end());
+    if (parent_tab) {
+        if (auto* overlay = window->blujay_overlay())
+            overlay->did_open_child_tab(tab, *parent_tab);
+    }
     window->bring_to_front();
 }
 
@@ -2458,12 +2471,28 @@ BrowserWindow* Application::window_for_new_tab(Optional<u64> source_view_id, Web
     return nullptr;
 }
 
+static Tab* tab_for_source_view(BrowserWindow& window, Optional<u64> source_view_id)
+{
+    if (!source_view_id.has_value())
+        return nullptr;
+    auto* view = RemoteView::find(*source_view_id);
+    return view ? window.tab_for_view(*view) : nullptr;
+}
+
 void Application::open_view_in_new_tab(u64 view_id, Optional<u64> source_view_id, WebView::IsPrivate is_private, Web::HTML::ActivateTab activate_tab)
 {
-    if (auto* window = window_for_new_tab(source_view_id, is_private))
-        window->create_new_tab(activate_tab, view_id);
-    else
+    if (auto* window = window_for_new_tab(source_view_id, is_private)) {
+        auto* parent_tab = tab_for_source_view(*window, source_view_id);
+        auto& tab = window->create_new_tab(activate_tab, view_id);
+        if (auto* overlay = window->blujay_overlay()) {
+            if (parent_tab)
+                overlay->did_open_child_tab(tab, *parent_tab);
+            if (activate_tab == Web::HTML::ActivateTab::No)
+                overlay->did_open_background_tab(tab);
+        }
+    } else {
         new_window({}, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private, view_id);
+    }
 }
 
 void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::IsPrivate is_private) const
@@ -2474,7 +2503,14 @@ void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTa
         return;
     }
 
-    window->new_tab_from_url(url, activate_tab, BrowserWindow::TabLocation::after_current_tab());
+    auto* parent_tab = tab_for_source_view(*window, source_view_id);
+    auto& tab = window->new_tab_from_url(url, activate_tab, BrowserWindow::TabLocation::after_current_tab());
+    if (auto* overlay = window->blujay_overlay()) {
+        if (parent_tab)
+            overlay->did_open_child_tab(tab, *parent_tab);
+        if (activate_tab == Web::HTML::ActivateTab::No)
+            overlay->did_open_background_tab(tab);
+    }
 }
 
 void Application::open_urls_in_new_tabs(ReadonlySpan<URL::URL> urls) const
@@ -2517,12 +2553,15 @@ void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescri
         return;
     }
 
+    auto* parent_tab = tab_for_source_view(*window, source_view_id);
     auto& tab = window->create_new_tab(activate_tab, BrowserWindow::TabLocation::after_current_tab());
     tab.view().load(move(navigation));
 
-    // Blujay: With no tab strip, a tab opened in the background would go unnoticed.
-    if (activate_tab == Web::HTML::ActivateTab::No) {
-        if (auto* overlay = window->blujay_overlay())
+    if (auto* overlay = window->blujay_overlay()) {
+        if (parent_tab)
+            overlay->did_open_child_tab(tab, *parent_tab);
+        // Blujay: With no tab strip, a tab opened in the background would go unnoticed.
+        if (activate_tab == Web::HTML::ActivateTab::No)
             overlay->did_open_background_tab(tab);
     }
 }

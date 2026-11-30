@@ -19,6 +19,7 @@ static constexpr auto s_command_bindings = to_array<BlujayBinding>({
     { Qt::Key_T, Qt::NoModifier, BlujayCommand::NewTabAddress, 0, "T"sv, "Type an address or search for a new tab"sv },
     { Qt::Key_Slash, Qt::NoModifier, BlujayCommand::Search, 0, "/"sv, "Search open tabs, bookmarks and history"sv },
     { Qt::Key_W, Qt::NoModifier, BlujayCommand::CloseTab, 0, "W"sv, "Close the selected tab, and stay in the overlay"sv },
+    { Qt::Key_W, Qt::ShiftModifier, BlujayCommand::CloseBranch, 0, "Shift W"sv, "Close the selected tab and its child tabs"sv },
     { Qt::Key_T, Qt::ShiftModifier, BlujayCommand::ReopenClosedTab, 0, "Shift T"sv, "Reopen the last closed tab"sv },
     { Qt::Key_R, Qt::NoModifier, BlujayCommand::Reload, 0, "R"sv, "Reload the selected tab"sv },
     { Qt::Key_R, Qt::ShiftModifier, BlujayCommand::HardReload, 0, "Shift R"sv, "Reload the selected tab, bypassing the cache"sv },

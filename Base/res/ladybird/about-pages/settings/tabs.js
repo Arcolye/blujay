@@ -2,6 +2,7 @@ const tabLayoutGroup = document.querySelector("#tab-layout-group");
 const tabLayoutInputs = tabLayoutGroup.querySelectorAll('input[name="tab-layout"]');
 const verticalTabsExpandOnHover = document.querySelector("#vertical-tabs-expand-on-hover");
 const verticalTabsPosition = document.querySelector("#vertical-tabs-position");
+const nestedTabsEnabled = document.querySelector("#nested-tabs-enabled");
 const showBookmarksBar = document.querySelector("#show-bookmarks-bar");
 const discardHiddenTabsAfter = document.querySelector("#discard-hidden-tabs-after");
 const tabProcesses = document.querySelector("#tab-processes");
@@ -47,6 +48,7 @@ const loadSettings = settings => {
     for (const input of tabLayoutInputs) input.checked = input.value === layout;
     verticalTabsExpandOnHover.checked = !!TAB_SETTINGS.verticalTabsExpandOnHover;
     verticalTabsPosition.value = TAB_SETTINGS.verticalTabsPosition || "left";
+    nestedTabsEnabled.checked = TAB_SETTINGS.nestedTabsEnabled ?? true;
     const discardMinutes = String(TAB_SETTINGS.discardHiddenTabsAfterMinutes ?? 120);
     // A value set outside this page, such as in the settings file, gets an option of its own, so the menu shows it.
     if (![...discardHiddenTabsAfter.options].some(option => option.value === discardMinutes)) {
@@ -78,6 +80,11 @@ verticalTabsExpandOnHover.addEventListener("change", () => {
 
 verticalTabsPosition.addEventListener("change", () => {
     TAB_SETTINGS.verticalTabsPosition = verticalTabsPosition.value;
+    saveTabSettings();
+});
+
+nestedTabsEnabled.addEventListener("change", () => {
+    TAB_SETTINGS.nestedTabsEnabled = nestedTabsEnabled.checked;
     saveTabSettings();
 });
 

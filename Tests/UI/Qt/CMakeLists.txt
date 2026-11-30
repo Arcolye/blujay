@@ -28,6 +28,7 @@ ladybird_test("TestFullscreenDebounce.cpp" UI/Qt
 
 set(TEST_SOURCES
     TestBackingStoreRelease.cpp
+    TestBlujayTabTree.cpp
     TestChromeIcons.cpp
     TestDownloadPresentation.cpp
     TestHiddenPageSizing.cpp

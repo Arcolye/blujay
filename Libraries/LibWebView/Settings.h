@@ -111,6 +111,7 @@ struct TabSettings {
     // means that tabs are kept however long they are hidden.
     u32 discard_hidden_tabs_after_minutes { 120 };
     TabProcesses tab_processes { TabProcesses::PerOrigin };
+    bool nested_tabs_enabled { true };
 };
 
 struct SearchEngineSettings {

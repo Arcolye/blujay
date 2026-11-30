@@ -4,11 +4,13 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/LexicalPath.h>
 #include <AK/TypeCasts.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/Autocomplete.h>
 #include <LibWebView/AutocompleteService.h>
 #include <LibWebView/URL.h>
+#include <LibWebView/Utilities.h>
 #include <UI/Qt/Application.h>
 #include <UI/Qt/BlujayKeymap.h>
 #include <UI/Qt/BlujayOverlay.h>
@@ -31,8 +33,10 @@
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPen>
 #include <QPixmap>
 #include <QSet>
+#include <QStyledItemDelegate>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -42,6 +46,52 @@ namespace Ladybird {
 static constexpr int ROW_KIND_ROLE = Qt::UserRole;
 static constexpr int ROW_URL_ROLE = Qt::UserRole + 1;
 static constexpr int ROW_TAB_INDEX_ROLE = Qt::UserRole + 2;
+static constexpr int ROW_DEPTH_ROLE = Qt::UserRole + 3;
+
+static constexpr int TREE_INDENT_PX = 24;
+static constexpr int MAX_VISUAL_TREE_DEPTH = 4;
+static constexpr size_t MAX_CLOSED_TAB_PARENTS = 32;
+
+// Indents child tab rows (including their favicon and selection highlight) and draws subtle tree guide lines.
+class OverlayRowDelegate final : public QStyledItemDelegate {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    virtual void paint(QPainter* painter, QStyleOptionViewItem const& option, QModelIndex const& index) const override
+    {
+        auto depth = index.data(ROW_DEPTH_ROLE).toInt();
+        if (depth <= 0) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+
+        auto visual_depth = qMin(depth, MAX_VISUAL_TREE_DEPTH);
+        auto indent = visual_depth * TREE_INDENT_PX;
+
+        painter->save();
+        auto guide_color = option.palette.color(QPalette::Mid);
+        guide_color.setAlphaF(0.45);
+        painter->setPen(QPen(guide_color, 1));
+        for (int level = 1; level <= visual_depth; ++level) {
+            auto x = option.rect.left() + (level - 1) * TREE_INDENT_PX + TREE_INDENT_PX / 2;
+            painter->drawLine(x, option.rect.top(), x, option.rect.bottom());
+        }
+        painter->restore();
+
+        auto shifted = option;
+        shifted.rect.adjust(indent, 0, 0, 0);
+        QStyledItemDelegate::paint(painter, shifted, index);
+    }
+};
+
+static ByteString tab_tree_persistence_path()
+{
+    auto const& data_directory = Application::the().data_directory();
+    if (data_directory.is_empty())
+        return {};
+    return LexicalPath::join(data_directory, "BlujayTabTree.json"sv).string();
+}
 
 #if !defined(AK_OS_MACOS)
 // xkb names keys by their evdev code plus 8, so KEY_F18 (188) is 196, whatever the layout makes of it.
@@ -99,6 +149,7 @@ static QToolButton* make_button(QWidget* parent, QString const& text, QString co
 
 BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     : QWidget(&window)
+    , WebView::SettingsObserver(Application::settings())
     , m_window(window)
 {
     setObjectName("BlujayOverlay");
@@ -165,6 +216,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_rows->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_rows->setTextElideMode(Qt::ElideRight);
     m_rows->setIconSize({ 16, 16 });
+    m_rows->setItemDelegate(new OverlayRowDelegate(m_rows));
     layout->addWidget(m_rows, 1);
 
     auto* bottom_row = new QHBoxLayout;
@@ -586,6 +638,196 @@ void BlujayOverlay::did_open_background_tab(Tab& tab)
     show_toast(tr("Opened ↴"));
 }
 
+void BlujayOverlay::did_open_child_tab(Tab& child, Tab& parent)
+{
+    m_tab_tree.attach_child(&child, &parent, BlujayTabTree::InsertPosition::First);
+    schedule_persist_tab_tree();
+    if (isVisible())
+        schedule_rows_refresh();
+}
+
+void BlujayOverlay::did_duplicate_tab(Tab& duplicate, Tab& source)
+{
+    m_tab_tree.attach_sibling(&duplicate, &source);
+    schedule_persist_tab_tree();
+    if (isVisible())
+        schedule_rows_refresh();
+}
+
+void BlujayOverlay::did_reopen_tab(Tab& tab, URL::URL const& url)
+{
+    for (size_t i = m_closed_tab_parents.size(); i > 0; --i) {
+        auto const& entry = m_closed_tab_parents[i - 1];
+        if (entry.url != url)
+            continue;
+        auto parent = entry.parent;
+        m_closed_tab_parents.remove(i - 1);
+        if (parent && m_window.tab_index(parent) >= 0)
+            did_open_child_tab(tab, *parent);
+        return;
+    }
+}
+
+void BlujayOverlay::did_close_tab(Tab& tab)
+{
+    if (auto* parent = parent_tab_of(&tab); parent && !is_blank(tab.url())) {
+        m_closed_tab_parents.append({ .url = tab.url(), .parent = parent });
+        if (m_closed_tab_parents.size() > MAX_CLOSED_TAB_PARENTS)
+            m_closed_tab_parents.remove(0);
+    }
+
+    m_tab_tree.remove(&tab);
+    m_recent_tabs.remove_all_matching([&](auto const& recent) { return !recent || recent == &tab; });
+    if (m_edit_target_tab == &tab)
+        m_edit_target_tab = nullptr;
+    schedule_persist_tab_tree();
+    schedule_tab_change_refresh();
+}
+
+void BlujayOverlay::did_detach_tab(Tab& tab)
+{
+    m_tab_tree.remove(&tab);
+    m_recent_tabs.remove_all_matching([&](auto const& recent) { return !recent || recent == &tab; });
+    if (m_edit_target_tab == &tab)
+        m_edit_target_tab = nullptr;
+    schedule_persist_tab_tree();
+    schedule_tab_change_refresh();
+}
+
+void BlujayOverlay::did_replace_tab(Tab& old_tab, Tab& new_tab)
+{
+    m_tab_tree.replace(&old_tab, &new_tab);
+    for (auto& recent : m_recent_tabs) {
+        if (recent == &old_tab)
+            recent = &new_tab;
+    }
+    if (m_tab_under_overlay == &old_tab)
+        m_tab_under_overlay = &new_tab;
+    if (m_edit_target_tab == &old_tab)
+        m_edit_target_tab = &new_tab;
+    for (auto& closed : m_closed_tab_parents) {
+        if (closed.parent == &old_tab)
+            closed.parent = &new_tab;
+    }
+}
+
+void BlujayOverlay::restore_tab_tree()
+{
+    if (m_window.is_private() == WebView::IsPrivate::Yes || !m_window.session().is_persistent())
+        return;
+
+    auto path = tab_tree_persistence_path();
+    if (path.is_empty())
+        return;
+
+    auto json = WebView::read_json_file(path);
+    if (json.is_error())
+        return;
+
+    auto children_by_parent = BlujayTabTree::deserialize_children_map(json.value());
+    if (children_by_parent.is_empty())
+        return;
+
+    HashMap<i64, void*> tab_for_session_id;
+    for (int i = 0; i < m_window.tab_count(); ++i) {
+        if (auto* tab = m_window.tab_at(i)) {
+            if (auto session_tab_id = tab->session_tab_id(); session_tab_id.has_value())
+                tab_for_session_id.set(*session_tab_id, tab);
+        }
+    }
+    m_tab_tree.restore_from_session_children(children_by_parent, tab_for_session_id);
+}
+
+void BlujayOverlay::schedule_persist_tab_tree()
+{
+    if (m_window.is_private() == WebView::IsPrivate::Yes || !m_window.session().is_persistent())
+        return;
+    if (m_tab_tree_persist_is_pending)
+        return;
+    m_tab_tree_persist_is_pending = true;
+    QTimer::singleShot(0, this, [this] {
+        m_tab_tree_persist_is_pending = false;
+        persist_tab_tree();
+    });
+}
+
+void BlujayOverlay::persist_tab_tree()
+{
+    if (m_window.is_private() == WebView::IsPrivate::Yes || !m_window.session().is_persistent())
+        return;
+
+    auto path = tab_tree_persistence_path();
+    if (path.is_empty())
+        return;
+
+    HashMap<i64, Vector<i64>> children_by_parent;
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        auto* window = as_if<BrowserWindow>(widget);
+        if (!window || window->is_private() == WebView::IsPrivate::Yes)
+            continue;
+        auto* overlay = window->blujay_overlay();
+        if (!overlay)
+            continue;
+        overlay->tab_tree().collect_session_children(
+            [](void* raw_tab) -> Optional<i64> {
+                auto* tab = static_cast<Tab*>(raw_tab);
+                return tab ? tab->session_tab_id() : Optional<i64> {};
+            },
+            children_by_parent);
+    }
+
+    auto json = BlujayTabTree::serialize_children_map(children_by_parent);
+    if (auto result = WebView::write_json_file(path, json); result.is_error())
+        dbgln("Unable to persist Blujay tab tree: {}", result.error());
+}
+
+void BlujayOverlay::schedule_tab_change_refresh()
+{
+    if (!isVisible() || m_tab_change_refresh_is_pending)
+        return;
+    m_tab_change_refresh_is_pending = true;
+    QTimer::singleShot(0, this, [this] {
+        m_tab_change_refresh_is_pending = false;
+        if (isVisible())
+            refresh_after_tab_change();
+    });
+}
+
+bool BlujayOverlay::nested_tabs_enabled() const
+{
+    return Application::settings().tab_settings().nested_tabs_enabled;
+}
+
+void BlujayOverlay::tab_settings_changed()
+{
+    if (isVisible())
+        schedule_rows_refresh();
+}
+
+Tab* BlujayOverlay::parent_tab_of(Tab const* tab) const
+{
+    if (!tab)
+        return nullptr;
+    auto* parent = static_cast<Tab*>(m_tab_tree.parent_of(const_cast<Tab*>(tab)));
+    return (parent && m_window.tab_index(parent) >= 0) ? parent : nullptr;
+}
+
+QString BlujayOverlay::parent_prefix_for(Tab const* tab) const
+{
+    if (!nested_tabs_enabled())
+        return {};
+    auto* parent = parent_tab_of(tab);
+    if (!parent)
+        return {};
+    auto parent_title = parent->title();
+    if (parent_title.isEmpty())
+        parent_title = qstring_from_ak_string(parent->url().serialize());
+    static constexpr int max_parent_label_chars = 28;
+    if (parent_title.length() > max_parent_label_chars)
+        parent_title = parent_title.left(max_parent_label_chars - 1) + QChar(0x2026);
+    return parent_title + QStringLiteral(" › ");
+}
+
 void BlujayOverlay::show_toast(QString const& message)
 {
     hide_toast();
@@ -748,8 +990,10 @@ void BlujayOverlay::rebuild_rows()
     bool added_open_header = false;
     // Single keys 1 to 9 go to the tabs numbered so, which only makes sense while nothing filters the list.
     auto shows_numbers = !is_filtering && !is_switcher && !m_is_editing;
+    auto shows_tree = nested_tabs_enabled() && !is_filtering && !is_switcher;
     int tab_number = 0;
-    for (auto* tab : tabs_by_recency()) {
+
+    auto add_open_tab_row = [&](Tab* tab, size_t depth) {
         // A tab that loads while the overlay is up, such as one restored from the last session, gets its title then.
         connect(tab, &Tab::title_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
         connect(tab, &Tab::favicon_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
@@ -758,12 +1002,16 @@ void BlujayOverlay::rebuild_rows()
         auto url = qstring_from_ak_string(tab->url().serialize());
         listed_urls.insert(url);
         if (!matches(filter, title, url))
-            continue;
+            return;
         if (!added_open_header) {
             add_header(is_switcher ? tr("Recent tabs") : tr("Open"));
             added_open_header = true;
         }
         auto label = title.isEmpty() ? url : title;
+        if (shows_tree && depth > static_cast<size_t>(MAX_VISUAL_TREE_DEPTH))
+            label = QStringLiteral("↳%1 ").arg(depth) + label;
+        else if (!shows_tree)
+            label = parent_prefix_for(tab) + label;
         if (tab == m_tab_under_overlay)
             label = QStringLiteral("● ") + label;
         if (shows_numbers && ++tab_number <= 9)
@@ -779,6 +1027,24 @@ void BlujayOverlay::rebuild_rows()
         item->setData(ROW_KIND_ROLE, to_underlying(RowKind::OpenTab));
         item->setData(ROW_URL_ROLE, url);
         item->setData(ROW_TAB_INDEX_ROLE, i);
+        item->setData(ROW_DEPTH_ROLE, shows_tree ? static_cast<int>(depth) : 0);
+    };
+
+    if (shows_tree) {
+        Vector<void*> all_tabs;
+        all_tabs.ensure_capacity(m_window.tab_count());
+        for (int i = 0; i < m_window.tab_count(); ++i) {
+            if (auto* tab = m_window.tab_at(i))
+                all_tabs.append(tab);
+        }
+        Vector<void*> recent_tabs;
+        for (auto* tab : tabs_by_recency())
+            recent_tabs.append(tab);
+        for (auto const& entry : m_tab_tree.ordered_entries(all_tabs, recent_tabs))
+            add_open_tab_row(static_cast<Tab*>(entry.tab), entry.depth);
+    } else {
+        for (auto* tab : tabs_by_recency())
+            add_open_tab_row(tab, 0);
     }
 
     Vector<std::pair<QString, QString>> bookmarks;
@@ -1084,6 +1350,9 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
     case BlujayCommand::CloseTab:
         close_selected_tab();
         return;
+    case BlujayCommand::CloseBranch:
+        close_selected_branch();
+        return;
     case BlujayCommand::ReopenClosedTab:
         close();
         Application::the().reopen_recently_closed_tab(&m_window);
@@ -1200,15 +1469,30 @@ void BlujayOverlay::close_tab(Tab* tab)
 {
     if (!tab)
         return;
-    // NB: The tab goes once its page agrees to close, which may take a moment or not happen at all, so the overlay
-    //     follows along once the tab is gone. A tab that was current makes another one current before that.
-    connect(tab, &QObject::destroyed, this, [this] { refresh_after_tab_change(); });
     tab->request_close();
 }
 
 void BlujayOverlay::close_selected_tab()
 {
     close_tab(selected_tab());
+}
+
+void BlujayOverlay::close_selected_branch()
+{
+    if (!nested_tabs_enabled()) {
+        close_selected_tab();
+        return;
+    }
+    auto* root = selected_tab();
+    if (!root)
+        return;
+    Vector<QPointer<Tab>> targets;
+    for (auto* raw_tab : m_tab_tree.subtree_leaves_first(root))
+        targets.append(static_cast<Tab*>(raw_tab));
+    for (auto const& target : targets) {
+        if (target)
+            close_tab(target);
+    }
 }
 
 QString BlujayOverlay::address_of(Tab const* tab) const

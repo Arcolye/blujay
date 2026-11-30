@@ -16,6 +16,7 @@ Arc features we don't have yet, by effort.
 - [x] **Media in the overlay** (`m`): the list marks tabs that are playing or muted, and `m` mutes or unmutes the selected one
 - [x] **Downloads** (`j`): opens `about:downloads`, as Ctrl+J does in other browsers (a key rather than a button)
 - [ ] **Renaming tabs**: give a tab your own title in the overlay list
+- [ ] Remove irrelevant Ladybug settings
 
 ## Medium: real features, but self-contained
 

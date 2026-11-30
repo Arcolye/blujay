@@ -24,6 +24,7 @@ enum class BlujayCommand : u8 {
     EditAddress,
     Search,
     CloseTab,
+    CloseBranch,
     ReopenClosedTab,
     Reload,
     HardReload,

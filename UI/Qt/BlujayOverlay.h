@@ -11,6 +11,8 @@
 #include <AK/Vector.h>
 #include <AK/kmalloc.h>
 #include <LibURL/URL.h>
+#include <LibWebView/Settings.h>
+#include <UI/Qt/BlujayTabTree.h>
 
 #include <QIcon>
 #include <QPointer>
@@ -38,7 +40,9 @@ class NativeTextEditingLineEdit;
 class Tab;
 
 // Covers the whole browser window while open. Hidden, it costs nothing: the page presents straight to the compositor.
-class BlujayOverlay final : public QWidget {
+class BlujayOverlay final
+    : public QWidget
+    , private WebView::SettingsObserver {
 public:
     AK_ALLOC_WITH_KMALLOC;
 
@@ -76,8 +80,18 @@ public:
     void copy_current_url();
     // Closes the tab currently selected in the overlay list.
     void close_selected_tab();
+    // Closes the tab currently selected in the overlay list along with all of its child tabs.
+    void close_selected_branch();
     // A link opened in a new tab behind the current one, as with a middle click or Ctrl+click.
     void did_open_background_tab(Tab&);
+    void did_open_child_tab(Tab& child, Tab& parent);
+    void did_duplicate_tab(Tab& duplicate, Tab& source);
+    void did_reopen_tab(Tab&, URL::URL const&);
+    void did_close_tab(Tab&);
+    void did_detach_tab(Tab&);
+    void did_replace_tab(Tab& old_tab, Tab& new_tab);
+    void restore_tab_tree();
+    BlujayTabTree const& tab_tree() const { return m_tab_tree; }
     bool is_open() const { return isVisible(); }
 
     // A key that toggles the overlay by itself. Blujay hears a modifier tap on its own (left Ctrl on Linux, Command on
@@ -106,9 +120,21 @@ private:
         QIcon icon;
     };
 
+    struct ClosedTabParent {
+        URL::URL url;
+        QPointer<Tab> parent;
+    };
+
     void rebuild_rows();
     void note_tab_activated(Tab*);
     Vector<Tab*> tabs_by_recency();
+    bool nested_tabs_enabled() const;
+    Tab* parent_tab_of(Tab const*) const;
+    QString parent_prefix_for(Tab const*) const;
+    void schedule_persist_tab_tree();
+    void persist_tab_tree();
+    void schedule_tab_change_refresh();
+    virtual void tab_settings_changed() override;
     void update_hint();
     void select_row(int row);
     void move_selection(int delta);
@@ -156,6 +182,8 @@ private:
     // Whether keys type into the address field, rather than run single-key commands.
     bool m_is_editing { false };
     bool m_rows_refresh_is_pending { false };
+    bool m_tab_change_refresh_is_pending { false };
+    bool m_tab_tree_persist_is_pending { false };
     QPointer<Tab> m_tab_under_overlay;
     // The tab whose address is being edited, when editing started from a highlighted open tab.
     QPointer<Tab> m_edit_target_tab;
@@ -164,6 +192,9 @@ private:
     int m_middle_pressed_row { -1 };
     // Most recently activated first. Tabs never activated, such as ones opened in the background, are not in it.
     Vector<QPointer<Tab>> m_recent_tabs;
+    BlujayTabTree m_tab_tree;
+    // Remembers the parent of recently closed child tabs so Shift+T can put them back under the same parent.
+    Vector<ClosedTabParent> m_closed_tab_parents;
 
     QToolButton* m_back_button { nullptr };
     QToolButton* m_forward_button { nullptr };

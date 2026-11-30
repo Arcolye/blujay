@@ -187,12 +187,12 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     auto* top_row = new QHBoxLayout;
     top_row->setSpacing(6);
 #if defined(AK_OS_MACOS)
-    m_back_button = make_button(column, QStringLiteral("←"), tr("Back (⌘[)"));
-    m_forward_button = make_button(column, QStringLiteral("→"), tr("Forward (⌘])"));
+    m_back_button = make_button(column, QStringLiteral("←"), tr("Back (⌘←)"));
+    m_forward_button = make_button(column, QStringLiteral("→"), tr("Forward (⌘→)"));
     m_reload_button = make_button(column, QStringLiteral("↻"), tr("Reload (⌘R)"));
 #else
-    m_back_button = make_button(column, QStringLiteral("←"), tr("Back (Alt+Left)"));
-    m_forward_button = make_button(column, QStringLiteral("→"), tr("Forward (Alt+Right)"));
+    m_back_button = make_button(column, QStringLiteral("←"), tr("Back (Ctrl+Left)"));
+    m_forward_button = make_button(column, QStringLiteral("→"), tr("Forward (Ctrl+Right)"));
     m_reload_button = make_button(column, QStringLiteral("↻"), tr("Reload (F5)"));
 #endif
     for (auto* button : { m_back_button, m_forward_button, m_reload_button })
@@ -1030,22 +1030,8 @@ void BlujayOverlay::rebuild_rows()
         item->setData(ROW_DEPTH_ROLE, shows_tree ? static_cast<int>(depth) : 0);
     };
 
-    if (shows_tree) {
-        Vector<void*> all_tabs;
-        all_tabs.ensure_capacity(m_window.tab_count());
-        for (int i = 0; i < m_window.tab_count(); ++i) {
-            if (auto* tab = m_window.tab_at(i))
-                all_tabs.append(tab);
-        }
-        Vector<void*> recent_tabs;
-        for (auto* tab : tabs_by_recency())
-            recent_tabs.append(tab);
-        for (auto const& entry : m_tab_tree.ordered_entries(all_tabs, recent_tabs))
-            add_open_tab_row(static_cast<Tab*>(entry.tab), entry.depth);
-    } else {
-        for (auto* tab : tabs_by_recency())
-            add_open_tab_row(tab, 0);
-    }
+    for (auto const& entry : ordered_open_tab_entries(shows_tree))
+        add_open_tab_row(static_cast<Tab*>(entry.tab), entry.depth);
 
     Vector<std::pair<QString, QString>> bookmarks;
     if (!is_switcher)
@@ -1270,6 +1256,42 @@ void BlujayOverlay::rebuild_rows_keeping_selection()
     auto row = m_rows->currentRow();
     rebuild_rows();
     select_row(row);
+}
+
+Vector<BlujayTabTree::Entry> BlujayOverlay::ordered_open_tab_entries(bool include_tree)
+{
+    if (include_tree) {
+        Vector<void*> all_tabs;
+        all_tabs.ensure_capacity(m_window.tab_count());
+        for (int i = 0; i < m_window.tab_count(); ++i) {
+            if (auto* tab = m_window.tab_at(i))
+                all_tabs.append(tab);
+        }
+        Vector<void*> recent_tabs;
+        for (auto* tab : tabs_by_recency())
+            recent_tabs.append(tab);
+        return m_tab_tree.ordered_entries(all_tabs, recent_tabs);
+    }
+
+    Vector<BlujayTabTree::Entry> entries;
+    for (auto* tab : tabs_by_recency())
+        entries.append({ tab, 0 });
+    return entries;
+}
+
+void BlujayOverlay::activate_tab_number(int number)
+{
+    if (number < 1)
+        return;
+    auto entries = ordered_open_tab_entries(nested_tabs_enabled());
+    auto index = static_cast<size_t>(number - 1);
+    if (index >= entries.size())
+        return;
+    if (auto* tab = static_cast<Tab*>(entries[index].tab)) {
+        m_window.tab_widget().set_current_tab(tab);
+        if (isVisible())
+            close();
+    }
 }
 
 void BlujayOverlay::go_to_tab_number(int number)

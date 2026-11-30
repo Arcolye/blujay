@@ -78,6 +78,8 @@ public:
     void edit_address();
     // Copies the address of the current page, and says so for a moment over the page.
     void copy_current_url();
+    // Activates the 1-based tab at that position in the overlay's open-tab list (no-op if out of range).
+    void activate_tab_number(int number);
     // Closes the tab currently selected in the overlay list.
     void close_selected_tab();
     // Closes the tab currently selected in the overlay list along with all of its child tabs.
@@ -128,6 +130,7 @@ private:
     void rebuild_rows();
     void note_tab_activated(Tab*);
     Vector<Tab*> tabs_by_recency();
+    Vector<BlujayTabTree::Entry> ordered_open_tab_entries(bool include_tree);
     bool nested_tabs_enabled() const;
     Tab* parent_tab_of(Tab const*) const;
     QString parent_prefix_for(Tab const*) const;

@@ -518,17 +518,16 @@ void BrowserWindow::initialize_application_actions()
     addAction(application.reset_zoom_action());
     addAction(application.quit_action());
 
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 9; ++i) {
         new QShortcut(QKeySequence(Qt::CTRL | static_cast<Qt::Key>(Qt::Key_1 + i)), this, [this, i]() {
-            if (m_tabs_container->count() > 1)
-                m_tabs_container->set_current_index(min(i, m_tabs_container->count() - 1));
+            if (m_blujay_overlay) {
+                m_blujay_overlay->activate_tab_number(i + 1);
+                return;
+            }
+            if (i < m_tabs_container->count())
+                m_tabs_container->set_current_index(i);
         });
     }
-
-    new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_9), this, [this]() {
-        if (m_tabs_container->count() > 1)
-            m_tabs_container->set_current_index(m_tabs_container->count() - 1);
-    });
 }
 
 void BrowserWindow::initialize_application_menu()

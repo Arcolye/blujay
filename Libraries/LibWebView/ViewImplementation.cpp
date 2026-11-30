@@ -1596,8 +1596,16 @@ static bool is_history_traversal_key_event(Web::KeyEvent const& event)
         return false;
     if (event.key != Web::UIEvents::KeyCode::Key_Left && event.key != Web::UIEvents::KeyCode::Key_Right)
         return false;
-    auto modifier = ViewImplementation::history_traversal_key_modifier();
-    return event.modifiers == modifier || event.modifiers == (modifier | Web::UIEvents::Mod_Keypad);
+    auto modifiers = event.modifiers & ~Web::UIEvents::Mod_Keypad;
+    if (modifiers == ViewImplementation::history_traversal_key_modifier())
+        return true;
+#if !defined(AK_OS_MACOS)
+    // Blujay: Ctrl is the primary navigation modifier on Linux/Windows too, so unhandled Ctrl+Left/Right
+    // traverse history just as Cmd+Left/Right do on macOS (while text inputs still consume them for word jumps).
+    if (modifiers == Web::UIEvents::KeyModifier::Mod_Ctrl)
+        return true;
+#endif
+    return false;
 }
 
 void ViewImplementation::did_finish_handling_input_event(Badge<WebContentPage>, WebContentPage const& reporting_page, u64 event_id, Web::EventResult event_result)

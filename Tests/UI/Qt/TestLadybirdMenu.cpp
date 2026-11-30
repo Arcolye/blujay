@@ -51,3 +51,21 @@ TEST_CASE(zoom_percentage_updates_while_menu_is_open)
     confirmed_zoom->set_visible(false);
     EXPECT(percentage->text() == QStringLiteral("100%"));
 }
+
+TEST_CASE(history_navigation_actions_show_primary_arrow_shortcuts)
+{
+    QMenu menu;
+    auto back = Ladybird::Action::create("Back"sv, Ladybird::ActionID::NavigateBack, [] { });
+    auto forward = Ladybird::Action::create("Forward"sv, Ladybird::ActionID::NavigateForward, [] { });
+
+    auto* back_action = Ladybird::create_application_action(menu, *back, Ladybird::IncludeActionIcon::No);
+    auto* forward_action = Ladybird::create_application_action(menu, *forward, Ladybird::IncludeActionIcon::No);
+
+    EXPECT(back_action->shortcut() == QKeySequence(Qt::CTRL | Qt::Key_Left));
+    EXPECT(forward_action->shortcut() == QKeySequence(Qt::CTRL | Qt::Key_Right));
+
+    for (auto const& standard_shortcut : QKeySequence::keyBindings(QKeySequence::StandardKey::Back))
+        EXPECT(back_action->shortcuts().contains(standard_shortcut));
+    for (auto const& standard_shortcut : QKeySequence::keyBindings(QKeySequence::StandardKey::Forward))
+        EXPECT(forward_action->shortcuts().contains(standard_shortcut));
+}

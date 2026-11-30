@@ -418,6 +418,66 @@ TEST_CASE(browser_history_traversal)
         VERIFY(view->url() == newer_url);
     }
 
+    // Blujay: Ctrl+Left/Right on Linux/Windows (and Cmd+Left/Right on macOS) traverse history unless an editable
+    // element consumes them for cursor movement.
+    {
+        auto nav_view = WebView::HeadlessWebView::create(restored_theme, { 800, 600 });
+        Vector<URL::URL> nav_loads_finished;
+        nav_view->on_load_finish = [&](URL::URL const& url) { nav_loads_finished.append(url); };
+
+        Vector<String> alerts;
+        nav_view->on_request_alert = [&](auto const& message) {
+            alerts.append(message.to_utf8());
+            nav_view->alert_closed();
+        };
+
+        auto page_one = URL::Parser::basic_parse("data:text/html,<title>One</title>one"sv).release_value();
+        auto page_two = URL::Parser::basic_parse("data:text/html,<input id=i value='hello world'><script>i.focus();i.setSelectionRange(11,11);i.addEventListener('keydown',()=>setTimeout(()=>alert('pos:'+i.selectionStart),0));</script>"sv).release_value();
+
+        auto wait_nav = [&](URL::URL const& url) {
+            auto count_before = nav_loads_finished.size();
+            Core::EventLoop::current().spin_until([&] {
+                return nav_loads_finished.size() > count_before && nav_loads_finished.last().serialize() == url.serialize() && nav_view->url().serialize() == url.serialize();
+            });
+        };
+
+        nav_view->load_from_browser_ui(page_one);
+        wait_nav(page_one);
+        nav_view->load_from_browser_ui(page_two);
+        wait_nav(page_two);
+
+#if defined(AK_OS_MACOS)
+        constexpr auto primary_nav_modifier = Web::UIEvents::KeyModifier::Mod_Super;
+#else
+        constexpr auto primary_nav_modifier = Web::UIEvents::KeyModifier::Mod_Ctrl;
+#endif
+        auto send_primary_nav_key = [&](Web::UIEvents::KeyCode key) {
+            nav_view->enqueue_input_event(Web::KeyEvent {
+                .type = Web::KeyEvent::Type::KeyDown,
+                .key = key,
+                .modifiers = primary_nav_modifier,
+                .code_point = 0,
+                .browser_data = nullptr,
+            });
+        };
+
+        // While the text input is focused, Ctrl+Left (or Cmd+Left on macOS) moves the cursor instead of going back.
+        auto loads_before_input_key = nav_loads_finished.size();
+        send_primary_nav_key(Web::UIEvents::KeyCode::Key_Left);
+        Core::EventLoop::current().spin_until([&] { return alerts.size() >= 1; });
+        VERIFY(alerts[0] != "pos:11"sv);
+        VERIFY(nav_view->url().serialize() == page_two.serialize());
+        VERIFY(nav_loads_finished.size() == loads_before_input_key);
+
+        // Once the text input loses focus, the same keys traverse back and forward.
+        nav_view->run_javascript("i.blur();alert('blurred')"_string);
+        Core::EventLoop::current().spin_until([&] { return alerts.size() >= 2; });
+        send_primary_nav_key(Web::UIEvents::KeyCode::Key_Left);
+        wait_nav(page_one);
+        send_primary_nav_key(Web::UIEvents::KeyCode::Key_Right);
+        wait_nav(page_two);
+    }
+
     auto const& active_entry = restored_view->traversable().active_session_history_entry();
     VERIFY(active_entry);
     auto invalid_mode = static_cast<Web::HTML::ScrollRestorationMode>(to_underlying(Web::HTML::ScrollRestorationMode::Manual) + 1);

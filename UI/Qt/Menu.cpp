@@ -201,16 +201,26 @@ static void add_properties(QObject& object, T& menu_or_action)
         object.setProperty(key.to_byte_string().characters(), qstring_from_ak_string(value));
 }
 
+static QList<QKeySequence> history_navigation_shortcuts(ActionID id)
+{
+    auto standard_key = id == ActionID::NavigateBack ? QKeySequence::StandardKey::Back : QKeySequence::StandardKey::Forward;
+    auto primary_key = id == ActionID::NavigateBack ? Qt::Key_Left : Qt::Key_Right;
+    QList<QKeySequence> shortcuts { QKeySequence(Qt::CTRL | primary_key) };
+    for (auto const& shortcut : QKeySequence::keyBindings(standard_key)) {
+        if (!shortcuts.contains(shortcut))
+            shortcuts.append(shortcut);
+    }
+    return shortcuts;
+}
+
 static void set_action_shortcuts(QAction& qaction, ActionID id)
 {
     qaction.setShortcuts({});
 
     switch (id) {
     case ActionID::NavigateBack:
-        qaction.setShortcuts(QKeySequence::keyBindings(QKeySequence::StandardKey::Back));
-        break;
     case ActionID::NavigateForward:
-        qaction.setShortcuts(QKeySequence::keyBindings(QKeySequence::StandardKey::Forward));
+        qaction.setShortcuts(history_navigation_shortcuts(id));
         break;
     case ActionID::Reload:
         qaction.setShortcuts({ QKeySequence(Qt::CTRL | Qt::Key_R), QKeySequence(Qt::Key_F5) });
@@ -508,11 +518,11 @@ static QAction* create_dynamic_history_separator(QMenu& menu)
     return separator;
 }
 
-static QAction* create_history_navigation_action(QMenu& menu, WebContentView& view, Action& source_action, QKeySequence::StandardKey shortcut)
+static QAction* create_history_navigation_action(QMenu& menu, WebContentView& view, Action& source_action)
 {
     auto* action = new QAction(qstring_from_ak_string(source_action.text()), &menu);
     action->setEnabled(source_action.enabled());
-    action->setShortcuts(QKeySequence::keyBindings(shortcut));
+    action->setShortcuts(history_navigation_shortcuts(source_action.id()));
     QObject::connect(action, &QAction::triggered, &view, [&source_action] {
         source_action.activate();
     });
@@ -556,8 +566,8 @@ void update_history_menu(QMenu& menu, WebContentView* view)
         return;
 
     auto* insertion_point = menu.actions().isEmpty() ? nullptr : menu.actions().first();
-    insert_dynamic_history_action(menu, insertion_point, *create_history_navigation_action(menu, *view, view->navigate_back_action(), QKeySequence::StandardKey::Back));
-    insert_dynamic_history_action(menu, insertion_point, *create_history_navigation_action(menu, *view, view->navigate_forward_action(), QKeySequence::StandardKey::Forward));
+    insert_dynamic_history_action(menu, insertion_point, *create_history_navigation_action(menu, *view, view->navigate_back_action()));
+    insert_dynamic_history_action(menu, insertion_point, *create_history_navigation_action(menu, *view, view->navigate_forward_action()));
     insert_dynamic_history_action(menu, insertion_point, *create_dynamic_history_separator(menu));
 
     auto entries = view->recent_history_entries(RECENT_HISTORY_MENU_ITEM_LIMIT);

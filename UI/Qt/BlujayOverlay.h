@@ -13,7 +13,14 @@
 #include <LibURL/URL.h>
 #include <LibWebView/Settings.h>
 #include <UI/Qt/BlujayTabTree.h>
+#if defined(AK_OS_MACOS)
+#    include <UI/Qt/MacWindow.h>
+#endif
 
+#if !defined(AK_OS_MACOS)
+#    include <QElapsedTimer>
+#    include <QImage>
+#endif
 #include <QIcon>
 #include <QPointer>
 #include <QWidget>
@@ -99,6 +106,8 @@ public:
     // A key that toggles the overlay by itself. Blujay hears a modifier tap on its own (left Ctrl on Linux, Command on
     // macOS), and a key remapper such as keyd can still send F18 instead.
     static bool is_toggle_key(QKeyEvent const&);
+    // Applies a clamped 3-pass separable box blur in place to an RGB32 backdrop image.
+    static void blur_backdrop_image(QImage&, int radius);
 
 protected:
     virtual bool eventFilter(QObject*, QEvent*) override;
@@ -173,8 +182,12 @@ private:
     void refresh_after_tab_change();
     // Takes the keys back from the page, or whatever else in the window took them while the overlay is up.
     void reclaim_focus();
+    void attach_to_tab_under_overlay(Tab*);
+    void detach_from_tab_under_overlay();
     QString address_of(Tab const*) const;
 #if !defined(AK_OS_MACOS)
+    void refresh_blurred_backdrop();
+    void schedule_backdrop_refresh();
     // Watches for a tap of left Ctrl, pressed and let go with nothing else in between, which toggles the overlay.
     void track_ctrl_tap(QEvent const&);
     void cancel_ctrl_tap();
@@ -221,7 +234,15 @@ private:
     QLabel* m_toast_label { nullptr };
     QTimer* m_toast_timer { nullptr };
 
-#if !defined(AK_OS_MACOS)
+#if defined(AK_OS_MACOS)
+    AppKitViewBackdropBlur m_appkit_backdrop_blur;
+#else
+    QImage m_blurred_backdrop;
+    QTimer* m_backdrop_refresh_timer { nullptr };
+    QElapsedTimer m_last_backdrop_refresh;
+    bool m_backdrop_frame_dirty { false };
+    QMetaObject::Connection m_backdrop_frame_connection;
+
     // When left Ctrl went down, by the event's own clock, while it may still be a tap.
     Optional<u64> m_ctrl_tap_press_time;
     // Toggles the overlay a moment after a tap, unless another key comes first.

@@ -8,6 +8,7 @@
 
 #    include <AK/Array.h>
 #    include <AK/Format.h>
+#    include <AK/NeverDestroyed.h>
 #    include <AK/ScopeGuard.h>
 #    include <AK/Vector.h>
 #    include <LibGfx/Bitmap.h>
@@ -562,6 +563,376 @@ ErrorOr<NonnullRefPtr<Bitmap>> read_linux_dmabuf_into_bitmap(VulkanContext const
     }
     vkUnmapMemory(device, buffer_memory);
     return bitmap_or_error;
+}
+
+static Optional<VkFilter> dmabuf_blit_filter(VkPhysicalDevice physical_device, VkFormat format, uint64_t modifier)
+{
+    VkFormatProperties optimal_props = {};
+    vkGetPhysicalDeviceFormatProperties(physical_device, format, &optimal_props);
+    static constexpr VkFormatFeatureFlags required_optimal_features = VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+    if ((optimal_props.optimalTilingFeatures & required_optimal_features) != required_optimal_features)
+        return {};
+
+    VkDrmFormatModifierPropertiesListEXT modifier_list = {
+        .sType = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
+        .pNext = nullptr,
+        .drmFormatModifierCount = 0,
+        .pDrmFormatModifierProperties = nullptr,
+    };
+    VkFormatProperties2 format_props = {
+        .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
+        .pNext = &modifier_list,
+        .formatProperties = {},
+    };
+    vkGetPhysicalDeviceFormatProperties2(physical_device, format, &format_props);
+    if (modifier_list.drmFormatModifierCount == 0)
+        return {};
+
+    Vector<VkDrmFormatModifierPropertiesEXT> modifiers;
+    if (modifiers.try_resize(modifier_list.drmFormatModifierCount).is_error())
+        return {};
+    modifier_list.pDrmFormatModifierProperties = modifiers.data();
+    vkGetPhysicalDeviceFormatProperties2(physical_device, format, &format_props);
+
+    for (auto const& props : modifiers) {
+        if (props.drmFormatModifier != modifier)
+            continue;
+        if ((props.drmFormatModifierTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) == 0)
+            return {};
+        bool linear_src = (props.drmFormatModifierTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+        bool linear_opt = (optimal_props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+        return (linear_src && linear_opt) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    }
+    return {};
+}
+
+struct ScaledReadbackCache {
+    VkDevice device { VK_NULL_HANDLE };
+    uint32_t base_width { 0 };
+    uint32_t base_height { 0 };
+    uint32_t mip_levels { 0 };
+    uint32_t final_width { 0 };
+    uint32_t final_height { 0 };
+    VkImage pyramid_image { VK_NULL_HANDLE };
+    VkDeviceMemory pyramid_memory { VK_NULL_HANDLE };
+    VkBuffer readback_buffer { VK_NULL_HANDLE };
+    VkDeviceMemory readback_memory { VK_NULL_HANDLE };
+    void* mapped_pixels { nullptr };
+    bool buffer_memory_is_coherent { false };
+
+    void reset()
+    {
+        if (device == VK_NULL_HANDLE)
+            return;
+        if (mapped_pixels) {
+            vkUnmapMemory(device, readback_memory);
+            mapped_pixels = nullptr;
+        }
+        if (readback_buffer != VK_NULL_HANDLE) {
+            vkDestroyBuffer(device, readback_buffer, nullptr);
+            readback_buffer = VK_NULL_HANDLE;
+        }
+        if (readback_memory != VK_NULL_HANDLE) {
+            vkFreeMemory(device, readback_memory, nullptr);
+            readback_memory = VK_NULL_HANDLE;
+        }
+        if (pyramid_image != VK_NULL_HANDLE) {
+            vkDestroyImage(device, pyramid_image, nullptr);
+            pyramid_image = VK_NULL_HANDLE;
+        }
+        if (pyramid_memory != VK_NULL_HANDLE) {
+            vkFreeMemory(device, pyramid_memory, nullptr);
+            pyramid_memory = VK_NULL_HANDLE;
+        }
+        device = VK_NULL_HANDLE;
+        base_width = 0;
+        base_height = 0;
+        mip_levels = 0;
+        final_width = 0;
+        final_height = 0;
+        buffer_memory_is_coherent = false;
+    }
+
+    ErrorOr<void> ensure(VulkanContext const& context, uint32_t want_base_width, uint32_t want_base_height, uint32_t want_mip_levels, uint32_t want_final_width, uint32_t want_final_height)
+    {
+        if (device == context.logical_device && base_width == want_base_width && base_height == want_base_height && mip_levels == want_mip_levels && final_width == want_final_width && final_height == want_final_height && pyramid_image != VK_NULL_HANDLE && readback_buffer != VK_NULL_HANDLE && mapped_pixels != nullptr)
+            return {};
+
+        reset();
+        device = context.logical_device;
+        ArmedScopeGuard reset_on_failure = [&] { reset(); };
+
+        VkPhysicalDeviceMemoryProperties memory_properties;
+        vkGetPhysicalDeviceMemoryProperties(context.physical_device, &memory_properties);
+
+        VkImageCreateInfo image_info = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+            .imageType = VK_IMAGE_TYPE_2D,
+            .format = VK_FORMAT_B8G8R8A8_UNORM,
+            .extent = { want_base_width, want_base_height, 1 },
+            .mipLevels = want_mip_levels,
+            .arrayLayers = 1,
+            .samples = VK_SAMPLE_COUNT_1_BIT,
+            .tiling = VK_IMAGE_TILING_OPTIMAL,
+            .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+            .queueFamilyIndexCount = 0,
+            .pQueueFamilyIndices = nullptr,
+            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        };
+        if (vkCreateImage(device, &image_info, nullptr, &pyramid_image) != VK_SUCCESS)
+            return Error::from_string_literal("scaled readback pyramid image creation failed");
+
+        VkMemoryRequirements image_reqs;
+        vkGetImageMemoryRequirements(device, pyramid_image, &image_reqs);
+        auto image_mem_type = find_memory_type_index(memory_properties, image_reqs, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (image_mem_type == memory_properties.memoryTypeCount)
+            image_mem_type = find_memory_type_index(memory_properties, image_reqs, 0);
+        if (image_mem_type == memory_properties.memoryTypeCount)
+            return Error::from_string_literal("no memory type for scaled readback pyramid image");
+
+        VkMemoryAllocateInfo image_alloc = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .pNext = nullptr,
+            .allocationSize = image_reqs.size,
+            .memoryTypeIndex = image_mem_type,
+        };
+        if (vkAllocateMemory(device, &image_alloc, nullptr, &pyramid_memory) != VK_SUCCESS)
+            return Error::from_string_literal("scaled readback pyramid memory allocation failed");
+        if (vkBindImageMemory(device, pyramid_image, pyramid_memory, 0) != VK_SUCCESS)
+            return Error::from_string_literal("scaled readback pyramid memory binding failed");
+
+        auto buffer_size = static_cast<VkDeviceSize>(want_final_width) * want_final_height * 4;
+        VkBufferCreateInfo buffer_info = {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+            .size = buffer_size,
+            .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+            .queueFamilyIndexCount = 0,
+            .pQueueFamilyIndices = nullptr,
+        };
+        if (vkCreateBuffer(device, &buffer_info, nullptr, &readback_buffer) != VK_SUCCESS)
+            return Error::from_string_literal("scaled readback buffer creation failed");
+
+        VkMemoryRequirements buffer_reqs;
+        vkGetBufferMemoryRequirements(device, readback_buffer, &buffer_reqs);
+        auto buffer_mem_type = find_memory_type_index(memory_properties, buffer_reqs, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        if (buffer_mem_type == memory_properties.memoryTypeCount)
+            buffer_mem_type = find_memory_type_index(memory_properties, buffer_reqs, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (buffer_mem_type == memory_properties.memoryTypeCount)
+            return Error::from_string_literal("no host-visible memory for scaled readback buffer");
+        buffer_memory_is_coherent = (memory_properties.memoryTypes[buffer_mem_type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+
+        VkMemoryAllocateInfo buffer_alloc = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .pNext = nullptr,
+            .allocationSize = buffer_reqs.size,
+            .memoryTypeIndex = buffer_mem_type,
+        };
+        if (vkAllocateMemory(device, &buffer_alloc, nullptr, &readback_memory) != VK_SUCCESS)
+            return Error::from_string_literal("scaled readback buffer memory allocation failed");
+        if (vkBindBufferMemory(device, readback_buffer, readback_memory, 0) != VK_SUCCESS)
+            return Error::from_string_literal("scaled readback buffer memory binding failed");
+        if (vkMapMemory(device, readback_memory, 0, VK_WHOLE_SIZE, 0, &mapped_pixels) != VK_SUCCESS)
+            return Error::from_string_literal("scaled readback buffer mapping failed");
+
+        base_width = want_base_width;
+        base_height = want_base_height;
+        mip_levels = want_mip_levels;
+        final_width = want_final_width;
+        final_height = want_final_height;
+        reset_on_failure.disarm();
+        return {};
+    }
+};
+
+ErrorOr<NonnullRefPtr<Bitmap>> read_linux_dmabuf_into_scaled_bitmap(VulkanContext const& context, LinuxDmaBufHandle const& dmabuf, IntSize source_size, IntSize max_target_size)
+{
+    if (dmabuf.drm_format != DRM_FORMAT_ARGB8888)
+        return Error::from_string_literal("dma-buf is not a BGRA image");
+
+    auto src_width = static_cast<uint32_t>(min(source_size.width(), dmabuf.size.width()));
+    auto src_height = static_cast<uint32_t>(min(source_size.height(), dmabuf.size.height()));
+    auto max_width = static_cast<uint32_t>(max(max_target_size.width(), 1));
+    auto max_height = static_cast<uint32_t>(max(max_target_size.height(), 1));
+    if (src_width == 0 || src_height == 0)
+        return Error::from_string_literal("dma-buf source region is empty");
+
+    auto filter = dmabuf_blit_filter(context.physical_device, VK_FORMAT_B8G8R8A8_UNORM, dmabuf.modifier);
+    if (!filter.has_value())
+        return Error::from_string_literal("device cannot blit from this dma-buf layout");
+
+    // Step down by 2:1 per mip level so hardware linear filtering averages the whole source without aliasing.
+    uint32_t base_width = (src_width > max_width || src_height > max_height) ? max(1u, src_width / 2) : src_width;
+    uint32_t base_height = (src_width > max_width || src_height > max_height) ? max(1u, src_height / 2) : src_height;
+    uint32_t mip_levels = 1;
+    uint32_t final_width = base_width;
+    uint32_t final_height = base_height;
+    while ((final_width > max_width || final_height > max_height) && (final_width > 1 || final_height > 1)) {
+        final_width = max(1u, final_width / 2);
+        final_height = max(1u, final_height / 2);
+        ++mip_levels;
+    }
+
+    auto device = context.logical_device;
+    auto imported = TRY(import_linux_dmabuf_image(context.physical_device, device, context.ext_procs.get_memory_fd_properties, dmabuf, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_SRC_BIT));
+    ScopeGuard destroy_imported = [&] {
+        vkDestroyImage(device, imported.image, nullptr);
+        vkFreeMemory(device, imported.memory, nullptr);
+    };
+
+    static NeverDestroyed<ScaledReadbackCache> s_cache;
+    TRY(s_cache->ensure(context, base_width, base_height, mip_levels, final_width, final_height));
+
+    vkResetCommandBuffer(context.command_buffer, 0);
+    VkCommandBufferBeginInfo begin_info = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .pNext = nullptr,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        .pInheritanceInfo = nullptr,
+    };
+    vkBeginCommandBuffer(context.command_buffer, &begin_info);
+
+    Array<VkImageMemoryBarrier, 2> initial_barriers = {
+        VkImageMemoryBarrier {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = 0,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
+            .dstQueueFamilyIndex = context.graphics_queue_family,
+            .image = imported.image,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
+        },
+        VkImageMemoryBarrier {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = 0,
+            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = s_cache->pyramid_image,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_levels, 0, 1 },
+        },
+    };
+    vkCmdPipelineBarrier(context.command_buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, initial_barriers.size(), initial_barriers.data());
+
+    VkImageBlit first_blit = {
+        .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+        .srcOffsets = { { 0, 0, 0 }, { static_cast<int32_t>(src_width), static_cast<int32_t>(src_height), 1 } },
+        .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+        .dstOffsets = { { 0, 0, 0 }, { static_cast<int32_t>(base_width), static_cast<int32_t>(base_height), 1 } },
+    };
+    vkCmdBlitImage(context.command_buffer, imported.image, VK_IMAGE_LAYOUT_GENERAL, s_cache->pyramid_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &first_blit, *filter);
+
+    uint32_t mip_width = base_width;
+    uint32_t mip_height = base_height;
+    for (uint32_t level = 0; level + 1 < mip_levels; ++level) {
+        VkImageMemoryBarrier mip_barrier = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = s_cache->pyramid_image,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, 1 },
+        };
+        vkCmdPipelineBarrier(context.command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &mip_barrier);
+
+        auto next_width = max(1u, mip_width / 2);
+        auto next_height = max(1u, mip_height / 2);
+        VkImageBlit mip_blit = {
+            .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1 },
+            .srcOffsets = { { 0, 0, 0 }, { static_cast<int32_t>(mip_width), static_cast<int32_t>(mip_height), 1 } },
+            .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level + 1, 0, 1 },
+            .dstOffsets = { { 0, 0, 0 }, { static_cast<int32_t>(next_width), static_cast<int32_t>(next_height), 1 } },
+        };
+        vkCmdBlitImage(context.command_buffer, s_cache->pyramid_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_cache->pyramid_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &mip_blit, *filter);
+        mip_width = next_width;
+        mip_height = next_height;
+    }
+
+    VkImageMemoryBarrier final_mip_barrier = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .pNext = nullptr,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = s_cache->pyramid_image,
+        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, mip_levels - 1, 1, 0, 1 },
+    };
+    vkCmdPipelineBarrier(context.command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &final_mip_barrier);
+
+    VkBufferImageCopy copy_region = {
+        .bufferOffset = 0,
+        .bufferRowLength = 0,
+        .bufferImageHeight = 0,
+        .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, mip_levels - 1, 0, 1 },
+        .imageOffset = { 0, 0, 0 },
+        .imageExtent = { final_width, final_height, 1 },
+    };
+    vkCmdCopyImageToBuffer(context.command_buffer, s_cache->pyramid_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_cache->readback_buffer, 1, &copy_region);
+
+    VkBufferMemoryBarrier host_barrier = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .pNext = nullptr,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .buffer = s_cache->readback_buffer,
+        .offset = 0,
+        .size = VK_WHOLE_SIZE,
+    };
+    vkCmdPipelineBarrier(context.command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &host_barrier, 0, nullptr);
+    vkEndCommandBuffer(context.command_buffer);
+
+    VkSubmitInfo submit_info = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .pNext = nullptr,
+        .waitSemaphoreCount = 0,
+        .pWaitSemaphores = nullptr,
+        .pWaitDstStageMask = nullptr,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &context.command_buffer,
+        .signalSemaphoreCount = 0,
+        .pSignalSemaphores = nullptr,
+    };
+    if (vkQueueSubmit(context.graphics_queue, 1, &submit_info, VK_NULL_HANDLE) != VK_SUCCESS)
+        return Error::from_string_literal("scaled readback submission failed");
+    if (vkQueueWaitIdle(context.graphics_queue) != VK_SUCCESS)
+        return Error::from_string_literal("scaled readback did not finish");
+
+    if (!s_cache->buffer_memory_is_coherent) {
+        VkMappedMemoryRange range = {
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .pNext = nullptr,
+            .memory = s_cache->readback_memory,
+            .offset = 0,
+            .size = VK_WHOLE_SIZE,
+        };
+        vkInvalidateMappedMemoryRanges(device, 1, &range);
+    }
+
+    auto bitmap = TRY(Bitmap::create(BitmapFormat::BGRA8888, AlphaType::Premultiplied, { static_cast<int>(final_width), static_cast<int>(final_height) }));
+    auto row_size = static_cast<size_t>(final_width) * 4;
+    for (uint32_t y = 0; y < final_height; ++y)
+        memcpy(bitmap->scanline_u8(static_cast<int>(y)), static_cast<u8 const*>(s_cache->mapped_pixels) + y * row_size, row_size);
+    return bitmap;
 }
 
 }

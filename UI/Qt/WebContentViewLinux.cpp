@@ -199,6 +199,9 @@ static Gfx::VulkanContext const* readback_vulkan_context()
 
 RefPtr<Gfx::Bitmap const> WebContentView::cpu_bitmap_to_paint(Paintable const& paintable) const
 {
+    if (has_opaque_floating_surface_over_page())
+        return {};
+
     // NB: Qt repaints this widget at every step of a resize. While the page's window covers the widget, nobody sees
     //     what it paints, and painting the frame there would be slow: from GPU memory it has to be read back, and a
     //     linear frame is mapped from memory that is slow to read.
@@ -207,6 +210,20 @@ RefPtr<Gfx::Bitmap const> WebContentView::cpu_bitmap_to_paint(Paintable const& p
     if (visible_frame.isEmpty() || rect_covered_by_page_window().contains(visible_frame))
         return {};
     return cpu_bitmap_of(paintable);
+}
+
+RefPtr<Gfx::Bitmap const> WebContentView::scaled_dmabuf_bitmap_of(Paintable const& paintable, Gfx::IntSize source_size, Gfx::IntSize max_target_size) const
+{
+    auto const* dmabuf = paintable.shared_image_buffer ? paintable.shared_image_buffer->linux_dmabuf_handle() : nullptr;
+    if (!dmabuf)
+        return {};
+    auto const* context = readback_vulkan_context();
+    if (!context)
+        return {};
+    auto result = Gfx::read_linux_dmabuf_into_scaled_bitmap(*context, *dmabuf, source_size, max_target_size);
+    if (result.is_error())
+        return {};
+    return result.release_value();
 }
 
 RefPtr<Gfx::Bitmap const> WebContentView::cpu_bitmap_of(Paintable const& paintable) const
@@ -1283,7 +1300,8 @@ void WebContentView::schedule_vulkan_window_update()
         // NB: The page is painted by Qt while a card floats over it, so that the card shows above it.
         if (!current_paintable_can_use_vulkan_window() || has_floating_surface_over_page()) {
             set_vulkan_window_container_visible(false);
-            update();
+            if (!has_opaque_floating_surface_over_page())
+                update();
             return;
         }
 
@@ -1292,7 +1310,8 @@ void WebContentView::schedule_vulkan_window_update()
         return;
     }
 
-    update();
+    if (!has_opaque_floating_surface_over_page())
+        update();
 }
 
 void WebContentView::release_backing_store(u64 page_id, i32 bitmap_id)
@@ -1379,7 +1398,8 @@ void WebContentView::update_page_surface(PageSurfaceContent content)
     auto* parent = window()->windowHandle();
     if (!page_surface_can_show_frames() || !dmabuf || !parent || paintable->bitmap_size.is_empty() || m_viewport_size.is_empty()) {
         hide_page_surface();
-        update();
+        if (!has_opaque_floating_surface_over_page())
+            update();
         return;
     }
 

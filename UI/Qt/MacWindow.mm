@@ -156,6 +156,19 @@
 
 @end
 
+@interface LadybirdBackdropBlurView : NSVisualEffectView
+@end
+
+@implementation LadybirdBackdropBlurView
+
+- (NSView*)hitTest:(NSPoint)point
+{
+    (void)point;
+    return nil;
+}
+
+@end
+
 namespace Ladybird {
 
 static NSEvent* s_latest_window_drag_event;
@@ -1145,6 +1158,46 @@ void AppKitViewShadow::hide()
 void AppKitViewShadow::set_opacity(qreal opacity)
 {
     static_cast<NSView*>(m_view).alphaValue = opacity;
+}
+
+AppKitViewBackdropBlur::AppKitViewBackdropBlur()
+{
+    auto* view = [[LadybirdBackdropBlurView alloc] initWithFrame:NSZeroRect];
+    view.blendingMode = NSVisualEffectBlendingModeWithinWindow;
+    view.material = NSVisualEffectMaterialPopover;
+    view.state = NSVisualEffectStateActive;
+    view.hidden = YES;
+    m_view = view;
+}
+
+AppKitViewBackdropBlur::~AppKitViewBackdropBlur()
+{
+    auto* view = static_cast<NSVisualEffectView*>(m_view);
+    [view removeFromSuperview];
+    [view release];
+}
+
+void AppKitViewBackdropBlur::follow(QWidget& widget)
+{
+    if (QGuiApplication::platformName() != "cocoa")
+        return;
+    auto* surface = reinterpret_cast<NSView*>(widget.winId());
+    if (!surface || !surface.superview)
+        return;
+    auto* view = static_cast<NSVisualEffectView*>(m_view);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    view.frame = surface.frame;
+    [surface.superview addSubview:view positioned:NSWindowBelow relativeTo:surface];
+    view.hidden = NO;
+    [CATransaction commit];
+}
+
+void AppKitViewBackdropBlur::hide()
+{
+    auto* view = static_cast<NSVisualEffectView*>(m_view);
+    view.hidden = YES;
+    [view removeFromSuperview];
 }
 
 void set_appkit_view_opacity(QWidget& widget, qreal opacity)

@@ -310,6 +310,7 @@ WebContentView::WebContentView(QWidget* window, Optional<u64> hub_view_id, WebCo
     on_ready_to_paint = [this]() {
         if (m_screenshot_selection_overlay)
             m_screenshot_selection_overlay->page_did_paint();
+        emit frame_presented();
 
         // Nothing of the page shows while an overlay covers it, which repaints the page once it goes away.
         if (!is_page_covered_by_overlay()) {
@@ -1214,6 +1215,9 @@ void WebContentView::paintEvent(QPaintEvent*)
     }
 #    endif
 
+    if (has_opaque_floating_surface_over_page())
+        return;
+
     QPainter painter(this);
     painter.scale(1 / device_pixel_ratio(), 1 / device_pixel_ratio());
 
@@ -1320,6 +1324,72 @@ QImage WebContentView::visible_snapshot() const
 #else
     return {};
 #endif
+}
+
+QImage WebContentView::scaled_visible_snapshot(QSize max_target_size) const
+{
+    if (max_target_size.isEmpty())
+        return {};
+
+    auto paintable = current_paintable();
+    if (!paintable.has_value() || !paintable->shared_image_buffer)
+        return {};
+
+    auto clamped_source_size = [&](int backing_width, int backing_height) -> Gfx::IntSize {
+        auto width = min(backing_width, paintable->bitmap_size.width());
+        auto height = min(backing_height, paintable->bitmap_size.height());
+        auto view_width = qRound(this->width() * device_pixel_ratio());
+        auto view_height = qRound(this->height() * device_pixel_ratio());
+        if (view_width > 0)
+            width = min(width, view_width);
+        if (view_height > 0)
+            height = min(height, view_height);
+        return { width, height };
+    };
+
+    auto scale_bitmap = [&](Gfx::Bitmap const& bitmap, Gfx::IntSize source_size) -> QImage {
+        if (source_size.width() <= 0 || source_size.height() <= 0)
+            return {};
+        QImage view(bitmap.scanline_u8(0), source_size.width(), source_size.height(), bitmap.pitch(), QImage::Format_RGB32);
+        if (source_size.width() <= max_target_size.width() && source_size.height() <= max_target_size.height())
+            return view.copy();
+        auto target = QSize(source_size.width(), source_size.height()).scaled(max_target_size, Qt::KeepAspectRatio);
+        target = { max(1, target.width()), max(1, target.height()) };
+        return view.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    };
+
+    if (auto bitmap = paintable->shared_image_buffer->bitmap_if_present()) {
+        auto source_size = clamped_source_size(bitmap->width(), bitmap->height());
+#ifdef AK_OS_MACOS
+        auto const& surface = paintable->shared_image_buffer->iosurface_handle();
+        if (!surface.lock_read_only())
+            return {};
+        ScopeGuard unlock_surface = [&] { surface.unlock_read_only(); };
+#endif
+        return scale_bitmap(*bitmap, source_size);
+    }
+
+#ifdef LADYBIRD_QT_USE_VULKAN_WINDOW
+    if (auto const* dmabuf = paintable->shared_image_buffer->linux_dmabuf_handle()) {
+        auto source_size = clamped_source_size(dmabuf->size.width(), dmabuf->size.height());
+        if (source_size.width() <= 0 || source_size.height() <= 0)
+            return {};
+        if (auto scaled = scaled_dmabuf_bitmap_of(*paintable, source_size, { max_target_size.width(), max_target_size.height() })) {
+            QImage view(scaled->scanline_u8(0), scaled->width(), scaled->height(), scaled->pitch(), QImage::Format_RGB32);
+            return view.copy();
+        }
+        if (auto bitmap = cpu_bitmap_of(*paintable))
+            return scale_bitmap(*bitmap, clamped_source_size(bitmap->width(), bitmap->height()));
+    }
+#endif
+
+    auto full = visible_snapshot();
+    if (full.isNull())
+        return {};
+    if (full.width() <= max_target_size.width() && full.height() <= max_target_size.height())
+        return full.format() == QImage::Format_RGB32 ? full : full.convertToFormat(QImage::Format_RGB32);
+    auto scaled = full.scaled(max_target_size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    return scaled.format() == QImage::Format_RGB32 ? scaled : scaled.convertToFormat(QImage::Format_RGB32);
 }
 
 bool WebContentView::holds_displayed_frame() const
@@ -1840,15 +1910,24 @@ private:
 
 }
 
-void WebContentView::add_floating_surface(QWidget& surface)
+void WebContentView::add_floating_surface(QWidget& surface, FloatingSurfaceCoverage coverage)
 {
-    if (any_of(m_floating_surfaces, [&](auto const& floating) { return floating.surface == &surface; }))
-        return;
+    bool opaque_full_view = coverage == FloatingSurfaceCoverage::OpaqueFullView;
+    for (auto& floating : m_floating_surfaces) {
+        if (floating.surface == &surface) {
+            if (floating.opaque_full_view != opaque_full_view) {
+                floating.opaque_full_view = opaque_full_view;
+                if (surface.isVisible())
+                    schedule_repaint();
+            }
+            return;
+        }
+    }
     auto* watcher = new FloatingSurfaceWatcher(surface, [view = QPointer { this }] {
         if (view)
             view->schedule_repaint();
     });
-    m_floating_surfaces.append({ .surface = &surface, .watcher = watcher });
+    m_floating_surfaces.append({ .surface = &surface, .watcher = watcher, .opaque_full_view = opaque_full_view });
 
     // A surface that already shows gets no event of being shown over this view.
     if (surface.isVisible())
@@ -1878,6 +1957,11 @@ void WebContentView::set_suggestions_over_page(bool suggestions_over_page)
 bool WebContentView::has_floating_surface_over_page() const
 {
     return m_suggestions_over_page || any_of(m_floating_surfaces, [](auto const& floating) { return floating.surface && floating.surface->isVisible(); });
+}
+
+bool WebContentView::has_opaque_floating_surface_over_page() const
+{
+    return any_of(m_floating_surfaces, [](auto const& floating) { return floating.opaque_full_view && floating.surface && floating.surface->isVisible(); });
 }
 
 // Overlays are painted by Qt, underneath whatever presents the page on some platforms, which has to step aside for them.

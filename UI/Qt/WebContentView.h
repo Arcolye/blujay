@@ -177,9 +177,16 @@ public:
     // over it.
     void set_page_dim(qreal);
     // A card that floats over the page, such as the find bar. Qt paints it above the page, so whatever presents the
-    // page above Qt's painting steps aside while it shows.
-    void add_floating_surface(QWidget&);
+    // page above Qt's painting steps aside while it shows. An opaque full-view surface draws the backdrop itself, so
+    // the view can skip reading back and painting full-resolution frames underneath it.
+    enum class FloatingSurfaceCoverage : u8 {
+        Partial,
+        OpaqueFullView,
+    };
+    void add_floating_surface(QWidget&, FloatingSurfaceCoverage = FloatingSurfaceCoverage::Partial);
     void remove_floating_surface(QWidget&);
+    // A downscaled copy of the currently displayed page frame, in RGB32 format, fitting within max_target_size.
+    QImage scaled_visible_snapshot(QSize max_target_size) const;
     // The address field's suggestions float over the page as such a card does, but outlive the view, as they belong to
     // the window.
     void set_suggestions_over_page(bool);
@@ -218,6 +225,7 @@ public:
 
 signals:
     void crash_overlay_changed();
+    void frame_presented();
     void image_overlay_unavailable();
     void urls_dropped(QList<QUrl> const&);
 
@@ -251,6 +259,9 @@ private:
     RefPtr<Gfx::Bitmap const> cpu_bitmap_of(Paintable const&) const;
     // The pixels of a frame for Qt to paint, which there is no need to read back while the page's window covers them.
     RefPtr<Gfx::Bitmap const> cpu_bitmap_to_paint(Paintable const&) const;
+#ifdef LADYBIRD_QT_USE_VULKAN_WINDOW
+    RefPtr<Gfx::Bitmap const> scaled_dmabuf_bitmap_of(Paintable const&, Gfx::IntSize source_size, Gfx::IntSize max_target_size) const;
+#endif
     QImage visible_snapshot() const;
     // What the view shows, which the Compositor takes where the view does not hold the frame itself.
     void take_visible_snapshot(Function<void(QImage)>);
@@ -288,6 +299,7 @@ private:
     Array<QWidget*, 4> overlays() const;
     bool is_page_covered_by_overlay() const;
     bool has_floating_surface_over_page() const;
+    bool has_opaque_floating_surface_over_page() const;
 
 #if !defined(Q_OS_WIN)
     virtual void accessibilityActiveChanged(bool active) override;
@@ -354,6 +366,7 @@ private:
     struct FloatingSurface {
         QPointer<QWidget> surface;
         QPointer<QObject> watcher;
+        bool opaque_full_view { false };
     };
     Vector<FloatingSurface> m_floating_surfaces;
     bool m_suggestions_over_page { false };

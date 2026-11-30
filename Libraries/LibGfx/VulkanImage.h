@@ -73,6 +73,9 @@ ErrorOr<ImportedDmaBufImage> import_linux_dmabuf_image(VkPhysicalDevice, VkDevic
 
 // Copies the pixels of a single-plane BGRA dma-buf that the device can import, in whatever layout it has, into a bitmap.
 ErrorOr<NonnullRefPtr<Bitmap>> read_linux_dmabuf_into_bitmap(VulkanContext const& context, LinuxDmaBufHandle const& dmabuf);
+// Downscales the painted region of a single-plane BGRA dma-buf on the GPU via a 2:1 mip pyramid until it fits within
+// max_target_size, then copies only that small image back to CPU memory.
+ErrorOr<NonnullRefPtr<Bitmap>> read_linux_dmabuf_into_scaled_bitmap(VulkanContext const& context, LinuxDmaBufHandle const& dmabuf, IntSize source_size, IntSize max_target_size);
 
 }
 

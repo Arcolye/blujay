@@ -93,6 +93,21 @@ private:
     void* m_focus_edge { nullptr };
     void* m_focus_ring { nullptr };
 };
+// Live GPU-composited backdrop blur placed right below a native child view, blurring the window's content beneath it.
+class AppKitViewBackdropBlur {
+    AK_MAKE_NONCOPYABLE(AppKitViewBackdropBlur);
+    AK_MAKE_NONMOVABLE(AppKitViewBackdropBlur);
+
+public:
+    AppKitViewBackdropBlur();
+    ~AppKitViewBackdropBlur();
+
+    void follow(QWidget&);
+    void hide();
+
+private:
+    void* m_view { nullptr };
+};
 // Shows the given height of a window's top from snapshots of its surface, taken after each repaint of that surface.
 // The window server never reads a snapshot while it is being painted.
 class AppKitWindowChromeSnapshots {

@@ -44,7 +44,9 @@ namespace Ladybird {
 
 class BrowserWindow;
 struct BlujayBinding;
+class KeycapHintBar;
 class NativeTextEditingLineEdit;
+class OverlayRowDelegate;
 class Tab;
 
 // Covers the whole browser window while open. Hidden, it costs nothing: the page presents straight to the compositor.
@@ -219,12 +221,17 @@ private:
     // Remembers the parent of recently closed child tabs so Shift+T can put them back under the same parent.
     Vector<ClosedTabParent> m_closed_tab_parents;
 
+    QWidget* m_top_band { nullptr };
+    QWidget* m_bottom_band { nullptr };
+    QWidget* m_top_divider { nullptr };
+    QWidget* m_bottom_divider { nullptr };
     QToolButton* m_back_button { nullptr };
     QToolButton* m_forward_button { nullptr };
     QToolButton* m_reload_button { nullptr };
     NativeTextEditingLineEdit* m_location { nullptr };
     QListWidget* m_rows { nullptr };
-    QLabel* m_hint { nullptr };
+    OverlayRowDelegate* m_row_delegate { nullptr };
+    KeycapHintBar* m_hint { nullptr };
 
     // The history matches for the typing, which come from Ladybird's autocomplete service a moment after each key.
     u64 m_history_client_id { 0 };

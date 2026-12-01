@@ -35,6 +35,7 @@
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPen>
 #include <QPixmap>
 #include <QSet>
@@ -42,6 +43,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <cmath>
 
 namespace Ladybird {
 
@@ -49,9 +51,24 @@ static constexpr int ROW_KIND_ROLE = Qt::UserRole;
 static constexpr int ROW_URL_ROLE = Qt::UserRole + 1;
 static constexpr int ROW_TAB_INDEX_ROLE = Qt::UserRole + 2;
 static constexpr int ROW_DEPTH_ROLE = Qt::UserRole + 3;
+static constexpr int ROW_IS_HEADER_ROLE = Qt::UserRole + 4;
+static constexpr int ROW_HEADER_COUNT_ROLE = Qt::UserRole + 5;
+static constexpr int ROW_TITLE_ROLE = Qt::UserRole + 6;
+static constexpr int ROW_PARENT_PREFIX_ROLE = Qt::UserRole + 7;
+static constexpr int ROW_NUMBER_ROLE = Qt::UserRole + 8;
+static constexpr int ROW_IS_CURRENT_ROLE = Qt::UserRole + 9;
+static constexpr int ROW_IS_PINNED_ROLE = Qt::UserRole + 10;
+static constexpr int ROW_AUDIO_ROLE = Qt::UserRole + 11;
+static constexpr int ROW_IS_EMPTY_STATE_ROLE = Qt::UserRole + 12;
 
-static constexpr int TREE_INDENT_PX = 24;
+static constexpr int AUDIO_STATE_NONE = 0;
+static constexpr int AUDIO_STATE_PLAYING = 1;
+static constexpr int AUDIO_STATE_MUTED = 2;
+
+static constexpr int TREE_INDENT_PX = 22;
 static constexpr int MAX_VISUAL_TREE_DEPTH = 4;
+static constexpr int LEFT_NUMBER_GUTTER_PX = 34;
+static constexpr int OVERLAY_CONTENT_MAX_WIDTH = 1120;
 static constexpr size_t MAX_CLOSED_TAB_PARENTS = 32;
 
 #if defined(AK_OS_MACOS)
@@ -67,37 +84,434 @@ static constexpr qreal BACKDROP_LOGICAL_BLUR_SIGMA = 10.0;
 static constexpr qreal OVERLAY_TINT_OPACITY = 0.9;
 #endif
 
-// Indents child tab rows (including their favicon and selection highlight) and draws subtle tree guide lines.
+static QColor with_alpha(QColor color, qreal alpha)
+{
+    color.setAlphaF(alpha);
+    return color;
+}
+
+struct KeycapHint {
+    QString key;
+    QString label;
+};
+
+// Draws miniature rounded keyboard keycap chips beside short action labels in the overlay footer.
+class KeycapHintBar final : public QWidget {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+    explicit KeycapHintBar(QWidget* parent = nullptr)
+        : QWidget(parent)
+    {
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        setFixedHeight(26);
+    }
+
+    void set_hints(Vector<KeycapHint> hints)
+    {
+        m_hints = AK::move(hints);
+        update();
+    }
+
+    void set_colors(BlujayOverlayColors const& colors)
+    {
+        m_colors = colors;
+        update();
+    }
+
+protected:
+    virtual void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+
+        QFont key_font = font();
+        key_font.setPixelSize(11);
+        key_font.setWeight(QFont::DemiBold);
+        QFontMetrics key_metrics(key_font);
+
+        QFont label_font = font();
+        label_font.setPixelSize(12);
+        label_font.setWeight(QFont::Normal);
+        QFontMetrics label_metrics(label_font);
+
+        auto key_bg = with_alpha(m_colors.text, m_colors.is_dark ? 0.08 : 0.06);
+        auto key_border = with_alpha(m_colors.text, m_colors.is_dark ? 0.18 : 0.16);
+        auto key_text = with_alpha(m_colors.text, 0.88);
+        auto label_text = m_colors.muted_text;
+
+        int x = 0;
+        int const cy = height() / 2;
+        constexpr int key_height = 20;
+
+        for (auto const& hint : m_hints) {
+            int key_width = max(22, key_metrics.horizontalAdvance(hint.key) + 12);
+            int label_width = label_metrics.horizontalAdvance(hint.label);
+            int item_width = key_width + 6 + label_width;
+            if (x > 0 && x + item_width > width())
+                break;
+
+            QRectF cap_rect(x + 0.5, cy - key_height / 2.0 + 0.5, key_width - 1.0, key_height - 1.0);
+            painter.setPen(QPen(key_border, 1.0));
+            painter.setBrush(key_bg);
+            painter.drawRoundedRect(cap_rect, 5.0, 5.0);
+
+            painter.setFont(key_font);
+            painter.setPen(key_text);
+            painter.drawText(cap_rect, Qt::AlignCenter, hint.key);
+
+            painter.setFont(label_font);
+            painter.setPen(label_text);
+            painter.drawText(QRect(x + key_width + 6, 0, label_width + 2, height()), Qt::AlignVCenter | Qt::AlignLeft, hint.label);
+
+            x += item_width + 16;
+        }
+    }
+
+private:
+    Vector<KeycapHint> m_hints;
+    BlujayOverlayColors m_colors;
+};
+
+static void draw_fallback_row_icon(QPainter& painter, QRectF const& icon_rect, int row_kind, QColor const& color)
+{
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    auto c = icon_rect.center();
+
+    // RowKind values match BlujayOverlay::RowKind (0=Go, 1=OpenTab, 2=Bookmark, 3=History).
+    if (row_kind == 0) {
+        // Right arrow for "Go to..."
+        QPen pen(color, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(pen);
+        painter.drawLine(QPointF(c.x() - 5.0, c.y()), QPointF(c.x() + 4.5, c.y()));
+        painter.drawLine(QPointF(c.x() + 0.5, c.y() - 4.0), QPointF(c.x() + 4.5, c.y()));
+        painter.drawLine(QPointF(c.x() + 0.5, c.y() + 4.0), QPointF(c.x() + 4.5, c.y()));
+    } else if (row_kind == 2) {
+        // Crisp 5-point star for bookmarks.
+        QPainterPath star;
+        constexpr double outer_r = 6.2;
+        constexpr double inner_r = 2.7;
+        for (int i = 0; i < 10; ++i) {
+            double angle = -M_PI / 2.0 + i * (M_PI / 5.0);
+            double r = (i % 2 == 0) ? outer_r : inner_r;
+            QPointF pt(c.x() + std::cos(angle) * r, c.y() + std::sin(angle) * r);
+            if (i == 0)
+                star.moveTo(pt);
+            else
+                star.lineTo(pt);
+        }
+        star.closeSubpath();
+        painter.setPen(QPen(color, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setBrush(with_alpha(color, 0.20));
+        painter.drawPath(star);
+    } else if (row_kind == 3) {
+        // Minimal clock for history items.
+        QPen pen(color, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(c, 5.8, 5.8);
+        painter.drawLine(c, QPointF(c.x(), c.y() - 3.3));
+        painter.drawLine(c, QPointF(c.x() + 2.6, c.y() + 1.4));
+    } else {
+        // Minimal globe for tabs without a favicon.
+        QPen pen(color, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(c, 5.8, 5.8);
+        painter.drawEllipse(c, 2.7, 5.8);
+        painter.drawLine(QPointF(c.x() - 5.5, c.y()), QPointF(c.x() + 5.5, c.y()));
+    }
+
+    painter.restore();
+}
+
+// Custom-paints section headers, nested tab tree connectors, favicon badges, title + host typography, status pills,
+// and right-aligned 1-9 shortcut keycaps.
 class OverlayRowDelegate final : public QStyledItemDelegate {
 public:
     AK_ALLOC_WITH_KMALLOC;
     using QStyledItemDelegate::QStyledItemDelegate;
 
+    void set_colors(BlujayOverlayColors const& colors)
+    {
+        m_colors = colors;
+    }
+
+    virtual QSize sizeHint(QStyleOptionViewItem const&, QModelIndex const& index) const override
+    {
+        if (index.data(ROW_IS_HEADER_ROLE).toBool())
+            return { 0, index.row() == 0 ? 30 : 38 };
+        if (index.data(ROW_IS_EMPTY_STATE_ROLE).toBool())
+            return { 0, 72 };
+        return { 0, 44 };
+    }
+
     virtual void paint(QPainter* painter, QStyleOptionViewItem const& option, QModelIndex const& index) const override
     {
-        auto depth = index.data(ROW_DEPTH_ROLE).toInt();
-        if (depth <= 0) {
-            QStyledItemDelegate::paint(painter, option, index);
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+
+        if (index.data(ROW_IS_HEADER_ROLE).toBool()) {
+            paint_header(*painter, option, index);
+            painter->restore();
+            return;
+        }
+        if (index.data(ROW_IS_EMPTY_STATE_ROLE).toBool()) {
+            paint_empty_state(*painter, option, index);
+            painter->restore();
             return;
         }
 
+        paint_item(*painter, option, index);
+        painter->restore();
+    }
+
+private:
+    void paint_header(QPainter& painter, QStyleOptionViewItem const& option, QModelIndex const& index) const
+    {
+        auto title = index.data(Qt::DisplayRole).toString().toUpper();
+        auto count = index.data(ROW_HEADER_COUNT_ROLE).toInt();
+
+        QFont header_font = option.font;
+        header_font.setPixelSize(11);
+        header_font.setWeight(QFont::Bold);
+        header_font.setLetterSpacing(QFont::AbsoluteSpacing, 1.1);
+        QFontMetrics metrics(header_font);
+
+        int top_pad = index.row() == 0 ? 4 : 12;
+        QRect band = option.rect.adjusted(LEFT_NUMBER_GUTTER_PX + 6, top_pad, -10, -2);
+        int text_w = metrics.horizontalAdvance(title);
+
+        painter.setFont(header_font);
+        painter.setPen(m_colors.muted_text);
+        painter.drawText(QRect(band.left(), band.top(), text_w + 4, band.height()), Qt::AlignVCenter | Qt::AlignLeft, title);
+
+        int rule_left = band.left() + text_w + 10;
+        if (count > 0) {
+            auto count_text = QString::number(count);
+            QFont count_font = option.font;
+            count_font.setPixelSize(10);
+            count_font.setWeight(QFont::DemiBold);
+            QFontMetrics count_metrics(count_font);
+            int pill_w = max(20, count_metrics.horizontalAdvance(count_text) + 10);
+            int pill_h = 16;
+            QRectF pill_rect(rule_left, band.center().y() - pill_h / 2.0, pill_w, pill_h);
+
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(with_alpha(m_colors.text, m_colors.is_dark ? 0.08 : 0.07));
+            painter.drawRoundedRect(pill_rect, pill_h / 2.0, pill_h / 2.0);
+            painter.setFont(count_font);
+            painter.setPen(m_colors.muted_text);
+            painter.drawText(pill_rect, Qt::AlignCenter, count_text);
+            rule_left = static_cast<int>(pill_rect.right()) + 10;
+        }
+
+        if (rule_left < band.right()) {
+            painter.setPen(QPen(with_alpha(m_colors.guide, 0.24), 1.0));
+            qreal cy = band.center().y() + 0.5;
+            painter.drawLine(QPointF(rule_left, cy), QPointF(band.right(), cy));
+        }
+    }
+
+    void paint_empty_state(QPainter& painter, QStyleOptionViewItem const& option, QModelIndex const& index) const
+    {
+        QFont font = option.font;
+        font.setPixelSize(14);
+        painter.setFont(font);
+        painter.setPen(m_colors.muted_text);
+        painter.drawText(option.rect, Qt::AlignCenter, index.data(Qt::DisplayRole).toString());
+    }
+
+    void paint_item(QPainter& painter, QStyleOptionViewItem const& option, QModelIndex const& index) const
+    {
+        auto depth = index.data(ROW_DEPTH_ROLE).toInt();
         auto visual_depth = qMin(depth, MAX_VISUAL_TREE_DEPTH);
         auto indent = visual_depth * TREE_INDENT_PX;
 
-        painter->save();
-        auto guide_color = option.palette.color(QPalette::Mid);
-        guide_color.setAlphaF(0.45);
-        painter->setPen(QPen(guide_color, 1));
-        for (int level = 1; level <= visual_depth; ++level) {
-            auto x = option.rect.left() + (level - 1) * TREE_INDENT_PX + TREE_INDENT_PX / 2;
-            painter->drawLine(x, option.rect.top(), x, option.rect.bottom());
-        }
-        painter->restore();
+        bool const is_selected = (option.state & QStyle::State_Selected) != 0;
+        bool const is_hovered = (option.state & QStyle::State_MouseOver) != 0;
+        bool const is_current = index.data(ROW_IS_CURRENT_ROLE).toBool();
+        bool const is_pinned = index.data(ROW_IS_PINNED_ROLE).toBool();
+        int const audio_state = index.data(ROW_AUDIO_ROLE).toInt();
+        int const shortcut_number = index.data(ROW_NUMBER_ROLE).toInt();
+        int const row_kind = index.data(ROW_KIND_ROLE).toInt();
 
-        auto shifted = option;
-        shifted.rect.adjust(indent, 0, 0, 0);
-        QStyledItemDelegate::paint(painter, shifted, index);
+        int const row_left = option.rect.left() + LEFT_NUMBER_GUTTER_PX;
+
+        // 1-9 shortcut keycap sits in the dedicated left gutter so numbered and unnumbered tabs share one vertical edge.
+        if (shortcut_number >= 1 && shortcut_number <= 9) {
+            constexpr qreal cap_size = 22.0;
+            QRectF cap_rect(option.rect.left() + 4.0, option.rect.center().y() - cap_size / 2.0 + 0.5, cap_size, cap_size);
+            auto cap_bg = is_selected
+                ? with_alpha(m_colors.accent, 0.22)
+                : with_alpha(m_colors.text, m_colors.is_dark ? 0.07 : 0.05);
+            auto cap_border = is_selected
+                ? with_alpha(m_colors.accent, 0.65)
+                : with_alpha(m_colors.text, 0.16);
+            auto cap_fg = is_selected ? m_colors.accent : m_colors.muted_text;
+
+            QFont cap_font = option.font;
+            cap_font.setPixelSize(11);
+            cap_font.setWeight(QFont::DemiBold);
+            painter.setPen(QPen(cap_border, 1.0));
+            painter.setBrush(cap_bg);
+            painter.drawRoundedRect(cap_rect, 6.0, 6.0);
+            painter.setFont(cap_font);
+            painter.setPen(cap_fg);
+            painter.drawText(cap_rect, Qt::AlignCenter, QString::number(shortcut_number));
+        }
+
+        // Crisp straight vertical guide lines for nested child tabs (single pass, no overlap).
+        if (visual_depth > 0) {
+            painter.save();
+            painter.setRenderHint(QPainter::Antialiasing, false);
+            painter.setPen(QPen(with_alpha(m_colors.guide, 0.45), 1));
+            for (int level = 1; level <= visual_depth; ++level) {
+                int x = row_left + (level - 1) * TREE_INDENT_PX + TREE_INDENT_PX / 2;
+                painter.drawLine(x, option.rect.top(), x, option.rect.bottom());
+            }
+            painter.restore();
+        }
+
+        QRectF pill(row_left + indent, option.rect.top() + 2.0, option.rect.right() - (row_left + indent) - 4.0, option.rect.height() - 4.0);
+        constexpr qreal pill_radius = 10.0;
+
+        if (is_selected) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(m_colors.selection);
+            painter.drawRoundedRect(pill, pill_radius, pill_radius);
+        } else if (is_hovered) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(with_alpha(m_colors.hover, m_colors.is_dark ? 0.72 : 0.85));
+            painter.drawRoundedRect(pill, pill_radius, pill_radius);
+        } else if (is_current) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(with_alpha(m_colors.accent, m_colors.is_dark ? 0.11 : 0.09));
+            painter.drawRoundedRect(pill, pill_radius, pill_radius);
+        }
+
+        // Crisp vertical accent bar flush inside the left edge for the currently active page under the overlay.
+        if (is_current) {
+            QRectF bar(pill.left() + 4.0, pill.center().y() - 9.0, 3.0, 18.0);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(is_selected ? m_colors.selection_text : m_colors.accent);
+            painter.drawRoundedRect(bar, 1.5, 1.5);
+        }
+
+        auto primary_color = is_selected ? m_colors.selection_text : m_colors.text;
+        auto secondary_color = is_selected ? with_alpha(m_colors.selection_text, 0.74) : m_colors.muted_text;
+
+        // Icon badge container (keeps every row aligned even when bookmarks/tabs have no favicon).
+        constexpr qreal badge_size = 26.0;
+        QRectF badge_rect(pill.left() + 12.0, pill.center().y() - badge_size / 2.0, badge_size, badge_size);
+        auto badge_bg = is_selected
+            ? with_alpha(m_colors.selection_text, 0.16)
+            : with_alpha(m_colors.text, m_colors.is_dark ? 0.07 : 0.05);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(badge_bg);
+        painter.drawRoundedRect(badge_rect, 7.0, 7.0);
+
+        auto icon = index.data(Qt::DecorationRole).value<QIcon>();
+        if (!icon.isNull()) {
+            QRect icon_target(qRound(badge_rect.center().x() - 8), qRound(badge_rect.center().y() - 8), 16, 16);
+            icon.paint(&painter, icon_target, Qt::AlignCenter, is_selected ? QIcon::Selected : QIcon::Normal);
+        } else {
+            auto glyph_color = is_selected ? m_colors.selection_text : (row_kind == 0 ? m_colors.accent : m_colors.muted_text);
+            draw_fallback_row_icon(painter, badge_rect, row_kind, glyph_color);
+        }
+
+        // Right-aligned accessories (laid out right-to-left so text elides cleanly before touching them).
+        qreal right_edge = pill.right() - 10.0;
+
+        auto draw_pill = [&](QString const& text, QColor const& bg, QColor const& fg, QColor const& border = Qt::transparent, qreal min_w = 0.0, qreal radius = 6.0) {
+            QFont pill_font = option.font;
+            pill_font.setPixelSize(11);
+            pill_font.setWeight(QFont::DemiBold);
+            QFontMetrics fm(pill_font);
+            qreal w = max(min_w, static_cast<qreal>(fm.horizontalAdvance(text) + 14));
+            qreal h = 21.0;
+            QRectF r(right_edge - w, pill.center().y() - h / 2.0, w, h);
+
+            if (border.alpha() > 0)
+                painter.setPen(QPen(border, 1.0));
+            else
+                painter.setPen(Qt::NoPen);
+            painter.setBrush(bg);
+            painter.drawRoundedRect(r, radius, radius);
+
+            painter.setFont(pill_font);
+            painter.setPen(fg);
+            painter.drawText(r, Qt::AlignCenter, text);
+            right_edge = r.left() - 6.0;
+        };
+
+        // ↵ keycap for the "Go to ..." row.
+        if (row_kind == 0) {
+            auto cap_bg = is_selected ? with_alpha(m_colors.selection_text, 0.16) : with_alpha(m_colors.accent, 0.14);
+            auto cap_border = is_selected ? with_alpha(m_colors.selection_text, 0.34) : with_alpha(m_colors.accent, 0.35);
+            draw_pill(QStringLiteral("↵"), cap_bg, is_selected ? m_colors.selection_text : m_colors.accent, cap_border, 24.0, 6.0);
+        }
+
+        // Audio status pill.
+        if (audio_state == AUDIO_STATE_PLAYING) {
+            auto bg = is_selected ? with_alpha(m_colors.selection_text, 0.18) : with_alpha(m_colors.accent, 0.18);
+            auto fg = is_selected ? m_colors.selection_text : m_colors.accent;
+            draw_pill(QStringLiteral("♪ Playing"), bg, fg, Qt::transparent, 0.0, 10.5);
+        } else if (audio_state == AUDIO_STATE_MUTED) {
+            auto bg = is_selected ? with_alpha(m_colors.selection_text, 0.14) : with_alpha(m_colors.text, 0.08);
+            draw_pill(QStringLiteral("Muted"), bg, secondary_color, Qt::transparent, 0.0, 10.5);
+        }
+
+        // Pinned pill.
+        if (is_pinned) {
+            auto bg = is_selected ? with_alpha(m_colors.selection_text, 0.16) : with_alpha(m_colors.text, 0.08);
+            draw_pill(QStringLiteral("★ Pinned"), bg, secondary_color, Qt::transparent, 0.0, 10.5);
+        }
+
+        // Deep tree depth badge when nested deeper than MAX_VISUAL_TREE_DEPTH.
+        if (depth > MAX_VISUAL_TREE_DEPTH) {
+            auto bg = is_selected ? with_alpha(m_colors.selection_text, 0.16) : with_alpha(m_colors.text, 0.08);
+            draw_pill(QStringLiteral("↳%1").arg(depth), bg, secondary_color, Qt::transparent, 0.0, 6.0);
+        }
+
+        // Title filling the remaining space cleanly.
+        qreal text_left = badge_rect.right() + 12.0;
+        qreal available_w = right_edge - text_left - 4.0;
+        if (available_w <= 12.0)
+            return;
+
+        auto parent_prefix = index.data(ROW_PARENT_PREFIX_ROLE).toString();
+        auto title = index.data(ROW_TITLE_ROLE).toString();
+        if (title.isEmpty())
+            title = index.data(Qt::DisplayRole).toString();
+
+        QFont prefix_font = option.font;
+        prefix_font.setPixelSize(13);
+        prefix_font.setWeight(QFont::Normal);
+        QFontMetrics prefix_metrics(prefix_font);
+
+        if (!parent_prefix.isEmpty() && available_w > 120.0) {
+            auto elided_prefix = prefix_metrics.elidedText(parent_prefix, Qt::ElideRight, qRound(available_w * 0.30));
+            int pw = prefix_metrics.horizontalAdvance(elided_prefix);
+            painter.setFont(prefix_font);
+            painter.setPen(secondary_color);
+            painter.drawText(QRectF(text_left, pill.top(), pw + 2.0, pill.height()), Qt::AlignVCenter | Qt::AlignLeft, elided_prefix);
+            text_left += pw;
+            available_w -= pw;
+        }
+
+        QFont title_font = option.font;
+        title_font.setPixelSize(14);
+        title_font.setWeight((is_selected || is_current) ? QFont::DemiBold : QFont::Medium);
+        QFontMetrics title_metrics(title_font);
+
+        auto elided_title = title_metrics.elidedText(title, Qt::ElideRight, qRound(available_w));
+        painter.setFont(title_font);
+        painter.setPen(primary_color);
+        painter.drawText(QRectF(text_left, pill.top(), available_w, pill.height()), Qt::AlignVCenter | Qt::AlignLeft, elided_title);
     }
+
+    BlujayOverlayColors m_colors;
 };
 
 static ByteString tab_tree_persistence_path()
@@ -184,40 +598,52 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     setFocusPolicy(Qt::TabFocus);
     hide();
 
-    // One column, as wide as the window up to a comfortable reading width, centered.
-    auto* outer = new QHBoxLayout(this);
-#if defined(AK_OS_MACOS)
-    outer->setContentsMargins(32, 44, 32, 32);
-#else
-    outer->setContentsMargins(32, 32, 32, 32);
-#endif
-    auto* column = new QWidget(this);
-    column->setMaximumWidth(980);
-    column->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    outer->addStretch(1);
-    outer->addWidget(column, 100);
-    outer->addStretch(1);
-
-    auto* layout = new QVBoxLayout(column);
+    // Full-bleed header and footer bands snug to the top and bottom edges, with centered content inside each band.
+    auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(14);
+    layout->setSpacing(0);
 
-    // Back, forward, reload, and the address of the page under the overlay.
-    auto* top_row = new QHBoxLayout;
-    top_row->setSpacing(6);
+    auto make_centered_band = [](QWidget* band, int left_right_margin, int top_margin, int bottom_margin) -> QWidget* {
+        auto* band_layout = new QHBoxLayout(band);
+        band_layout->setContentsMargins(left_right_margin, top_margin, left_right_margin, bottom_margin);
+        band_layout->setSpacing(0);
+        auto* inner = new QWidget(band);
+        inner->setMaximumWidth(OVERLAY_CONTENT_MAX_WIDTH);
+        inner->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        band_layout->addStretch(1);
+        band_layout->addWidget(inner, 100);
+        band_layout->addStretch(1);
+        return inner;
+    };
+
+    // Top command band: full width, snug to the top of the window.
+    m_top_band = new QWidget(this);
+    m_top_band->setObjectName("BlujayTopBand");
+    m_top_band->setAttribute(Qt::WA_StyledBackground, true);
 #if defined(AK_OS_MACOS)
-    m_back_button = make_button(column, QStringLiteral("←"), tr("Back (⌘←)"));
-    m_forward_button = make_button(column, QStringLiteral("→"), tr("Forward (⌘→)"));
-    m_reload_button = make_button(column, QStringLiteral("↻"), tr("Reload (⌘R)"));
+    auto* top_inner = make_centered_band(m_top_band, 28, 38, 14);
 #else
-    m_back_button = make_button(column, QStringLiteral("←"), tr("Back (Ctrl+Left)"));
-    m_forward_button = make_button(column, QStringLiteral("→"), tr("Forward (Ctrl+Right)"));
-    m_reload_button = make_button(column, QStringLiteral("↻"), tr("Reload (F5)"));
+    auto* top_inner = make_centered_band(m_top_band, 28, 14, 14);
 #endif
-    for (auto* button : { m_back_button, m_forward_button, m_reload_button })
+    auto* top_row = new QHBoxLayout(top_inner);
+    top_row->setContentsMargins(0, 0, 0, 0);
+    top_row->setSpacing(8);
+#if defined(AK_OS_MACOS)
+    m_back_button = make_button(top_inner, QStringLiteral("←"), tr("Back (⌘←)"));
+    m_forward_button = make_button(top_inner, QStringLiteral("→"), tr("Forward (⌘→)"));
+    m_reload_button = make_button(top_inner, QStringLiteral("↻"), tr("Reload (⌘R)"));
+#else
+    m_back_button = make_button(top_inner, QStringLiteral("←"), tr("Back (Ctrl+Left)"));
+    m_forward_button = make_button(top_inner, QStringLiteral("→"), tr("Forward (Ctrl+Right)"));
+    m_reload_button = make_button(top_inner, QStringLiteral("↻"), tr("Reload (F5)"));
+#endif
+    for (auto* button : { m_back_button, m_forward_button, m_reload_button }) {
+        button->setObjectName("BlujayNavButton");
+        button->setFixedSize(36, 36);
         top_row->addWidget(button);
+    }
 
-    m_location = new NativeTextEditingLineEdit(column);
+    m_location = new NativeTextEditingLineEdit(top_inner);
     m_location->setObjectName("BlujayLocation");
 #if defined(AK_OS_MACOS)
     m_location->setAttribute(Qt::WA_MacShowFocusRect, false);
@@ -226,29 +652,58 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_location->setClearButtonEnabled(false);
     m_location->installEventFilter(this);
     top_row->addWidget(m_location, 1);
-    layout->addLayout(top_row);
 
-    m_rows = new QListWidget(column);
+    layout->addWidget(m_top_band);
+
+    m_top_divider = new QWidget(this);
+    m_top_divider->setFixedHeight(1);
+    layout->addWidget(m_top_divider);
+
+    // Center list band: unframed over the blurred backdrop, aligned to the same centered width.
+    auto* list_band = new QWidget(this);
+    auto* list_inner = make_centered_band(list_band, 24, 12, 12);
+    list_inner->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    auto* list_layout = new QVBoxLayout(list_inner);
+    list_layout->setContentsMargins(0, 0, 0, 0);
+    list_layout->setSpacing(0);
+
+    m_rows = new QListWidget(list_inner);
     m_rows->setObjectName("BlujayRows");
     m_rows->setFocusPolicy(Qt::NoFocus);
-    m_rows->setUniformItemSizes(true);
+    m_rows->setUniformItemSizes(false);
+    m_rows->setMouseTracking(true);
+    m_rows->viewport()->setAttribute(Qt::WA_Hover, true);
     m_rows->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_rows->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_rows->setTextElideMode(Qt::ElideRight);
     m_rows->setIconSize({ 16, 16 });
-    m_rows->setItemDelegate(new OverlayRowDelegate(m_rows));
-    layout->addWidget(m_rows, 1);
+    m_row_delegate = new OverlayRowDelegate(m_rows);
+    m_rows->setItemDelegate(m_row_delegate);
+    list_layout->addWidget(m_rows, 1);
+    layout->addWidget(list_band, 1);
 
-    auto* bottom_row = new QHBoxLayout;
-    m_hint = new QLabel(column);
-    m_hint->setObjectName("BlujayHint");
+    m_bottom_divider = new QWidget(this);
+    m_bottom_divider->setFixedHeight(1);
+    layout->addWidget(m_bottom_divider);
+
+    // Bottom keycap footer band: full width, snug to the bottom of the window.
+    m_bottom_band = new QWidget(this);
+    m_bottom_band->setObjectName("BlujayBottomBand");
+    m_bottom_band->setAttribute(Qt::WA_StyledBackground, true);
+    auto* bottom_inner = make_centered_band(m_bottom_band, 28, 10, 10);
+    auto* bottom_row = new QHBoxLayout(bottom_inner);
+    bottom_row->setContentsMargins(0, 0, 0, 0);
+    bottom_row->setSpacing(6);
+    m_hint = new KeycapHintBar(bottom_inner);
     bottom_row->addWidget(m_hint, 1);
-    auto* history_button = make_button(column, tr("History"), tr("about:history"));
-    auto* bookmarks_button = make_button(column, tr("Bookmarks"), tr("about:bookmarks"));
-    auto* settings_button = make_button(column, tr("Settings"), tr("about:settings"));
-    for (auto* button : { history_button, bookmarks_button, settings_button })
+    auto* history_button = make_button(bottom_inner, tr("History"), tr("about:history"));
+    auto* bookmarks_button = make_button(bottom_inner, tr("Bookmarks"), tr("about:bookmarks"));
+    auto* settings_button = make_button(bottom_inner, tr("Settings"), tr("about:settings"));
+    for (auto* button : { history_button, bookmarks_button, settings_button }) {
+        button->setObjectName("BlujayFooterButton");
         bottom_row->addWidget(button);
-    layout->addLayout(bottom_row);
+    }
+    layout->addWidget(m_bottom_band);
 
     connect(m_back_button, &QToolButton::clicked, this, [this] {
         if (auto* tab = m_window.current_tab())
@@ -603,26 +1058,36 @@ void BlujayOverlay::apply_theme()
     m_location->setPalette(overlay_palette);
     m_rows->setPalette(overlay_palette);
 
-    auto scrollbar_thumb = colors.muted_text;
-    scrollbar_thumb.setAlphaF(0.45);
-    auto scrollbar_thumb_hover = colors.muted_text;
-    scrollbar_thumb_hover.setAlphaF(0.75);
+    m_row_delegate->set_colors(colors);
+    m_hint->set_colors(colors);
+
+    auto band_bg = with_alpha(colors.field_background, colors.is_dark ? 0.28 : 0.42);
+    auto band_style = QStringLiteral("background: %1;").arg(qss_color(band_bg));
+    m_top_band->setStyleSheet(QStringLiteral("#BlujayTopBand { %1 }").arg(band_style));
+    m_bottom_band->setStyleSheet(QStringLiteral("#BlujayBottomBand { %1 }").arg(band_style));
+
+    auto divider_style = QStringLiteral("background: %1;").arg(qss_color(with_alpha(colors.guide, 0.30)));
+    m_top_divider->setStyleSheet(divider_style);
+    m_bottom_divider->setStyleSheet(divider_style);
+
+    auto scrollbar_thumb = with_alpha(colors.muted_text, 0.42);
+    auto scrollbar_thumb_hover = with_alpha(colors.muted_text, 0.72);
+    auto subtle_border = with_alpha(colors.field_border, 0.65);
 
     // NB: Fonts are sized for a full-screen window seen from a desk, and colors follow Omarchy or Ladybird Appearance.
     auto overlay_style = QStringLiteral(R"(
-        #BlujayLocation { font-size: 22px; padding: 10px 14px; border-radius: 10px;
+        #BlujayLocation { font-size: 19px; padding: 9px 14px; border-radius: 11px;
                           border: 2px solid %1; background: %2; color: %3;
                           selection-background-color: %4; selection-color: %5; }
         #BlujayLocation:focus { border-color: %6; }
-        #BlujayRows { font-size: 16px; border: none; background: transparent; outline: none; color: %3; }
-        #BlujayRows::item { padding: 7px 10px; border-radius: 8px; color: %3; }
-        #BlujayRows::item:selected { background: %4; color: %5; }
-        #BlujayHint { color: %7; }
-        QToolButton { font-size: 18px; padding: 6px 12px; border-radius: 8px; color: %3; }
-        QToolButton:hover { background: %8; }
-        QToolButton:disabled { color: %7; }
+        #BlujayRows { font-size: 15px; border: none; background: transparent; outline: none; color: %3; }
+        #BlujayNavButton { font-size: 17px; padding: 0; border-radius: 9px; color: %3; background: transparent; border: none; }
+        #BlujayNavButton:hover { background: %8; }
+        #BlujayNavButton:disabled { color: %7; }
+        #BlujayFooterButton { font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 7px; color: %7; background: transparent; border: none; }
+        #BlujayFooterButton:hover { background: %8; color: %3; }
     )")
-                             .arg(qss_color(colors.field_border), qss_color(colors.field_background), qss_color(colors.text),
+                             .arg(qss_color(subtle_border), qss_color(colors.field_background), qss_color(colors.text),
                                  qss_color(colors.selection), qss_color(colors.selection_text), qss_color(colors.accent),
                                  qss_color(colors.muted_text), qss_color(colors.hover));
 
@@ -641,13 +1106,14 @@ void BlujayOverlay::apply_theme()
     setStyleSheet(overlay_style + scrollbar_style);
 
     m_toast_label->setStyleSheet(
-        QStringLiteral("#BlujayToast { background: %1; color: %2; border-radius: 8px; padding: 6px 12px; }")
+        QStringLiteral("#BlujayToast { background: %1; color: %2; border-radius: 16px; padding: 8px 18px; font-size: 13px; font-weight: 600; }")
             .arg(qss_color(colors.selection), qss_color(colors.selection_text)));
 
     if (isVisible()) {
 #if defined(AK_OS_MACOS)
         m_appkit_backdrop_blur.follow(*this, m_window.is_private() == WebView::IsPrivate::Yes);
 #endif
+        m_rows->viewport()->update();
         update();
     }
 }
@@ -842,25 +1308,57 @@ Vector<Tab*> BlujayOverlay::tabs_by_recency()
 
 void BlujayOverlay::update_hint()
 {
+    Vector<KeycapHint> hints;
 #if defined(AK_OS_MACOS)
-    if (m_mode == Mode::Switcher)
-        m_hint->setText(tr("Release Ctrl: switch · Tab / Shift+Tab: move · ⌘W: close tab · Esc: cancel"));
-    else if (m_mode == Mode::Search)
-        m_hint->setText(tr("Enter: go to the selected match · ⌘Enter: open it in a new tab · Esc: single keys"));
-    else if (m_is_editing)
-        m_hint->setText(tr("Enter: go · ⌘Enter: new tab · Esc: single keys"));
-    else
-        m_hint->setText(tr("L: edit address · T: new tab · /: search · W: close tab · ?: all keys · Esc: back to page"));
+    if (m_mode == Mode::Switcher) {
+        hints.append({ tr("Release Ctrl"), tr("Switch") });
+        hints.append({ tr("Tab"), tr("Next") });
+        hints.append({ tr("⌘W"), tr("Close") });
+        hints.append({ tr("Esc"), tr("Cancel") });
+    } else if (m_mode == Mode::Search) {
+        hints.append({ QStringLiteral("↵"), tr("Open") });
+        hints.append({ QStringLiteral("⌘↵"), tr("New tab") });
+        hints.append({ QStringLiteral("↑↓"), tr("Select") });
+        hints.append({ tr("Esc"), tr("Commands") });
+    } else if (m_is_editing) {
+        hints.append({ QStringLiteral("↵"), tr("Go") });
+        hints.append({ QStringLiteral("⌘↵"), tr("New tab") });
+        hints.append({ QStringLiteral("↑↓"), tr("Select") });
+        hints.append({ tr("Esc"), tr("Commands") });
+    } else {
+        hints.append({ QStringLiteral("L"), tr("Edit") });
+        hints.append({ QStringLiteral("T"), tr("New tab") });
+        hints.append({ QStringLiteral("/"), tr("Search") });
+        hints.append({ QStringLiteral("W"), tr("Close") });
+        hints.append({ QStringLiteral("?"), tr("All keys") });
+        hints.append({ tr("Esc"), tr("Back") });
+    }
 #else
-    if (m_mode == Mode::Switcher)
-        m_hint->setText(tr("Release Ctrl: switch · Tab / Shift+Tab: move · Ctrl+W: close tab · Esc: cancel"));
-    else if (m_mode == Mode::Search)
-        m_hint->setText(tr("Enter: go to the selected match · Ctrl+Enter: open it in a new tab · Esc: single keys"));
-    else if (m_is_editing)
-        m_hint->setText(tr("Enter: go · Ctrl+Enter: new tab · Esc: single keys"));
-    else
-        m_hint->setText(tr("L: edit address · T: new tab · /: search · W: close tab · ?: all keys · Esc: back to page"));
+    if (m_mode == Mode::Switcher) {
+        hints.append({ tr("Release Ctrl"), tr("Switch") });
+        hints.append({ tr("Tab"), tr("Next") });
+        hints.append({ tr("Ctrl+W"), tr("Close") });
+        hints.append({ tr("Esc"), tr("Cancel") });
+    } else if (m_mode == Mode::Search) {
+        hints.append({ QStringLiteral("↵"), tr("Open") });
+        hints.append({ QStringLiteral("Ctrl+↵"), tr("New tab") });
+        hints.append({ QStringLiteral("↑↓"), tr("Select") });
+        hints.append({ tr("Esc"), tr("Commands") });
+    } else if (m_is_editing) {
+        hints.append({ QStringLiteral("↵"), tr("Go") });
+        hints.append({ QStringLiteral("Ctrl+↵"), tr("New tab") });
+        hints.append({ QStringLiteral("↑↓"), tr("Select") });
+        hints.append({ tr("Esc"), tr("Commands") });
+    } else {
+        hints.append({ QStringLiteral("L"), tr("Edit") });
+        hints.append({ QStringLiteral("T"), tr("New tab") });
+        hints.append({ QStringLiteral("/"), tr("Search") });
+        hints.append({ QStringLiteral("W"), tr("Close") });
+        hints.append({ QStringLiteral("?"), tr("All keys") });
+        hints.append({ tr("Esc"), tr("Back") });
+    }
 #endif
+    m_hint->set_hints(AK::move(hints));
 }
 
 void BlujayOverlay::close()
@@ -1143,7 +1641,7 @@ void BlujayOverlay::show_toast(QString const& message)
         m_toast_label->show();
         m_toast_label->raise();
 #if defined(AK_OS_MACOS)
-        round_appkit_view_corners(*m_toast_label, 8, Qt::transparent);
+        round_appkit_view_corners(*m_toast_label, m_toast_label->height() / 2.0, Qt::transparent);
 #endif
         m_toast_timer->start();
         return;
@@ -1156,10 +1654,12 @@ void BlujayOverlay::show_toast(QString const& message)
     m_toast_tab = tab;
 
     auto font = m_toast_label->font();
+    font.setPixelSize(13);
+    font.setWeight(QFont::DemiBold);
     QFontMetrics metrics(font);
     auto text = metrics.elidedText(message, Qt::ElideMiddle, qMax(100, view.width() / 2));
-    static constexpr int horizontal_padding = 12;
-    static constexpr int vertical_padding = 6;
+    static constexpr int horizontal_padding = 18;
+    static constexpr int vertical_padding = 8;
     QSize size { metrics.horizontalAdvance(text) + 2 * horizontal_padding, metrics.height() + 2 * vertical_padding };
     QPoint position { (view.width() - size.width()) / 2, 24 };
 
@@ -1171,10 +1671,11 @@ void BlujayOverlay::show_toast(QString const& message)
         QPainter painter(&image);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(Qt::NoPen);
-        painter.setBrush(palette().color(QPalette::Highlight));
-        painter.drawRoundedRect(QRectF { QPointF {}, QSizeF { size } }, 8, 8);
+        painter.setBrush(m_colors.selection.isValid() ? m_colors.selection : palette().color(QPalette::Highlight));
+        qreal pill_radius = size.height() / 2.0;
+        painter.drawRoundedRect(QRectF { QPointF {}, QSizeF { size } }, pill_radius, pill_radius);
         painter.setFont(font);
-        painter.setPen(palette().color(QPalette::HighlightedText));
+        painter.setPen(m_colors.selection_text.isValid() ? m_colors.selection_text : palette().color(QPalette::HighlightedText));
         painter.drawText(QRect { QPoint {}, size }, Qt::AlignCenter, text);
     }
 
@@ -1188,7 +1689,7 @@ void BlujayOverlay::show_toast(QString const& message)
         m_toast_label->show();
         m_toast_label->raise();
 #if defined(AK_OS_MACOS)
-        round_appkit_view_corners(*m_toast_label, 8, Qt::transparent);
+        round_appkit_view_corners(*m_toast_label, m_toast_label->height() / 2.0, Qt::transparent);
 #endif
     }
     m_toast_timer->start();
@@ -1265,25 +1766,27 @@ void BlujayOverlay::rebuild_rows()
     auto is_filtering = m_is_editing && !text.isEmpty() && (is_search || text != m_filled_address);
     auto filter = is_filtering ? text : QString {};
 
-    auto add_header = [&](QString const& title) {
+    auto add_header = [&](QString const& title) -> QListWidgetItem* {
         auto* item = new QListWidgetItem(title, m_rows);
         item->setFlags(Qt::NoItemFlags);
-        auto font = item->font();
-        font.setBold(true);
-        font.setPointSizeF(font.pointSizeF() * 0.85);
-        item->setFont(font);
+        item->setData(ROW_IS_HEADER_ROLE, true);
+        item->setData(ROW_HEADER_COUNT_ROLE, 0);
+        return item;
     };
 
     if (is_filtering && !is_search) {
-        auto* item = new QListWidgetItem(tr("Go to “%1”").arg(text), m_rows);
+        auto label = tr("Go to “%1”").arg(text);
+        auto* item = new QListWidgetItem(label, m_rows);
         item->setData(ROW_KIND_ROLE, to_underlying(RowKind::Go));
         item->setData(ROW_URL_ROLE, text);
+        item->setData(ROW_TITLE_ROLE, label);
     }
 
     // History leaves out the pages the list already has as an open tab or a bookmark.
     QSet<QString> listed_urls;
 
-    bool added_open_header = false;
+    QListWidgetItem* open_header = nullptr;
+    int open_count = 0;
     // Single keys 1 to 9 go to the tabs numbered so, which only makes sense while nothing filters the list.
     auto shows_numbers = !is_filtering && !is_switcher && !m_is_editing;
     auto shows_tree = nested_tabs_enabled() && !is_filtering && !is_switcher;
@@ -1299,31 +1802,33 @@ void BlujayOverlay::rebuild_rows()
         listed_urls.insert(url);
         if (!matches(filter, title, url))
             return;
-        if (!added_open_header) {
-            add_header(is_switcher ? tr("Recent tabs") : tr("Open"));
-            added_open_header = true;
-        }
-        auto label = title.isEmpty() ? url : title;
-        if (shows_tree && depth > static_cast<size_t>(MAX_VISUAL_TREE_DEPTH))
-            label = QStringLiteral("↳%1 ").arg(depth) + label;
-        else if (!shows_tree)
-            label = parent_prefix_for(tab) + label;
-        if (tab == m_tab_under_overlay)
-            label = QStringLiteral("● ") + label;
-        if (shows_numbers && ++tab_number <= 9)
-            label = QStringLiteral("%1   %2").arg(tab_number).arg(label);
-        if (tab->is_pinned())
-            label += tr("  · pinned");
+        if (!open_header)
+            open_header = add_header(is_switcher ? tr("Recent tabs") : tr("Open"));
+        ++open_count;
+        open_header->setData(ROW_HEADER_COUNT_ROLE, open_count);
+
+        auto display_title = title.isEmpty() ? url : title;
+        int audio_state = AUDIO_STATE_NONE;
         if (tab->is_loaded() && tab->view().page_mute_state() == Web::HTML::MuteState::Muted)
-            label += tr("  · muted");
+            audio_state = AUDIO_STATE_MUTED;
         else if (tab->is_loaded() && tab->view().tab_indicator_visible(WebView::TabIndicator::PlayingAudio))
-            label += tr("  · playing");
-        auto* item = new QListWidgetItem(tab->favicon(), label, m_rows);
+            audio_state = AUDIO_STATE_PLAYING;
+
+        int number = (shows_numbers && ++tab_number <= 9) ? tab_number : 0;
+
+        auto* item = new QListWidgetItem(tab->favicon(), display_title, m_rows);
         item->setToolTip(url);
         item->setData(ROW_KIND_ROLE, to_underlying(RowKind::OpenTab));
         item->setData(ROW_URL_ROLE, url);
         item->setData(ROW_TAB_INDEX_ROLE, i);
         item->setData(ROW_DEPTH_ROLE, shows_tree ? static_cast<int>(depth) : 0);
+        item->setData(ROW_TITLE_ROLE, display_title);
+        if (!shows_tree)
+            item->setData(ROW_PARENT_PREFIX_ROLE, parent_prefix_for(tab));
+        item->setData(ROW_NUMBER_ROLE, number);
+        item->setData(ROW_IS_CURRENT_ROLE, tab == m_tab_under_overlay);
+        item->setData(ROW_IS_PINNED_ROLE, tab->is_pinned());
+        item->setData(ROW_AUDIO_ROLE, audio_state);
     };
 
     for (auto const& entry : ordered_open_tab_entries(shows_tree))
@@ -1332,40 +1837,53 @@ void BlujayOverlay::rebuild_rows()
     Vector<std::pair<QString, QString>> bookmarks;
     if (!is_switcher)
         collect_bookmarks(Application::bookmark_store().root_items(), {}, bookmarks);
-    bool added_bookmarks_header = false;
+    QListWidgetItem* bookmarks_header = nullptr;
+    int bookmarks_count = 0;
     for (auto const& [title, url] : bookmarks) {
         listed_urls.insert(url);
         if (!matches(filter, title, url))
             continue;
-        if (!added_bookmarks_header) {
-            add_header(tr("Bookmarks"));
-            added_bookmarks_header = true;
-        }
+        if (!bookmarks_header)
+            bookmarks_header = add_header(tr("Bookmarks"));
+        ++bookmarks_count;
+        bookmarks_header->setData(ROW_HEADER_COUNT_ROLE, bookmarks_count);
+
         auto* item = new QListWidgetItem(title, m_rows);
         item->setToolTip(url);
         item->setData(ROW_KIND_ROLE, to_underlying(RowKind::Bookmark));
         item->setData(ROW_URL_ROLE, url);
+        item->setData(ROW_TITLE_ROLE, title);
     }
 
     // History shows only for typing, as Arc's does. Matches for older typing that no longer fit are left out until the
     // matches for the newest typing arrive.
     if (is_filtering && !is_switcher) {
-        bool added_history_header = false;
+        QListWidgetItem* history_header = nullptr;
+        int history_count = 0;
         auto matches_are_current = m_history_query == filter;
         for (auto const& row : m_history) {
             if (listed_urls.contains(row.url))
                 continue;
             if (!matches_are_current && !matches(filter, row.title, row.url))
                 continue;
-            if (!added_history_header) {
-                add_header(tr("History"));
-                added_history_header = true;
-            }
-            auto* item = new QListWidgetItem(row.icon, row.title.isEmpty() ? row.url : row.title, m_rows);
+            if (!history_header)
+                history_header = add_header(tr("History"));
+            ++history_count;
+            history_header->setData(ROW_HEADER_COUNT_ROLE, history_count);
+
+            auto display_title = row.title.isEmpty() ? row.url : row.title;
+            auto* item = new QListWidgetItem(row.icon, display_title, m_rows);
             item->setToolTip(row.url);
             item->setData(ROW_KIND_ROLE, to_underlying(RowKind::History));
             item->setData(ROW_URL_ROLE, row.url);
+            item->setData(ROW_TITLE_ROLE, display_title);
         }
+    }
+
+    if (m_rows->count() == 0 && is_search && is_filtering) {
+        auto* empty = new QListWidgetItem(tr("No matching tabs, bookmarks, or history"), m_rows);
+        empty->setFlags(Qt::NoItemFlags);
+        empty->setData(ROW_IS_EMPTY_STATE_ROLE, true);
     }
 
     // With a filter, Enter takes the first row; without one, it stays on the page under the overlay.

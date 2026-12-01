@@ -233,6 +233,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_rows->setFocusPolicy(Qt::NoFocus);
     m_rows->setUniformItemSizes(true);
     m_rows->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_rows->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_rows->setTextElideMode(Qt::ElideRight);
     m_rows->setIconSize({ 16, 16 });
     m_rows->setItemDelegate(new OverlayRowDelegate(m_rows));
@@ -602,8 +603,13 @@ void BlujayOverlay::apply_theme()
     m_location->setPalette(overlay_palette);
     m_rows->setPalette(overlay_palette);
 
+    auto scrollbar_thumb = colors.muted_text;
+    scrollbar_thumb.setAlphaF(0.45);
+    auto scrollbar_thumb_hover = colors.muted_text;
+    scrollbar_thumb_hover.setAlphaF(0.75);
+
     // NB: Fonts are sized for a full-screen window seen from a desk, and colors follow Omarchy or Ladybird Appearance.
-    setStyleSheet(QStringLiteral(R"(
+    auto overlay_style = QStringLiteral(R"(
         #BlujayLocation { font-size: 22px; padding: 10px 14px; border-radius: 10px;
                           border: 2px solid %1; background: %2; color: %3;
                           selection-background-color: %4; selection-color: %5; }
@@ -616,9 +622,23 @@ void BlujayOverlay::apply_theme()
         QToolButton:hover { background: %8; }
         QToolButton:disabled { color: %7; }
     )")
-                      .arg(qss_color(colors.field_border), qss_color(colors.field_background), qss_color(colors.text),
-                          qss_color(colors.selection), qss_color(colors.selection_text), qss_color(colors.accent),
-                          qss_color(colors.muted_text), qss_color(colors.hover)));
+                             .arg(qss_color(colors.field_border), qss_color(colors.field_background), qss_color(colors.text),
+                                 qss_color(colors.selection), qss_color(colors.selection_text), qss_color(colors.accent),
+                                 qss_color(colors.muted_text), qss_color(colors.hover));
+
+    auto scrollbar_style = QStringLiteral(R"(
+        #BlujayRows QScrollBar:vertical { background: transparent; border: none; width: 12px; margin: 2px 0 2px 6px; }
+        #BlujayRows QScrollBar::handle:vertical { background: %1; border-radius: 3px; min-height: 32px; }
+        #BlujayRows QScrollBar::handle:vertical:hover { background: %2; }
+        #BlujayRows QScrollBar::handle:vertical:pressed { background: %3; }
+        #BlujayRows QScrollBar::add-line:vertical,
+        #BlujayRows QScrollBar::sub-line:vertical { height: 0; width: 0; background: none; border: none; }
+        #BlujayRows QScrollBar::add-page:vertical,
+        #BlujayRows QScrollBar::sub-page:vertical { background: transparent; }
+    )")
+                               .arg(qss_color(scrollbar_thumb), qss_color(scrollbar_thumb_hover), qss_color(colors.accent));
+
+    setStyleSheet(overlay_style + scrollbar_style);
 
     m_toast_label->setStyleSheet(
         QStringLiteral("#BlujayToast { background: %1; color: %2; border-radius: 8px; padding: 6px 12px; }")

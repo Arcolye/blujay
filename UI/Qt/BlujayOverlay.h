@@ -6,14 +6,17 @@
 
 #pragma once
 
+#include <AK/HashTable.h>
 #include <AK/Optional.h>
 #include <AK/Platform.h>
+#include <AK/String.h>
 #include <AK/Vector.h>
 #include <AK/kmalloc.h>
 #include <LibURL/URL.h>
 #include <LibWebView/Settings.h>
 #include <UI/Qt/BlujayTabTree.h>
 #include <UI/Qt/BlujayTheme.h>
+#include <UI/Qt/BookmarkStore.h>
 #if defined(AK_OS_MACOS)
 #    include <UI/Qt/MacWindow.h>
 #endif
@@ -28,7 +31,7 @@
 
 class QKeyEvent;
 class QLabel;
-class QListWidget;
+class QLineEdit;
 class QListWidgetItem;
 #if defined(AK_OS_MACOS)
 class QMouseEvent;
@@ -42,17 +45,20 @@ struct AutocompleteSuggestion;
 
 namespace Ladybird {
 
+class BlujayOverlayList;
 class BrowserWindow;
 struct BlujayBinding;
 class KeycapHintBar;
 class NativeTextEditingLineEdit;
 class OverlayRowDelegate;
+class PaneHeaderWidget;
 class Tab;
 
 // Covers the whole browser window while open. Hidden, it costs nothing: the page presents straight to the compositor.
 class BlujayOverlay final
     : public QWidget
-    , private WebView::SettingsObserver {
+    , private WebView::SettingsObserver
+    , private BookmarkStoreObserver {
 public:
     AK_ALLOC_WITH_KMALLOC;
 
@@ -60,14 +66,13 @@ public:
     virtual ~BlujayOverlay() override;
 
     enum class Mode : u8 {
-        // Enter acts on the current tab.
+        // Enter acts on the current page or selected row.
         CurrentTab,
-        // Enter opens a new tab, as Ctrl+T does in other browsers.
+        // Enter opens a new trail on the Desk, as Ctrl+T does in other browsers.
         NewTab,
-        // Ctrl+Tab: the open tabs, most recently used first. Releasing Ctrl switches to the selected one.
+        // Ctrl+Tab: recent trails, most recently used first. Releasing Ctrl switches to the selected one.
         Switcher,
-        // /: the typing only finds open tabs, bookmarks and history, and Enter goes to the selected one. It is never an
-        //    address.
+        // /: typing searches Desk trails, Shelf favorites & folders, and deeper history. It is never an address.
         Search,
     };
 
@@ -77,10 +82,15 @@ public:
         Address,
     };
 
+    enum class Pane : u8 {
+        Desk,
+        Shelf,
+    };
+
     void open(Mode = Mode::CurrentTab, Focus = Focus::Commands);
     // Opens the switcher, or moves through it while it is open. 1 is Ctrl+Tab, -1 is Ctrl+Shift+Tab.
     void cycle_recent_tabs(int direction);
-    // Picks the selected tab if the switcher is currently open, and reports whether it was.
+    // Picks the selected trail if the switcher is currently open, and reports whether it was.
     bool commit_switcher();
     void close();
     void toggle();
@@ -88,13 +98,13 @@ public:
     void edit_address();
     // Copies the address of the current page, and says so for a moment over the page.
     void copy_current_url();
-    // Activates the 1-based tab at that position in the overlay's open-tab list (no-op if out of range).
+    // Activates the 1-based trail at that position in the Desk list (no-op if out of range).
     void activate_tab_number(int number);
-    // Closes the tab currently selected in the overlay list.
+    // Dismisses the selected Desk trail or removes the selected Shelf item.
     void close_selected_tab();
-    // Closes the tab currently selected in the overlay list along with all of its child tabs.
+    // Dismisses the selected Desk trail along with all of its forked children.
     void close_selected_branch();
-    // A link opened in a new tab behind the current one, as with a middle click or Ctrl+click.
+    // A link opened in a new trail behind the current one, as with a middle click or Ctrl+click.
     void did_open_background_tab(Tab&);
     void did_open_child_tab(Tab& child, Tab& parent);
     void did_duplicate_tab(Tab& duplicate, Tab& source);
@@ -122,10 +132,24 @@ protected:
 
 private:
     enum class RowKind : u8 {
-        Go,
-        OpenTab,
-        Bookmark,
-        History,
+        Go = 0,
+        OpenTab = 1,
+        Bookmark = 2,
+        History = 3,
+        ShelfFolder = 4,
+    };
+
+    enum class InlineEditKind : u8 {
+        None,
+        NewShelfFolder,
+        RenameShelfItem,
+        RenameDeskTask,
+    };
+
+    enum class DropPlacement : u8 {
+        Above,
+        Onto,
+        Below,
     };
 
     // A page from the browsing history that matches what is typed, as Ladybird's own address bar ranks them.
@@ -140,26 +164,45 @@ private:
         QPointer<Tab> parent;
     };
 
+    BlujayOverlayList* active_list() const;
+    BlujayOverlayList* list_for_pane(Pane) const;
+    void set_active_pane(Pane, bool ensure_selection = true);
+    void switch_pane();
+    void update_pane_headers();
+
     void rebuild_rows();
+    void rebuild_desk_rows(bool is_switcher, bool is_search, bool is_filtering, QString const& text, QString const& filter, QSet<QString>& listed_urls);
+    void rebuild_shelf_rows(bool is_switcher, bool is_filtering, QString const& filter, QSet<QString> const& open_urls, QSet<QString>& listed_urls);
     void note_tab_activated(Tab*);
     Vector<Tab*> tabs_by_recency();
-    Vector<BlujayTabTree::Entry> ordered_open_tab_entries(bool include_tree);
+    Vector<BlujayTabTree::Entry> ordered_open_tab_entries(bool include_tree, bool respect_collapsed = false);
     bool nested_tabs_enabled() const;
     Tab* parent_tab_of(Tab const*) const;
     QString parent_prefix_for(Tab const*) const;
+    QString display_title_for_tab(Tab const*) const;
+
     void schedule_persist_tab_tree();
     void persist_tab_tree();
+    void load_shelf_state();
+    void persist_shelf_state();
     void schedule_tab_change_refresh();
     virtual void appearance_changed() override;
     virtual void tab_settings_changed() override;
+    virtual void bookmarks_changed() override;
     void apply_theme();
     void update_hint();
+
+    void select_row(BlujayOverlayList*, int row);
     void select_row(int row);
     void move_selection(int delta);
     void sync_location_to_selection();
     void activate_selected_row(bool in_new_tab);
-    void handle_middle_click(QListWidgetItem&);
+    void handle_item_clicked(Pane, QListWidgetItem&, QPoint click_pos);
+    void handle_item_double_clicked(Pane, QListWidgetItem&);
+    void handle_middle_click(Pane, QListWidgetItem&);
     void navigate_to(URL::URL const&, bool in_new_tab);
+    void open_shelf_url(URL::URL const&, bool force_new_trail);
+    void open_shelf_folder_all(String const& folder_id);
     void open_page(StringView url);
     void update_navigation_buttons();
     bool handle_overlay_key(QKeyEvent&);
@@ -168,19 +211,37 @@ private:
     void paste_into_address();
     void did_focus_location();
     void stop_editing();
+
+    void toggle_collapse_selected();
+    void step_into_selected_task();
+    void step_out_of_task();
+    void save_selected_to_shelf(bool whole_branch);
+    void save_tab_to_shelf(Tab*, Optional<String> const& target_folder_id = {}, Optional<size_t> insert_index = {});
+    void save_branch_to_shelf(Tab* root, Optional<String> const& target_folder_id = {}, Optional<size_t> insert_index = {});
+    Optional<String> current_shelf_target_folder_id() const;
+
+    void start_inline_edit(InlineEditKind, QString const& prompt, QString const& initial_text);
+    void commit_inline_edit();
+    void cancel_inline_edit();
+
+    void handle_desk_drop_on_desk(int dragged_tab_index, QListWidgetItem* target_item, DropPlacement);
+    void handle_desk_drop_on_shelf(int dragged_tab_index, QListWidgetItem* target_item, DropPlacement);
+    void handle_shelf_drop_on_shelf(String const& dragged_id, QListWidgetItem* target_item, DropPlacement);
+
     void copy_url(QString const&);
     void copy_selected_url();
     void close_tab(Tab*);
     Tab* selected_tab() const;
+    QString selected_shelf_id() const;
     QString selected_row_url() const;
     void go_to_tab_number(int number);
     void toggle_bookmark();
     void rebuild_rows_keeping_selection();
-    // Rebuilds the list with the same row selected, wherever it moved to, such as when history arrives after the typing.
+    // Rebuilds the lists with the same row selected, wherever it moved to, such as when history arrives after typing.
     void rebuild_rows_keeping_current_item();
     void query_history();
     void did_receive_history(u64 query_id, Vector<WebView::AutocompleteSuggestion>);
-    // Rebuilds the list once the current turn of the event loop is done, however many tabs changed their titles.
+    // Rebuilds the lists once the current turn of the event loop is done, however many tabs changed their titles.
     void schedule_rows_refresh();
     void show_toast(QString const&);
     void hide_toast();
@@ -204,33 +265,60 @@ private:
     bool m_has_applied_theme { false };
     bool m_is_applying_theme { false };
     Mode m_mode { Mode::CurrentTab };
+    Pane m_active_pane { Pane::Desk };
     // Whether keys type into the address field, rather than run single-key commands.
     bool m_is_editing { false };
     bool m_rows_refresh_is_pending { false };
     bool m_tab_change_refresh_is_pending { false };
     bool m_tab_tree_persist_is_pending { false };
     QPointer<Tab> m_tab_under_overlay;
-    // The tab whose address is being edited, when editing started from a highlighted open tab.
+    // The tab whose address is being edited, when editing started from a highlighted Desk trail.
     QPointer<Tab> m_edit_target_tab;
+    // When stepped into a Desk task, only this root trail and its descendants appear on the Desk.
+    QPointer<Tab> m_task_scope_root;
     // The address the overlay filled in for the selected row. Until the user changes it, it filters nothing.
     QString m_filled_address;
-    int m_middle_pressed_row { -1 };
-    // Most recently activated first. Tabs never activated, such as ones opened in the background, are not in it.
+    // Most recently activated first. Trails never activated, such as ones opened in the background, are not in it.
     Vector<QPointer<Tab>> m_recent_tabs;
     BlujayTabTree m_tab_tree;
-    // Remembers the parent of recently closed child tabs so Shift+T can put them back under the same parent.
+    // Remembers the parent of recently closed child trails so Shift+T can put them back under the same parent.
     Vector<ClosedTabParent> m_closed_tab_parents;
+    // Collapsed Shelf folder IDs, persisted to BlujayShelfState.json.
+    HashTable<String> m_collapsed_shelf_folders;
+    int m_desk_trail_count { 0 };
+    int m_shelf_item_count { 0 };
+
+    // Inline editor state (for creating a Shelf folder or renaming a Shelf item / Desk task).
+    InlineEditKind m_inline_edit_kind { InlineEditKind::None };
+    QString m_inline_edit_shelf_id;
+    Optional<String> m_inline_edit_parent_folder_id;
+    QPointer<Tab> m_inline_edit_tab;
 
     QWidget* m_top_band { nullptr };
     QWidget* m_bottom_band { nullptr };
     QWidget* m_top_divider { nullptr };
     QWidget* m_bottom_divider { nullptr };
+    QWidget* m_center_divider { nullptr };
+    QWidget* m_desk_column { nullptr };
+    QWidget* m_shelf_column { nullptr };
+    PaneHeaderWidget* m_desk_header { nullptr };
+    PaneHeaderWidget* m_shelf_header { nullptr };
+    QWidget* m_task_scope_bar { nullptr };
+    QToolButton* m_task_back_button { nullptr };
+    QLabel* m_task_scope_label { nullptr };
+    QToolButton* m_new_folder_button { nullptr };
+    QWidget* m_inline_edit_bar { nullptr };
+    QLabel* m_inline_edit_label { nullptr };
+    QLineEdit* m_inline_edit { nullptr };
+
     QToolButton* m_back_button { nullptr };
     QToolButton* m_forward_button { nullptr };
     QToolButton* m_reload_button { nullptr };
     NativeTextEditingLineEdit* m_location { nullptr };
-    QListWidget* m_rows { nullptr };
-    OverlayRowDelegate* m_row_delegate { nullptr };
+    BlujayOverlayList* m_desk_rows { nullptr };
+    BlujayOverlayList* m_shelf_rows { nullptr };
+    OverlayRowDelegate* m_desk_delegate { nullptr };
+    OverlayRowDelegate* m_shelf_delegate { nullptr };
     KeycapHintBar* m_hint { nullptr };
 
     // The history matches for the typing, which come from Ladybird's autocomplete service a moment after each key.

@@ -623,6 +623,7 @@ public:
     bool is_running_webdriver_window_command_in(WebContentPage const&) const;
     static Optional<ViewImplementation&> find_view_by_handle(StringView);
     void did_change_background_color(Badge<WebContentPage>, Gfx::Color);
+    void did_change_had_user_edits(Badge<WebContentPage>);
     Gfx::Color page_background_color() const { return m_page_background_color; }
 
     PageBackingStores const& backing_stores() const { return *m_backing_stores; }

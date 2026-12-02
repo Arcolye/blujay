@@ -686,7 +686,12 @@ void WebContentPage::close()
             view->did_lose_input_event_endpoint({}, *this);
     }
     m_needs_beforeunload_check = true;
+    auto had_user_edits_before = m_had_user_edits;
     m_had_user_edits = false;
+    if (had_user_edits_before && m_traversable) {
+        if (auto view = m_traversable->view(); view.has_value())
+            view->did_change_had_user_edits({});
+    }
     m_history_recorded_url_for_current_load.clear();
     if (m_client) {
         m_client->update_audio_capture_permission();
@@ -1452,7 +1457,13 @@ void WebContentPage::did_change_needs_beforeunload_check(bool needs_beforeunload
 
 void WebContentPage::did_change_had_user_edits(bool had_user_edits)
 {
+    if (m_had_user_edits == had_user_edits)
+        return;
     m_had_user_edits = had_user_edits;
+    if (m_traversable) {
+        if (auto view = m_traversable->view(); view.has_value())
+            view->did_change_had_user_edits({});
+    }
 }
 
 void WebContentPage::did_save_session_history_entry_state(Web::HTML::CrossProcessId navigable_id, Web::HTML::SessionHistoryEntryPersistedState persisted_state)

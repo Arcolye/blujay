@@ -603,6 +603,8 @@ void Tab::initialize(Optional<u64> hub_view_id)
     view().on_state_change = [this](Hub::ViewState const& previous_state) {
         if (previous_state.page_mute_state != view().page_mute_state())
             emit audio_state_changed(tab_index());
+        if (previous_state.had_user_edits != view().had_user_edits())
+            emit user_edits_changed();
     };
 
     view().on_tab_indicator_change = [this](WebView::TabIndicator indicator, bool visible) {

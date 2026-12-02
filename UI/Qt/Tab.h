@@ -184,6 +184,7 @@ signals:
     void favicon_changed(int id, QIcon const&);
     void audio_state_changed(int id);
     void microphone_in_use_changed();
+    void user_edits_changed();
     void loading_changed();
     void performance_stats_changed();
     void loaded();

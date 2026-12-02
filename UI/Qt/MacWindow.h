@@ -102,7 +102,7 @@ public:
     AppKitViewBackdropBlur();
     ~AppKitViewBackdropBlur();
 
-    void follow(QWidget&, bool force_dark = false);
+    void follow(QWidget&, bool is_dark);
     void hide();
 
 private:

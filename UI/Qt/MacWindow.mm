@@ -1164,7 +1164,7 @@ AppKitViewBackdropBlur::AppKitViewBackdropBlur()
 {
     auto* view = [[LadybirdBackdropBlurView alloc] initWithFrame:NSZeroRect];
     view.blendingMode = NSVisualEffectBlendingModeWithinWindow;
-    view.material = NSVisualEffectMaterialPopover;
+    view.material = NSVisualEffectMaterialHUDWindow;
     view.state = NSVisualEffectStateActive;
     view.hidden = YES;
     m_view = view;
@@ -1177,7 +1177,7 @@ AppKitViewBackdropBlur::~AppKitViewBackdropBlur()
     [view release];
 }
 
-void AppKitViewBackdropBlur::follow(QWidget& widget, bool force_dark)
+void AppKitViewBackdropBlur::follow(QWidget& widget, bool is_dark)
 {
     if (QGuiApplication::platformName() != "cocoa")
         return;
@@ -1187,7 +1187,7 @@ void AppKitViewBackdropBlur::follow(QWidget& widget, bool force_dark)
     auto* view = static_cast<NSVisualEffectView*>(m_view);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    view.appearance = force_dark ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua] : nil;
+    view.appearance = [NSAppearance appearanceNamed:is_dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
     view.frame = surface.frame;
     [surface.superview addSubview:view positioned:NSWindowBelow relativeTo:surface];
     view.hidden = NO;

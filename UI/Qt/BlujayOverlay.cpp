@@ -34,6 +34,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
@@ -72,8 +73,9 @@ static constexpr int OVERLAY_CONTENT_MAX_WIDTH = 1120;
 static constexpr size_t MAX_CLOSED_TAB_PARENTS = 32;
 
 #if defined(AK_OS_MACOS)
-// Layered over NSVisualEffectView's own translucent frosted glass tint so total opacity lands near ~0.90.
-static constexpr qreal MACOS_OVERLAY_TINT_OPACITY = 0.71;
+// Layered over NSVisualEffectView's HUDWindow frosted glass tint (~40-48%) so the blurred page reads clearly through
+// Blujay's own theme color with ~81-83% combined tint opacity.
+static constexpr qreal MACOS_OVERLAY_TINT_OPACITY = 0.68;
 #else
 // Cap live backdrop refreshes at 20 Hz while the page animates; static pages do zero refreshes after opening.
 static constexpr int BACKDROP_REFRESH_INTERVAL_MS = 50;
@@ -588,6 +590,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     setAttribute(Qt::WA_DontCreateNativeAncestors);
     setAttribute(Qt::WA_NativeWindow);
     setAttribute(Qt::WA_TranslucentBackground);
+    setAttribute(Qt::WA_NoSystemBackground);
 #else
     // NB: On Linux the overlay paints the blurred backdrop itself, so Qt can skip repainting the page underneath.
     setAttribute(Qt::WA_OpaquePaintEvent);
@@ -1111,7 +1114,7 @@ void BlujayOverlay::apply_theme()
 
     if (isVisible()) {
 #if defined(AK_OS_MACOS)
-        m_appkit_backdrop_blur.follow(*this, m_window.is_private() == WebView::IsPrivate::Yes);
+        m_appkit_backdrop_blur.follow(*this, m_colors.is_dark);
 #endif
         m_rows->viewport()->update();
         update();
@@ -1130,15 +1133,20 @@ void BlujayOverlay::changeEvent(QEvent* event)
         apply_theme();
 }
 
-void BlujayOverlay::paintEvent(QPaintEvent*)
+void BlujayOverlay::paintEvent(QPaintEvent* event)
 {
     QPainter painter(this);
     auto background = m_colors.backdrop.isValid() ? m_colors.backdrop : palette().color(QPalette::Window);
 #if defined(AK_OS_MACOS)
-    // NSVisualEffectView below supplies the live GPU blur and base frosted tint; layer a light window tint over it.
+    // NSVisualEffectView below supplies the live GPU blur and base frosted tint; layer Blujay's window tint over it.
+    // NB: Qt only auto-clears translucent backing stores for top-level windows, not native child widgets. Painting in
+    //     Source mode replaces stale pixels in the dirty rect instead of alpha-blending over them (which otherwise
+    //     smears moving selection rows and accumulates the tint to full opacity).
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
     background.setAlphaF(MACOS_OVERLAY_TINT_OPACITY);
-    painter.fillRect(rect(), background);
+    painter.fillRect(event->rect(), background);
 #else
+    (void)event;
     if (!m_blurred_backdrop.isNull()) {
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
         painter.drawImage(rect(), m_blurred_backdrop);
@@ -1170,7 +1178,7 @@ void BlujayOverlay::open(Mode mode, Focus focus)
     show();
     raise();
 #if defined(AK_OS_MACOS)
-    m_appkit_backdrop_blur.follow(*this, m_window.is_private() == WebView::IsPrivate::Yes);
+    m_appkit_backdrop_blur.follow(*this, m_colors.is_dark);
     ensure_appkit_window_is_exposed(*this);
     set_appkit_window_controls_visible(m_window, true);
     make_appkit_window_first_responder(*this);
@@ -2356,6 +2364,10 @@ void BlujayOverlay::refresh_after_tab_change()
                 m_location->selectAll();
         }
         update_navigation_buttons();
+#if defined(AK_OS_MACOS)
+        raise();
+        m_appkit_backdrop_blur.follow(*this, m_colors.is_dark);
+#endif
         update();
     }
 
@@ -2569,7 +2581,7 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         if (event->type() == QEvent::Resize && isVisible()) {
             setGeometry(m_window.rect());
 #if defined(AK_OS_MACOS)
-            m_appkit_backdrop_blur.follow(*this, m_window.is_private() == WebView::IsPrivate::Yes);
+            m_appkit_backdrop_blur.follow(*this, m_colors.is_dark);
 #else
             schedule_backdrop_refresh();
 #endif

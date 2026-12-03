@@ -835,6 +835,8 @@ Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, Optional
         m_tabs_container->set_current_tab(tab);
 
     initialize_tab(tab);
+    if (m_blujay_overlay)
+        m_blujay_overlay->did_create_tab(*tab);
     return *tab;
 }
 
@@ -894,6 +896,8 @@ Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, TabLocat
         m_background_tabs_from_current_tab.append(tab);
 
     initialize_tab(tab);
+    if (m_blujay_overlay)
+        m_blujay_overlay->did_create_tab(*tab);
 
     return *tab;
 }

@@ -105,6 +105,7 @@ public:
     // Dismisses the selected Desk trail along with all of its forked children.
     void close_selected_branch();
     // A link opened in a new trail behind the current one, as with a middle click or Ctrl+click.
+    void did_create_tab(Tab&);
     void did_open_background_tab(Tab&);
     void did_open_child_tab(Tab& child, Tab& parent);
     void did_duplicate_tab(Tab& duplicate, Tab& source);
@@ -137,6 +138,7 @@ private:
         Bookmark = 2,
         History = 3,
         ShelfFolder = 4,
+        DeskFolder = 5,
     };
 
     enum class InlineEditKind : u8 {
@@ -144,6 +146,7 @@ private:
         NewShelfFolder,
         RenameShelfItem,
         RenameDeskTask,
+        RenameDeskFolder,
     };
 
     enum class DropPlacement : u8 {
@@ -175,11 +178,14 @@ private:
     void rebuild_shelf_rows(bool is_switcher, bool is_filtering, QString const& filter, QSet<QString> const& open_urls, QSet<QString>& listed_urls);
     void note_tab_activated(Tab*);
     Vector<Tab*> tabs_by_recency();
-    Vector<BlujayTabTree::Entry> ordered_open_tab_entries(bool include_tree, bool respect_collapsed = false);
+    Vector<void*> all_window_tabs() const;
+    Vector<BlujayTabTree::DeskEntry> ordered_desk_entries(bool include_tree, bool respect_collapsed = true);
     bool nested_tabs_enabled() const;
     Tab* parent_tab_of(Tab const*) const;
     QString parent_prefix_for(Tab const*) const;
     QString display_title_for_tab(Tab const*) const;
+    QString display_title_for_desk_folder(BlujayTabTree::DeskFolderId) const;
+    Optional<BlujayTabTree::DeskFolderId> selected_desk_folder_id() const;
 
     void schedule_persist_tab_tree();
     void persist_tab_tree();
@@ -218,14 +224,18 @@ private:
     void save_selected_to_shelf(bool whole_branch);
     void save_tab_to_shelf(Tab*, Optional<String> const& target_folder_id = {}, Optional<size_t> insert_index = {});
     void save_branch_to_shelf(Tab* root, Optional<String> const& target_folder_id = {}, Optional<size_t> insert_index = {});
+    void save_desk_folder_to_shelf(BlujayTabTree::DeskFolderId, Optional<String> const& target_folder_id = {}, Optional<size_t> insert_index = {});
     Optional<String> current_shelf_target_folder_id() const;
 
     void start_inline_edit(InlineEditKind, QString const& prompt, QString const& initial_text);
+    void start_in_place_edit(InlineEditKind, QRect const& target_rect, QString const& initial_text, BlujayOverlayList* list = nullptr, int row = -1);
+    void start_in_place_rename_for_current_row(InlineEditKind, QString const& initial_text);
     void commit_inline_edit();
     void cancel_inline_edit();
 
     void handle_desk_drop_on_desk(int dragged_tab_index, QListWidgetItem* target_item, DropPlacement);
     void handle_desk_drop_on_shelf(int dragged_tab_index, QListWidgetItem* target_item, DropPlacement);
+    void handle_desk_folder_drop_on_shelf(BlujayTabTree::DeskFolderId, QListWidgetItem* target_item, DropPlacement);
     void handle_shelf_drop_on_shelf(String const& dragged_id, QListWidgetItem* target_item, DropPlacement);
 
     void copy_url(QString const&);
@@ -274,8 +284,8 @@ private:
     QPointer<Tab> m_tab_under_overlay;
     // The tab whose address is being edited, when editing started from a highlighted Desk trail.
     QPointer<Tab> m_edit_target_tab;
-    // When stepped into a Desk task, only this root trail and its descendants appear on the Desk.
-    QPointer<Tab> m_task_scope_root;
+    // When stepped into a Desk folder/task, only trails belonging to this folder appear on the Desk.
+    Optional<BlujayTabTree::DeskFolderId> m_task_scope_folder_id;
     // The address the overlay filled in for the selected row. Until the user changes it, it filters nothing.
     QString m_filled_address;
     // Most recently activated first. Trails never activated, such as ones opened in the background, are not in it.
@@ -288,10 +298,12 @@ private:
     int m_desk_trail_count { 0 };
     int m_shelf_item_count { 0 };
 
-    // Inline editor state (for creating a Shelf folder or renaming a Shelf item / Desk task).
+    // Inline editor state (new Shelf folder bar + floating in-place rename editor over rows/headers).
     InlineEditKind m_inline_edit_kind { InlineEditKind::None };
+    bool m_inline_edit_is_in_place { false };
     QString m_inline_edit_shelf_id;
     Optional<String> m_inline_edit_parent_folder_id;
+    Optional<BlujayTabTree::DeskFolderId> m_inline_edit_desk_folder_id;
     QPointer<Tab> m_inline_edit_tab;
 
     QWidget* m_top_band { nullptr };
@@ -305,11 +317,12 @@ private:
     PaneHeaderWidget* m_shelf_header { nullptr };
     QWidget* m_task_scope_bar { nullptr };
     QToolButton* m_task_back_button { nullptr };
-    QLabel* m_task_scope_label { nullptr };
+    QToolButton* m_task_scope_button { nullptr };
     QToolButton* m_new_folder_button { nullptr };
     QWidget* m_inline_edit_bar { nullptr };
     QLabel* m_inline_edit_label { nullptr };
     QLineEdit* m_inline_edit { nullptr };
+    QLineEdit* m_in_place_edit { nullptr };
 
     QToolButton* m_back_button { nullptr };
     QToolButton* m_forward_button { nullptr };

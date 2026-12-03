@@ -327,3 +327,143 @@ TEST_CASE(make_top_level_and_session_state_round_trip)
     EXPECT_EQ(restored.is_collapsed(&restored_tabs[1]), true);
     EXPECT_EQ(restored.custom_title(&restored_tabs[1]), Optional<String> { MUST(String::from_utf8("Trip research"sv)) });
 }
+
+TEST_CASE(convert_to_folder_flattens_one_level_and_preserves_grandchildren)
+{
+    int tabs[5] {};
+    auto* search = &tabs[0];
+    auto* article_a = &tabs[1];
+    auto* deep_a1 = &tabs[2];
+    auto* article_b = &tabs[3];
+    auto* loose = &tabs[4];
+
+    BlujayTabTree tree;
+    tree.attach_child(article_b, search);
+    tree.attach_child(article_a, search);
+    tree.attach_child(deep_a1, article_a);
+
+    auto folder_id = tree.convert_to_folder(search, MUST(String::from_utf8("Gravel bikes"sv)));
+    EXPECT(folder_id != 0);
+    EXPECT_EQ(tree.folder_of(search), Optional<BlujayTabTree::DeskFolderId> { folder_id });
+    EXPECT_EQ(tree.folder_of(article_a), Optional<BlujayTabTree::DeskFolderId> { folder_id });
+    EXPECT_EQ(tree.folder_of(deep_a1), Optional<BlujayTabTree::DeskFolderId> { folder_id });
+    EXPECT_EQ(tree.folder_of(article_b), Optional<BlujayTabTree::DeskFolderId> { folder_id });
+    EXPECT_EQ(tree.folder_of(loose), Optional<BlujayTabTree::DeskFolderId> {});
+
+    // Flattened 1 level: search, article_a, article_b are now peer roots (no parent), while deep_a1 stays under article_a.
+    EXPECT_EQ(tree.parent_of(search), nullptr);
+    EXPECT_EQ(tree.parent_of(article_a), nullptr);
+    EXPECT_EQ(tree.parent_of(article_b), nullptr);
+    EXPECT_EQ(tree.parent_of(deep_a1), article_a);
+
+    // Stepping into the folder shows only the folder's peers at depth 0 and deep_a1 at depth 1.
+    Array<void*, 5> all_tabs { search, article_a, deep_a1, article_b, loose };
+    Array<void*, 5> recent_tabs { search, article_a, deep_a1, article_b, loose };
+    BlujayTabTree::DeskOrderOptions scoped;
+    scoped.scope_folder_id = folder_id;
+    auto entries = tree.ordered_desk_entries(all_tabs, recent_tabs, scoped);
+    EXPECT_EQ(entries.size(), 4uz);
+    EXPECT_EQ(entries[0].tab, search);
+    EXPECT_EQ(entries[0].depth, 0uz);
+    EXPECT_EQ(entries[1].tab, article_a);
+    EXPECT_EQ(entries[1].depth, 0uz);
+    EXPECT_EQ(entries[2].tab, deep_a1);
+    EXPECT_EQ(entries[2].depth, 1uz);
+    EXPECT_EQ(entries[3].tab, article_b);
+    EXPECT_EQ(entries[3].depth, 0uz);
+
+    // Closing the original launchpad tab does not destroy the folder or displace its peers.
+    tree.remove(search);
+    EXPECT(tree.has_folder(folder_id));
+    EXPECT_EQ(tree.folder_of(article_a), Optional<BlujayTabTree::DeskFolderId> { folder_id });
+}
+
+TEST_CASE(single_trail_folder_dissolves_at_zero_and_supports_collapsed_desk_row)
+{
+    int tabs[3] {};
+    auto* first = &tabs[0];
+    auto* fresh = &tabs[1];
+    auto* other = &tabs[2];
+
+    BlujayTabTree tree;
+    auto folder_id = tree.convert_to_folder(first, MUST(String::from_utf8("Project X"sv)));
+    EXPECT(tree.has_folder(folder_id));
+
+    // A fresh tab opened while inside the folder lands as a peer root inside that folder.
+    tree.add_to_folder(fresh, folder_id, BlujayTabTree::InsertPosition::First);
+    EXPECT_EQ(tree.folder_of(fresh), Optional<BlujayTabTree::DeskFolderId> { folder_id });
+    EXPECT_EQ(tree.parent_of(fresh), nullptr);
+
+    // Collapsing the folder shows a single Desk folder row alongside loose trails.
+    tree.set_folder_collapsed(folder_id, true);
+    Array<void*, 3> all_tabs { first, fresh, other };
+    Array<void*, 3> recent_tabs { fresh, other, first };
+    BlujayTabTree::DeskOrderOptions unscoped;
+    unscoped.respect_collapsed = true;
+    auto entries = tree.ordered_desk_entries(all_tabs, recent_tabs, unscoped);
+    EXPECT_EQ(entries.size(), 2uz);
+    EXPECT_EQ(entries[0].kind, BlujayTabTree::DeskEntry::Kind::Folder);
+    EXPECT_EQ(entries[0].folder_id, folder_id);
+    EXPECT_EQ(entries[0].descendant_count, 2uz);
+    EXPECT_EQ(entries[0].is_collapsed, true);
+    EXPECT_EQ(entries[1].kind, BlujayTabTree::DeskEntry::Kind::Tab);
+    EXPECT_EQ(entries[1].tab, other);
+
+    // Folder stays alive at 1 tab and dissolves only at 0.
+    tree.remove(fresh);
+    EXPECT(tree.has_folder(folder_id));
+    tree.remove(first);
+    EXPECT(!tree.has_folder(folder_id));
+}
+
+TEST_CASE(desk_folder_replace_dissolve_and_session_persistence)
+{
+    int tabs[4] {};
+    auto* a = &tabs[0];
+    auto* b = &tabs[1];
+    auto* b_child = &tabs[2];
+    auto* a_discarded = &tabs[3];
+
+    BlujayTabTree tree;
+    tree.attach_child(b_child, b);
+    Array<void*, 2> peers { a, b };
+    auto folder_id = tree.create_folder(MUST(String::from_utf8("Weekend trip"sv)), peers, true);
+    EXPECT(folder_id != 0);
+
+    // Replacing a discarded tab preserves folder membership.
+    tree.replace(a, a_discarded);
+    EXPECT_EQ(tree.folder_of(a_discarded), Optional<BlujayTabTree::DeskFolderId> { folder_id });
+    EXPECT_EQ(tree.folder_of(a), Optional<BlujayTabTree::DeskFolderId> {});
+
+    // Persist and restore Desk folders.
+    HashMap<void*, i64> id_for_tab;
+    id_for_tab.set(a_discarded, 100);
+    id_for_tab.set(b, 101);
+    id_for_tab.set(b_child, 102);
+
+    BlujayTabTree::SessionState saved;
+    tree.collect_session_state([&](void* tab) { return id_for_tab.get(tab).copy(); }, saved);
+    auto json = BlujayTabTree::serialize_session_state(saved);
+    auto decoded = BlujayTabTree::deserialize_session_state(json);
+
+    int restored_tabs[3] {};
+    HashMap<i64, void*> tab_for_id;
+    tab_for_id.set(100, &restored_tabs[0]);
+    tab_for_id.set(101, &restored_tabs[1]);
+    tab_for_id.set(102, &restored_tabs[2]);
+
+    BlujayTabTree restored;
+    restored.restore_from_session_state(decoded, tab_for_id);
+    auto restored_folder_id = restored.folder_of(&restored_tabs[0]);
+    EXPECT(restored_folder_id.has_value());
+    EXPECT_EQ(restored.folder_of(&restored_tabs[1]), restored_folder_id);
+    EXPECT_EQ(restored.folder_of(&restored_tabs[2]), restored_folder_id);
+    EXPECT_EQ(restored.folder_title(*restored_folder_id), Optional<String> { MUST(String::from_utf8("Weekend trip"sv)) });
+    EXPECT_EQ(restored.is_folder_collapsed(*restored_folder_id), true);
+
+    // Unwrapping / dissolving leaves all trails intact as loose Desk trails.
+    restored.dissolve_folder(*restored_folder_id);
+    EXPECT(!restored.has_folder(*restored_folder_id));
+    EXPECT_EQ(restored.folder_of(&restored_tabs[0]), Optional<BlujayTabTree::DeskFolderId> {});
+    EXPECT_EQ(restored.parent_of(&restored_tabs[2]), &restored_tabs[1]);
+}

@@ -1,5 +1,5 @@
 /*
- * Blujay: parent-child relationships between tabs, for the overlay's tree view and session persistence.
+ * Blujay: parent-child relationships and ephemeral Desk folders for the overlay and session persistence.
  *
  * SPDX-License-Identifier: BSD-2-Clause
  */
@@ -19,6 +19,8 @@ namespace Ladybird {
 
 class BlujayTabTree final {
 public:
+    using DeskFolderId = u64;
+
     enum class InsertPosition : u8 {
         First,
         Last,
@@ -31,6 +33,27 @@ public:
         bool is_collapsed { false };
     };
 
+    struct DeskFolder {
+        DeskFolderId id { 0 };
+        String title;
+        bool is_collapsed { false };
+        Vector<void*> root_tabs;
+    };
+
+    struct DeskEntry {
+        enum class Kind : u8 {
+            Tab,
+            Folder,
+        };
+        Kind kind { Kind::Tab };
+        void* tab { nullptr };
+        DeskFolderId folder_id { 0 };
+        size_t depth { 0 };
+        size_t descendant_count { 0 };
+        bool is_collapsed { false };
+        bool is_held { false };
+    };
+
     struct OrderOptions {
         // When set, only this node and its descendants are returned (depth relative to scope_root).
         void* scope_root { nullptr };
@@ -40,17 +63,34 @@ public:
         Function<bool(void*)> is_held;
     };
 
+    struct DeskOrderOptions {
+        // When set, only trails belonging to this Desk folder are returned (starting at depth 0).
+        Optional<DeskFolderId> scope_folder_id;
+        // When true, collapsed folders and collapsed parent trails hide their children.
+        bool respect_collapsed { true };
+        // Trails or folders containing a held tab sort above unheld items.
+        Function<bool(void*)> is_held;
+    };
+
+    struct PersistedFolder {
+        String title;
+        bool is_collapsed { false };
+        Vector<i64> root_tab_ids;
+    };
+
     struct SessionState {
         HashMap<i64, Vector<i64>> children_by_parent;
         HashTable<i64> collapsed_ids;
         HashMap<i64, String> custom_titles;
+        Vector<PersistedFolder> folders;
     };
 
     void attach_child(void* child, void* parent, InsertPosition = InsertPosition::First);
     void attach_sibling(void* sibling, void* reference);
-    // Detaches a tab from its parent while keeping its own descendants attached to it.
+    // Detaches a tab from its parent and any Desk folder while keeping its own descendants attached to it.
     void make_top_level(void* tab);
-    // Removes a tab from the tree and promotes its direct children up one level in place.
+    // Removes a tab from the tree (and from its Desk folder, dissolving the folder if empty) and promotes its direct
+    // children up one level in place.
     void remove(void* tab);
     void replace(void* old_tab, void* new_tab);
     void clear();
@@ -72,10 +112,31 @@ public:
     Optional<String> custom_title(void* tab) const;
     void set_custom_title(void* tab, Optional<String> title);
 
+    // Desk folders: proper named containers for tasks on the Desk.
+    // Converts a trail (and its direct children, flattened 1 level) into a Desk folder. If the trail is already inside
+    // a Desk folder, returns that existing folder's ID.
+    DeskFolderId convert_to_folder(void* root, String title);
+    // Creates a new Desk folder populated with the given peer root tabs.
+    DeskFolderId create_folder(String title, ReadonlySpan<void*> initial_tabs, bool collapsed = false);
+    void add_to_folder(void* tab, DeskFolderId folder_id, InsertPosition = InsertPosition::First);
+    // Dissolves a Desk folder without closing its trails, leaving them as loose top-level trails.
+    void dissolve_folder(DeskFolderId folder_id);
+    bool has_folder(DeskFolderId folder_id) const;
+    Optional<DeskFolderId> folder_of(void* tab) const;
+    Optional<String> folder_title(DeskFolderId folder_id) const;
+    void rename_folder(DeskFolderId folder_id, String title);
+    bool is_folder_collapsed(DeskFolderId folder_id) const;
+    void set_folder_collapsed(DeskFolderId folder_id, bool collapsed);
+    bool toggle_folder_collapsed(DeskFolderId folder_id);
+    Vector<void*> folder_tabs_leaves_first(DeskFolderId folder_id) const;
+    Vector<void*> folder_tabs_preorder(DeskFolderId folder_id, ReadonlySpan<void*> all_tabs) const;
+    Vector<DeskFolderId> all_folder_ids() const;
+
     // Orders top-level trees by the most recent use of any tab in each tree, while keeping each tree's internal
     // parent-then-children order stable.
     Vector<Entry> ordered_entries(ReadonlySpan<void*> all_tabs, ReadonlySpan<void*> recent_tabs) const;
     Vector<Entry> ordered_entries(ReadonlySpan<void*> all_tabs, ReadonlySpan<void*> recent_tabs, OrderOptions const& options) const;
+    Vector<DeskEntry> ordered_desk_entries(ReadonlySpan<void*> all_tabs, ReadonlySpan<void*> recent_tabs, DeskOrderOptions const& options) const;
 
     void collect_session_children(Function<Optional<i64>(void*)> const& session_id_for_tab, HashMap<i64, Vector<i64>>& out) const;
     void restore_from_session_children(HashMap<i64, Vector<i64>> const& children_by_parent, HashMap<i64, void*> const& tab_for_session_id);
@@ -91,11 +152,19 @@ public:
 private:
     bool is_ancestor(void* maybe_ancestor, void* node) const;
     void detach_from_parent(void* tab);
+    void detach_from_folder(void* tab);
+    DeskFolder* find_folder_mut(DeskFolderId folder_id);
+    DeskFolder const* find_folder(DeskFolderId folder_id) const;
+    void remove_folder_if_empty(DeskFolderId folder_id);
 
     HashMap<void*, void*> m_parent;
     HashMap<void*, Vector<void*>> m_children;
     HashTable<void*> m_collapsed;
     HashMap<void*, String> m_custom_titles;
+
+    DeskFolderId m_next_folder_id { 1 };
+    Vector<DeskFolder> m_folders;
+    HashMap<void*, DeskFolderId> m_folder_of_root;
 };
 
 }

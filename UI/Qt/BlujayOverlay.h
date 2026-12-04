@@ -223,6 +223,8 @@ private:
     void stop_editing();
 
     void toggle_collapse_selected();
+    void navigate_in();
+    void navigate_out();
     void step_into_selected_task();
     void step_out_of_task();
     void save_selected_to_shelf(bool whole_branch);

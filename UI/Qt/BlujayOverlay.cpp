@@ -1383,7 +1383,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     auto* task_bar_layout = new QHBoxLayout(m_task_scope_bar);
     task_bar_layout->setContentsMargins(LEFT_NUMBER_GUTTER_PX + 2, 2, 6, 4);
     task_bar_layout->setSpacing(8);
-    m_task_back_button = make_button(m_task_scope_bar, tr("← All trails"), tr("Step back out to all Desk trails ([)"));
+    m_task_back_button = make_button(m_task_scope_bar, tr("← All trails"), tr("Step back out to all Desk trails (← or Backspace)"));
     m_task_back_button->setObjectName("BlujayInlineActionButton");
     m_task_scope_button = make_button(m_task_scope_bar, {}, tr("Click to rename this Desk folder"));
     m_task_scope_button->setObjectName("BlujayTaskScopeButton");
@@ -2258,7 +2258,7 @@ void BlujayOverlay::update_hint()
     } else if (m_active_pane == Pane::Shelf) {
         hints.append({ tr("Tab"), tr("Desk") });
         hints.append({ QStringLiteral("↵"), tr("Open") });
-        hints.append({ tr("Space"), tr("Fold") });
+        hints.append({ QStringLiteral("←→"), tr("Fold / Expand") });
         hints.append({ QStringLiteral("G"), tr("New folder") });
         hints.append({ QStringLiteral("E"), tr("Rename") });
         hints.append({ QStringLiteral("W"), tr("Remove") });
@@ -2266,11 +2266,11 @@ void BlujayOverlay::update_hint()
         hints.append({ QStringLiteral("?"), tr("Keys") });
     } else {
         hints.append({ tr("Tab"), tr("Shelf") });
-        hints.append({ QStringLiteral("S"), tr("Save to Shelf") });
         if (m_task_scope_folder_id.has_value())
-            hints.append({ QStringLiteral("["), tr("All trails") });
+            hints.append({ QStringLiteral("←"), tr("All trails") });
         else
-            hints.append({ QStringLiteral("]"), tr("Step in") });
+            hints.append({ QStringLiteral("→"), tr("Step in") });
+        hints.append({ QStringLiteral("S"), tr("Save to Shelf") });
         hints.append({ QStringLiteral("P"), tr("Hold") });
         hints.append({ QStringLiteral("W"), tr("Dismiss") });
         hints.append({ QStringLiteral("/"), tr("Search") });
@@ -3515,6 +3515,136 @@ void BlujayOverlay::toggle_collapse_selected()
     rebuild_rows_keeping_current_item();
 }
 
+void BlujayOverlay::navigate_in()
+{
+    if (m_active_pane == Pane::Shelf) {
+        auto* item = m_shelf_rows->currentItem();
+        if (!item)
+            return;
+        auto kind = static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt());
+        if (kind != RowKind::ShelfFolder)
+            return;
+        auto folder_id = ak_string_from_qstring(item->data(ROW_SHELF_ID_ROLE).toString());
+        if (m_collapsed_shelf_folders.remove(folder_id)) {
+            persist_shelf_state();
+            rebuild_rows_keeping_current_item();
+            return;
+        }
+        // Already expanded: step down into its first child row if present.
+        int next_row = m_shelf_rows->currentRow() + 1;
+        if (next_row < m_shelf_rows->count()) {
+            auto* next = m_shelf_rows->item(next_row);
+            if (next && next->data(ROW_SHELF_PARENT_ID_ROLE).toString() == item->data(ROW_SHELF_ID_ROLE).toString())
+                select_row(m_shelf_rows, next_row);
+        }
+        return;
+    }
+
+    // Desk pane: when already stepped into a Desk folder, expand a collapsed sub-branch or step into its first child.
+    if (m_task_scope_folder_id.has_value()) {
+        if (auto* tab = selected_tab(); tab && m_tab_tree.has_children(tab)) {
+            if (m_tab_tree.is_collapsed(tab)) {
+                m_tab_tree.set_collapsed(tab, false);
+                schedule_persist_tab_tree();
+                rebuild_rows_keeping_current_item();
+                return;
+            }
+            int current_row = m_desk_rows->currentRow();
+            int next_row = current_row + 1;
+            if (next_row < m_desk_rows->count()) {
+                auto* current = m_desk_rows->item(current_row);
+                auto* next = m_desk_rows->item(next_row);
+                if (current && next && next->data(ROW_DEPTH_ROLE).toInt() > current->data(ROW_DEPTH_ROLE).toInt())
+                    select_row(m_desk_rows, next_row);
+            }
+        }
+        return;
+    }
+
+    // Main Desk: step into the selected Desk folder, or graduate the selected trail (even a plain tab) into one and step in.
+    step_into_selected_task();
+}
+
+void BlujayOverlay::navigate_out()
+{
+    if (m_active_pane == Pane::Shelf) {
+        auto* item = m_shelf_rows->currentItem();
+        if (!item)
+            return;
+        auto kind = static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt());
+        if (kind == RowKind::ShelfFolder) {
+            auto folder_id = ak_string_from_qstring(item->data(ROW_SHELF_ID_ROLE).toString());
+            if (!m_collapsed_shelf_folders.contains(folder_id)) {
+                m_collapsed_shelf_folders.set(folder_id);
+                persist_shelf_state();
+                rebuild_rows_keeping_current_item();
+                return;
+            }
+        }
+        auto parent_id = item->data(ROW_SHELF_PARENT_ID_ROLE).toString();
+        if (!parent_id.isEmpty()) {
+            for (int i = 0; i < m_shelf_rows->count(); ++i) {
+                auto* candidate = m_shelf_rows->item(i);
+                if (static_cast<RowKind>(candidate->data(ROW_KIND_ROLE).toInt()) == RowKind::ShelfFolder
+                    && candidate->data(ROW_SHELF_ID_ROLE).toString() == parent_id) {
+                    select_row(m_shelf_rows, i);
+                    return;
+                }
+            }
+        }
+        return;
+    }
+
+    // Desk pane: when stepped into a Desk folder, immediately step back out to all trails.
+    if (m_task_scope_folder_id.has_value()) {
+        step_out_of_task();
+        return;
+    }
+
+    // Main Desk: collapse an expanded Desk folder or parent trail, or jump up to the enclosing parent/folder.
+    if (auto folder_id = selected_desk_folder_id(); folder_id.has_value()) {
+        if (!m_tab_tree.is_folder_collapsed(*folder_id)) {
+            m_tab_tree.set_folder_collapsed(*folder_id, true);
+            schedule_persist_tab_tree();
+            rebuild_rows_keeping_current_item();
+        }
+        return;
+    }
+
+    auto* tab = selected_tab();
+    if (!tab)
+        return;
+
+    if (m_tab_tree.has_children(tab) && !m_tab_tree.is_collapsed(tab)) {
+        m_tab_tree.set_collapsed(tab, true);
+        schedule_persist_tab_tree();
+        rebuild_rows_keeping_current_item();
+        return;
+    }
+
+    if (auto* parent = parent_tab_of(tab)) {
+        for (int i = 0; i < m_desk_rows->count(); ++i) {
+            auto* candidate = m_desk_rows->item(i);
+            if (candidate->data(ROW_TAB_INDEX_ROLE).isValid()
+                && m_window.tab_at(candidate->data(ROW_TAB_INDEX_ROLE).toInt()) == parent) {
+                select_row(m_desk_rows, i);
+                return;
+            }
+        }
+    }
+
+    if (auto folder_id = m_tab_tree.folder_of(tab); folder_id.has_value()) {
+        for (int i = 0; i < m_desk_rows->count(); ++i) {
+            auto* candidate = m_desk_rows->item(i);
+            if (static_cast<RowKind>(candidate->data(ROW_KIND_ROLE).toInt()) == RowKind::DeskFolder
+                && static_cast<BlujayTabTree::DeskFolderId>(candidate->data(ROW_DESK_FOLDER_ID_ROLE).toULongLong()) == *folder_id) {
+                select_row(m_desk_rows, i);
+                return;
+            }
+        }
+    }
+}
+
 void BlujayOverlay::step_into_selected_task()
 {
     if (m_active_pane != Pane::Desk)
@@ -4154,11 +4284,11 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
     case BlujayCommand::ToggleCollapse:
         toggle_collapse_selected();
         return;
-    case BlujayCommand::StepIntoTask:
-        step_into_selected_task();
+    case BlujayCommand::NavigateIn:
+        navigate_in();
         return;
-    case BlujayCommand::StepOutOfTask:
-        step_out_of_task();
+    case BlujayCommand::NavigateOut:
+        navigate_out();
         return;
     case BlujayCommand::SaveToShelf:
         save_selected_to_shelf(false);

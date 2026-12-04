@@ -12,6 +12,7 @@
 #include <LibURL/Parser.h>
 #include <LibWebView/Autocomplete.h>
 #include <LibWebView/AutocompleteService.h>
+#include <LibWebView/ContextMenuRequest.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/Utilities.h>
 #include <UI/Qt/Application.h>
@@ -27,6 +28,7 @@
 #include <UI/Qt/Tab.h>
 #include <UI/Qt/WebContentView.h>
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QClipboard>
 #include <QDrag>
@@ -48,6 +50,7 @@
 #include <QPainterPath>
 #include <QPen>
 #include <QPixmap>
+#include <QScrollBar>
 #include <QSet>
 #include <QStyledItemDelegate>
 #include <QTimer>
@@ -1227,6 +1230,17 @@ bool BlujayOverlay::is_toggle_key(QKeyEvent const& event)
 #else
     return event.key() == Qt::Key_F18 || event.key() == Qt::Key_Launch9 || event.nativeScanCode() == XKB_KEYCODE_F18;
 #endif
+}
+
+bool BlujayOverlay::should_open_for_context_menu(WebView::ContextMenuRequest const& request, Qt::CursorShape cursor_shape)
+{
+    if (cursor_shape != Qt::ArrowCursor)
+        return false;
+    if (request.kind != WebView::ContextMenuKind::Page || request.link_navigation.has_value())
+        return false;
+    if (request.is_editable || request.is_interactive || request.selected_text.has_value())
+        return false;
+    return true;
 }
 
 // A tab showing nothing yet, such as a new one, which the overlay offers to fill.
@@ -4616,6 +4630,33 @@ void BlujayOverlay::track_ctrl_tap(QEvent const& event)
 }
 #endif
 
+bool BlujayOverlay::is_dead_space_for_right_click(QPoint const& overlay_pos) const
+{
+    // Resolve the actual deepest child under the pointer rather than trusting the event receiver, because
+    // controls like QLineEdit and QToolButton ignore right-click MouseButtonPress and let Qt propagate it to
+    // their background container before delivering ContextMenu to the original control.
+    QWidget const* target = childAt(overlay_pos);
+    if (!target)
+        target = this;
+
+    for (QWidget const* current = target; current && current != this; current = current->parentWidget()) {
+        if (qobject_cast<QLineEdit const*>(current)
+            || qobject_cast<QAbstractButton const*>(current)
+            || qobject_cast<QScrollBar const*>(current)
+            || current == m_desk_header
+            || current == m_shelf_header) {
+            return false;
+        }
+        if (current == m_desk_rows || current == m_shelf_rows) {
+            auto const* list = static_cast<BlujayOverlayList const*>(current);
+            auto viewport_pos = list->viewport()->mapFrom(this, overlay_pos);
+            auto* item = list->itemAt(viewport_pos);
+            return !item || !(item->flags() & Qt::ItemIsSelectable);
+        }
+    }
+    return true;
+}
+
 bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
 {
     if (object == &m_window) {
@@ -4684,11 +4725,12 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
     }
 
     auto is_key_event = type == QEvent::KeyPress || type == QEvent::KeyRelease || type == QEvent::ShortcutOverride;
+    auto is_mouse_press = type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick;
 #if defined(AK_OS_MACOS)
-    if (!is_key_event)
+    if (!is_key_event && !is_mouse_press)
         return false;
 #else
-    auto is_pointer_event = type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick || type == QEvent::Wheel;
+    auto is_pointer_event = is_mouse_press || type == QEvent::Wheel;
     if (!is_key_event && !is_pointer_event)
         return false;
 #endif
@@ -4699,9 +4741,18 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
 
 #if !defined(AK_OS_MACOS)
     track_ctrl_tap(*event);
+#endif
+    if (is_mouse_press && isVisible() && (widget == this || isAncestorOf(widget))) {
+        auto& mouse_event = static_cast<QMouseEvent&>(*event);
+        auto overlay_pos = widget->mapTo(this, mouse_event.position().toPoint());
+        if (mouse_event.button() == Qt::RightButton && is_dead_space_for_right_click(overlay_pos)) {
+            close();
+            event->accept();
+            return true;
+        }
+    }
     if (!is_key_event)
         return false;
-#endif
 
     auto& key_event = static_cast<QKeyEvent&>(*event);
     auto modifiers = key_event.modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);

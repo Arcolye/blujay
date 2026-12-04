@@ -274,6 +274,24 @@ void Tab::initialize(Optional<u64> hub_view_id)
         m_compositor_layers = layers;
     };
 
+    // Blujay: Right-clicking non-interactive page dead space opens the overlay instead of the page context menu;
+    //         links, images, media, text/selections, inputs, buttons, non-arrow cursors, and Shift+right-click keep
+    //         the usual context menu.
+    view().on_request_context_menu = [this](WebView::ContextMenuRequest const& request) {
+        if (!m_window || m_window->current_tab() != this)
+            return false;
+        if (QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier))
+            return false;
+        if (!BlujayOverlay::should_open_for_context_menu(request, view().cursor().shape()))
+            return false;
+        if (auto* overlay = m_window->blujay_overlay()) {
+            if (!overlay->is_open())
+                overlay->open();
+            return true;
+        }
+        return false;
+    };
+
     recreate_location_edit_icons();
     update_chrome_style();
 

@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/CharacterTypes.h>
 #include <AK/JsonObjectSerializer.h>
 #include <AK/JsonValue.h>
 #include <AK/Math.h>
@@ -1310,10 +1311,76 @@ Optional<URL::URL> PageClient::generate_text_fragment_url(u64 generation_id)
     return Web::HTML::generate_text_fragment_url(*document, **range, document->url());
 }
 
+static bool is_interactive_aria_role(StringView role)
+{
+    return role.is_one_of_ignoring_ascii_case(
+        "button"sv,
+        "checkbox"sv,
+        "combobox"sv,
+        "link"sv,
+        "listbox"sv,
+        "menuitem"sv,
+        "menuitemcheckbox"sv,
+        "menuitemradio"sv,
+        "option"sv,
+        "radio"sv,
+        "searchbox"sv,
+        "slider"sv,
+        "spinbutton"sv,
+        "switch"sv,
+        "tab"sv,
+        "textbox"sv,
+        "treeitem"sv);
+}
+
+static bool is_interactive_context_menu_target(Web::Page& page)
+{
+    auto hovered_node_for = [](GC::Ptr<Web::HTML::LocalNavigable> navigable) -> Web::DOM::Node const* {
+        if (!navigable)
+            return nullptr;
+        auto document = navigable->active_document();
+        return document ? document->hovered_node() : nullptr;
+    };
+
+    auto const* target = hovered_node_for(page.hosted_focused_navigable());
+    if (!target && page.has_local_traversable())
+        target = hovered_node_for(page.local_traversable());
+    if (!target)
+        return false;
+
+    for (auto const* node = target; node; node = node->parent_or_shadow_host_node()) {
+        if (node->is_editable_or_editing_host())
+            return true;
+        if (auto const* element = as_if<Web::DOM::Element>(*node)) {
+            if (element->is_html_element()) {
+                if (first_is_one_of(element->local_name(),
+                        "button"_utf16_fly_string,
+                        "input"_utf16_fly_string,
+                        "select"_utf16_fly_string,
+                        "textarea"_utf16_fly_string,
+                        "option"_utf16_fly_string,
+                        "label"_utf16_fly_string,
+                        "summary"_utf16_fly_string)) {
+                    return true;
+                }
+            }
+            if (auto role_attr = element->attribute("role"_utf16_fly_string); role_attr.has_value()) {
+                auto role_utf8 = role_attr->to_utf8();
+                for (auto token : role_utf8.bytes_as_string_view().split_view_if(is_ascii_space)) {
+                    if (is_interactive_aria_role(token))
+                        return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 void PageClient::page_did_request_context_menu(Web::HTML::CrossProcessId local_root_id, Web::CSSPixelPoint content_position, Web::ContextMenuForInputEventsTarget for_input_events_target, Optional<Utf16String> misspelled_word, GC::Ptr<Web::DOM::Range> selected_text_range)
 {
     auto text_fragment_generation_id = prepare_text_fragment_generation(selected_text_range);
-    client().async_did_request_context_menu(m_id, local_root_id, page().css_to_device_point(content_position).to_type<int>(), for_input_events_target, move(misspelled_word), text_fragment_generation_id);
+    auto is_interactive = is_interactive_context_menu_target(page());
+    client().async_did_request_context_menu(m_id, local_root_id, page().css_to_device_point(content_position).to_type<int>(), for_input_events_target, is_interactive, move(misspelled_word), text_fragment_generation_id);
 }
 
 void PageClient::page_did_request_spelling_menu_action_for_testing(Web::SpellingMenuActionForTesting action, u32 guess_index)

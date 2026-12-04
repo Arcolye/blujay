@@ -5,6 +5,7 @@
  */
 
 #include <LibTest/TestCase.h>
+#include <LibWebView/ContextMenuRequest.h>
 #include <UI/Qt/BlujayOverlay.h>
 
 #include <QColor>
@@ -65,4 +66,65 @@ TEST_CASE(blur_handles_tiny_images_and_large_radius)
     BlujayOverlay::blur_backdrop_image(tiny, 10);
     EXPECT_EQ(tiny.size(), QSize(3, 2));
     EXPECT(qRed(tiny.pixel(0, 0)) > 20 && qRed(tiny.pixel(0, 0)) < 200);
+}
+
+TEST_CASE(context_menu_opens_overlay_only_for_page_dead_space)
+{
+    auto make_link_navigation = []() {
+        return Web::HTML::PreparedNavigationDescriptor {
+            .url = {},
+            .document_resource = {},
+            .history_handling = Web::Bindings::NavigationHistoryBehavior::Auto,
+            .navigation_api_state = {},
+            .referrer_policy = Web::ReferrerPolicy::ReferrerPolicy::EmptyString,
+            .user_involvement = Web::HTML::UserNavigationInvolvement::Activation,
+            .navigation_id = {},
+            .initial_insertion = Web::HTML::InitialInsertion::No,
+            .csp_navigation_type = Web::ContentSecurityPolicy::Directives::NavigationType::Other,
+            .source_snapshot_params = {},
+            .initiator_origin_snapshot = URL::Origin::create_opaque(),
+            .initiator_base_url_snapshot = {},
+        };
+    };
+
+    WebView::ContextMenuRequest page_request;
+    page_request.kind = WebView::ContextMenuKind::Page;
+    EXPECT(BlujayOverlay::should_open_for_context_menu(page_request, Qt::ArrowCursor));
+    EXPECT(!BlujayOverlay::should_open_for_context_menu(page_request, Qt::PointingHandCursor));
+    EXPECT(!BlujayOverlay::should_open_for_context_menu(page_request, Qt::IBeamCursor));
+    EXPECT(!BlujayOverlay::should_open_for_context_menu(page_request, Qt::OpenHandCursor));
+    EXPECT(!BlujayOverlay::should_open_for_context_menu(page_request, Qt::CrossCursor));
+
+    WebView::ContextMenuRequest selected_text_request;
+    selected_text_request.kind = WebView::ContextMenuKind::Page;
+    selected_text_request.selected_text = "hello"_string;
+    EXPECT(!BlujayOverlay::should_open_for_context_menu(selected_text_request, Qt::ArrowCursor));
+
+    WebView::ContextMenuRequest interactive_page_request;
+    interactive_page_request.kind = WebView::ContextMenuKind::Page;
+    interactive_page_request.is_interactive = true;
+    EXPECT(!BlujayOverlay::should_open_for_context_menu(interactive_page_request, Qt::ArrowCursor));
+
+    WebView::ContextMenuRequest editable_page_request;
+    editable_page_request.kind = WebView::ContextMenuKind::Page;
+    editable_page_request.is_editable = true;
+    EXPECT(!BlujayOverlay::should_open_for_context_menu(editable_page_request, Qt::ArrowCursor));
+
+    WebView::ContextMenuRequest image_request;
+    image_request.kind = WebView::ContextMenuKind::Image;
+    EXPECT(!BlujayOverlay::should_open_for_context_menu(image_request, Qt::ArrowCursor));
+
+    WebView::ContextMenuRequest media_request;
+    media_request.kind = WebView::ContextMenuKind::Media;
+    EXPECT(!BlujayOverlay::should_open_for_context_menu(media_request, Qt::ArrowCursor));
+
+    WebView::ContextMenuRequest link_request;
+    link_request.kind = WebView::ContextMenuKind::Link;
+    link_request.link_navigation = make_link_navigation();
+    EXPECT(!BlujayOverlay::should_open_for_context_menu(link_request, Qt::ArrowCursor));
+
+    WebView::ContextMenuRequest linked_image_request;
+    linked_image_request.kind = WebView::ContextMenuKind::Image;
+    linked_image_request.link_navigation = make_link_navigation();
+    EXPECT(!BlujayOverlay::should_open_for_context_menu(linked_image_request, Qt::ArrowCursor));
 }

@@ -41,6 +41,7 @@ class QToolButton;
 
 namespace WebView {
 struct AutocompleteSuggestion;
+struct ContextMenuRequest;
 }
 
 namespace Ladybird {
@@ -120,6 +121,8 @@ public:
     // A key that toggles the overlay by itself. Blujay hears a modifier tap on its own (left Ctrl on Linux, Command on
     // macOS), and a key remapper such as keyd can still send F18 instead.
     static bool is_toggle_key(QKeyEvent const&);
+    // Whether right-clicking the page should open the overlay instead of the standard context menu.
+    static bool should_open_for_context_menu(WebView::ContextMenuRequest const&, Qt::CursorShape = Qt::ArrowCursor);
     // Applies a clamped 3-pass separable box blur in place to an RGB32 backdrop image.
     static void blur_backdrop_image(QImage&, int radius);
 
@@ -206,6 +209,7 @@ private:
     void handle_item_clicked(Pane, QListWidgetItem&, QPoint click_pos);
     void handle_item_double_clicked(Pane, QListWidgetItem&);
     void handle_middle_click(Pane, QListWidgetItem&);
+    bool is_dead_space_for_right_click(QPoint const& overlay_pos) const;
     void navigate_to(URL::URL const&, bool in_new_tab);
     void open_shelf_url(URL::URL const&, bool force_new_trail);
     void open_shelf_folder_all(String const& folder_id);

@@ -690,6 +690,9 @@ void RemoteView::update_view_actions()
 
 void RemoteView::did_request_context_menu(WebView::ContextMenuRequest const& request)
 {
+    if (on_request_context_menu && on_request_context_menu(request))
+        return;
+
     // NB: The menu has to outlive this call, since the view may show it later.
     m_context_menu = create_context_menu(*this, request);
     show_context_menu(*m_context_menu, request.widget_position);

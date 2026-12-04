@@ -5860,7 +5860,7 @@ void ViewImplementation::prepare_inspect_element(Gfx::IntPoint content_position)
     page().async_get_node_id_at_position(request_id, { content_position.x(), content_position.y() });
 }
 
-void ViewImplementation::did_request_page_context_menu(Badge<WebContentPage>, WebContentPage& requesting_page, Gfx::IntPoint content_position, Web::ContextMenuForInputEventsTarget for_input_events_target, Optional<Utf16String> misspelled_word, Optional<u64> text_fragment_generation_id)
+void ViewImplementation::did_request_page_context_menu(Badge<WebContentPage>, WebContentPage& requesting_page, Gfx::IntPoint content_position, Web::ContextMenuForInputEventsTarget for_input_events_target, bool is_interactive, Optional<Utf16String> misspelled_word, Optional<u64> text_fragment_generation_id)
 {
     request_text_fragment_url(text_fragment_generation_id);
     prepare_inspect_element(content_position);
@@ -5870,20 +5870,21 @@ void ViewImplementation::did_request_page_context_menu(Badge<WebContentPage>, We
     auto weak_this = make_weak_ptr();
     auto makes_link_to_highlight = text_fragment_generation_id.has_value();
     // NB: The menu lists the guesses for a misspelled word, so it waits for them.
-    update_context_menu_misspelling(move(misspelled_word), [weak_this, request_id, content_position, for_input_events_target, makes_link_to_highlight] {
+    update_context_menu_misspelling(move(misspelled_word), [weak_this, request_id, content_position, for_input_events_target, is_interactive, makes_link_to_highlight] {
         if (!weak_this || request_id != weak_this->m_context_menu_request_id)
             return;
-        weak_this->request_context_menu_dictionary_lookup([weak_this, request_id, content_position, for_input_events_target, makes_link_to_highlight](auto const& lookup) {
+        weak_this->request_context_menu_dictionary_lookup([weak_this, request_id, content_position, for_input_events_target, is_interactive, makes_link_to_highlight](auto const& lookup) {
             if (!weak_this || request_id != weak_this->m_context_menu_request_id)
                 return;
 
-            auto open_menu = [weak_this, request_id, content_position, for_input_events_target, lookup, makes_link_to_highlight](Optional<String> selected_text) {
+            auto open_menu = [weak_this, request_id, content_position, for_input_events_target, is_interactive, lookup, makes_link_to_highlight](Optional<String> selected_text) {
                 if (!weak_this || request_id != weak_this->m_context_menu_request_id)
                     return;
 
                 ContextMenuRequest request;
                 request.kind = ContextMenuKind::Page;
                 request.is_editable = for_input_events_target == Web::ContextMenuForInputEventsTarget::Yes;
+                request.is_interactive = is_interactive;
                 request.selected_text = move(selected_text);
                 request.dictionary_lookup = lookup;
                 if (lookup.has_value() && weak_this->on_request_dictionary_lookup)

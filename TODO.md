@@ -15,8 +15,10 @@ Arc features we don't have yet, by effort.
 - [x] **Copy URL** (Ctrl+Shift+C): a key that copies the current page's URL, with a brief "Copied" toast
 - [x] **Media in the overlay** (`m`): the list marks tabs that are playing or muted, and `m` mutes or unmutes the selected one
 - [x] **Downloads** (`j`): opens `about:downloads`, as Ctrl+J does in other browsers (a key rather than a button)
-- [ ] **Renaming tabs**: give a tab your own title in the overlay list
+- [x] **Renaming tabs**: give a tab your own title in the overlay list
 - [ ] Remove irrelevant Ladybug settings
+- [ ] Use SVG from worktree (may need to recreate it from original white background image)
+
 
 ## Medium: real features, but self-contained
 
@@ -36,7 +38,12 @@ Arc features we don't have yet, by effort.
 
 ## Ideas: parked, still thinking
 
-- [ ] **Nested tabs**: tabs opened from links become children of the tab they came from, indented in the overlay list; Ctrl+T tabs are top-level. Benefits, challenges and open questions in [ideas/nested-tabs.md](ideas/nested-tabs.md)
+- [x] **Nested tabs**: tabs opened from links become children of the tab they came from, indented in the overlay list; Ctrl+T tabs are top-level. Benefits, challenges and open questions in [ideas/nested-tabs.md](ideas/nested-tabs.md)
+- [ ] Get rid of "Hold"? If you want something to stay for a few days to a week, it can stay on the desk. Otherwise move it to the shelf. That's what a shelf is for. Then remove it.
+- [ ] Position the "forked" pill where where the link (if any) was clicked, not center top. 
+- [ ] Need more mouse controls on the overlay: right click context menus, new tab, ...
+- [ ] Togglable content mode (reader mode, zen mode): small local llm finds the primary content in a webpage and renders it simple and large.
+- [ ]  
 
 ## Free thanks to Hyprland
 

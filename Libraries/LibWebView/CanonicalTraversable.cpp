@@ -1125,8 +1125,9 @@ static Optional<i32> used_step_at_delta(TraversableSessionHistory const& session
 void CanonicalTraversable::traverse_the_history_by_delta(int delta, CheckForCancelation check_for_cancelation, Function<void()> on_ready)
 {
     // INTEROP: A press while a traversal from the browser's UI is applying supersedes it, and counts from the step
-    //          that traversal was to reach, as in Chromium.
-    if (auto* operation = ongoing_browser_history_traversal()) {
+    //          that traversal was to reach, as in Chromium. Once the traversal has started unloading/activating
+    //          documents in WebContent, let it finish committing and queue this traversal right behind it instead.
+    if (auto* operation = ongoing_browser_history_traversal(); operation && !(operation->algorithm && operation->algorithm->has_begun_applying_continuations())) {
         auto target_step = used_step_at_delta(m_session_history, operation->browser_traversal().target_step, delta);
         if (!target_step.has_value()) {
             if (on_ready)
@@ -1156,7 +1157,7 @@ void CanonicalTraversable::traverse_the_history_by_delta(int delta, CheckForCanc
 
 void CanonicalTraversable::traverse_the_history_to_step(i32 step, CheckForCancelation check_for_cancelation, Function<void()> on_ready)
 {
-    if (auto* operation = ongoing_browser_history_traversal()) {
+    if (auto* operation = ongoing_browser_history_traversal(); operation && !(operation->algorithm && operation->algorithm->has_begun_applying_continuations())) {
         if (!m_session_history.used_steps().contains_slow(step)) {
             if (on_ready)
                 on_ready();

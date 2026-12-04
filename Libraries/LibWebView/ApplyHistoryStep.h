@@ -149,6 +149,9 @@ public:
 
     // The step this run committed as the current session history step, if it was the run that committed.
     Optional<i32> committed_step() const { return m_committed_step; }
+    // Once a continuation has started unloading/activating documents in WebContent, abandoning this run would leave
+    // the UI process out of sync with the document WebContent just activated.
+    bool has_begun_applying_continuations() const { return m_continuation_being_applied != nullptr || m_completed_change_jobs > 0; }
 
     HistoryOperation& operation() const { return m_operation; }
     Web::HTML::UserNavigationInvolvement user_involvement() const { return m_user_involvement; }

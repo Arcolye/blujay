@@ -203,21 +203,25 @@ private:
     BlujayOverlayColors m_colors;
 };
 
-// Column header for Desk and Shelf panes, showing title, count pill, subtitle, and active-pane accent underline.
+// Column header for Desk and Shelf panes: tracked title (or interactive Desk folder breadcrumb),
+// right-aligned ghost action (+ Trail / + Folder), and a unified full-width baseline with an active accent bar.
 class PaneHeaderWidget final : public QWidget {
 public:
     AK_ALLOC_WITH_KMALLOC;
-    explicit PaneHeaderWidget(QString title, QString subtitle, int left_inset, QWidget* parent = nullptr)
+    explicit PaneHeaderWidget(QString title, int left_inset, QWidget* parent = nullptr)
         : QWidget(parent)
         , m_title(title)
-        , m_subtitle(subtitle)
         , m_left_inset(left_inset)
     {
         setFixedHeight(36);
+        setMouseTracking(true);
         setCursor(Qt::PointingHandCursor);
     }
 
     Function<void()> on_clicked;
+    Function<void()> on_back_clicked;
+    Function<void()> on_scope_clicked;
+    Function<void()> on_action_clicked;
 
     void set_active(bool active)
     {
@@ -227,19 +231,28 @@ public:
         update();
     }
 
-    void set_count(int count)
+    void set_scope_title(QString const& title)
     {
-        if (m_count == count)
+        if (m_scope_title == title)
             return;
-        m_count = count;
+        m_scope_title = title;
         update();
     }
 
-    void set_subtitle(QString subtitle)
+    void set_editing_scope(bool editing)
     {
-        if (m_subtitle == subtitle)
+        if (m_editing_scope == editing)
             return;
-        m_subtitle = subtitle;
+        m_editing_scope = editing;
+        update();
+    }
+
+    void set_action(QString const& label, QString const& tooltip)
+    {
+        if (m_action_label == label && m_action_tooltip == tooltip)
+            return;
+        m_action_label = label;
+        m_action_tooltip = tooltip;
         update();
     }
 
@@ -249,13 +262,73 @@ public:
         update();
     }
 
+    QRect scope_edit_rect() const
+    {
+        auto layout = compute_layout();
+        if (!layout.scope_rect.isValid())
+            return {};
+        int left = layout.scope_text_left - 4;
+        int right = layout.action_rect.isValid() ? layout.action_rect.left() - 10 : width() - 6;
+        int w = max(160, right - left);
+        return QRect(left, 4, w, height() - 10);
+    }
+
 protected:
+    virtual void mouseMoveEvent(QMouseEvent* event) override
+    {
+        auto region = hit_test(event->pos());
+        if (region != m_hovered_region) {
+            m_hovered_region = region;
+            update_tooltip_for(region);
+            update();
+        }
+        QWidget::mouseMoveEvent(event);
+    }
+
+    virtual void leaveEvent(QEvent* event) override
+    {
+        if (m_hovered_region != HitRegion::None) {
+            m_hovered_region = HitRegion::None;
+            setToolTip({});
+            update();
+        }
+        QWidget::leaveEvent(event);
+    }
+
     virtual void mousePressEvent(QMouseEvent* event) override
     {
-        if (event->button() == Qt::LeftButton && on_clicked) {
-            on_clicked();
-            event->accept();
-            return;
+        if (event->button() == Qt::LeftButton) {
+            switch (hit_test(event->pos())) {
+            case HitRegion::Action:
+                if (on_action_clicked) {
+                    on_action_clicked();
+                    event->accept();
+                    return;
+                }
+                break;
+            case HitRegion::Back:
+                if (on_back_clicked) {
+                    on_back_clicked();
+                    event->accept();
+                    return;
+                }
+                break;
+            case HitRegion::Scope:
+                if (on_scope_clicked) {
+                    on_scope_clicked();
+                    event->accept();
+                    return;
+                }
+                break;
+            case HitRegion::Header:
+            case HitRegion::None:
+                if (on_clicked) {
+                    on_clicked();
+                    event->accept();
+                    return;
+                }
+                break;
+            }
         }
         QWidget::mousePressEvent(event);
     }
@@ -265,63 +338,267 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
 
-        QRect band = rect().adjusted(m_left_inset, 2, -6, -4);
+        auto layout = compute_layout();
+        auto hover_fill = m_colors.hover;
+        hover_fill.setAlphaF(hover_fill.alphaF() * (m_colors.is_dark ? 0.78 : 0.88));
 
-        QFont title_font = font();
-        title_font.setPixelSize(11);
-        title_font.setWeight(QFont::Bold);
-        title_font.setLetterSpacing(QFont::AbsoluteSpacing, 1.3);
-        QFontMetrics title_metrics(title_font);
-
+        auto title_font = make_title_font();
         auto upper = m_title.toUpper();
-        int title_w = title_metrics.horizontalAdvance(upper);
-        painter.setFont(title_font);
-        painter.setPen(m_active ? m_colors.accent : m_colors.muted_text);
-        painter.drawText(QRect(band.left(), band.top(), title_w + 4, band.height()), Qt::AlignVCenter | Qt::AlignLeft, upper);
 
-        int x = band.left() + title_w + 10;
+        qreal accent_bar_left = m_left_inset;
+        qreal accent_bar_right = m_left_inset;
 
-        if (m_count > 0) {
-            auto count_text = QString::number(m_count);
-            QFont count_font = font();
-            count_font.setPixelSize(10);
-            count_font.setWeight(QFont::DemiBold);
-            QFontMetrics cm(count_font);
-            int pill_w = max(20, cm.horizontalAdvance(count_text) + 10);
-            int pill_h = 16;
-            QRectF pill(x, band.center().y() - pill_h / 2.0, pill_w, pill_h);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(m_active ? with_alpha(m_colors.accent, 0.18) : with_alpha(m_colors.text, m_colors.is_dark ? 0.08 : 0.07));
-            painter.drawRoundedRect(pill, pill_h / 2.0, pill_h / 2.0);
-            painter.setFont(count_font);
-            painter.setPen(m_active ? m_colors.accent : m_colors.muted_text);
-            painter.drawText(pill, Qt::AlignCenter, count_text);
-            x = static_cast<int>(pill.right()) + 10;
+        if (m_scope_title.isEmpty()) {
+            auto title_color = m_active
+                ? m_colors.accent
+                : (m_hovered_region == HitRegion::Header ? with_alpha(m_colors.text, 0.86) : m_colors.muted_text);
+            painter.setFont(title_font);
+            painter.setPen(title_color);
+            painter.drawText(layout.title_rect, Qt::AlignVCenter | Qt::AlignLeft, upper);
+            accent_bar_left = layout.title_rect.left();
+            accent_bar_right = layout.title_rect.right();
+        } else {
+            // Back breadcrumb: ‹ DESK
+            bool back_hovered = m_hovered_region == HitRegion::Back;
+            if (back_hovered) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(hover_fill);
+                painter.drawRoundedRect(layout.back_rect, 6.0, 6.0);
+            }
+            auto back_color = back_hovered ? m_colors.text : m_colors.muted_text;
+            QPointF back_chev(layout.back_rect.left() + 8.0, layout.back_rect.center().y() + 0.5);
+            painter.setPen(QPen(back_color, 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter.drawLine(QPointF(back_chev.x() + 2.2, back_chev.y() - 3.6), QPointF(back_chev.x() - 1.8, back_chev.y()));
+            painter.drawLine(QPointF(back_chev.x() - 1.8, back_chev.y()), QPointF(back_chev.x() + 2.2, back_chev.y() + 3.6));
+
+            painter.setFont(title_font);
+            painter.setPen(back_color);
+            painter.drawText(layout.back_rect.adjusted(15, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft, upper);
+
+            // Subtle › separator between DESK and scoped folder title.
+            QPointF sep(layout.separator_x, layout.band.center().y() + 0.5);
+            painter.setPen(QPen(with_alpha(m_colors.guide, 0.72), 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter.drawLine(QPointF(sep.x() - 1.8, sep.y() - 3.2), QPointF(sep.x() + 1.8, sep.y()));
+            painter.drawLine(QPointF(sep.x() + 1.8, sep.y()), QPointF(sep.x() - 1.8, sep.y() + 3.2));
+
+            // Scoped folder pill (click to rename in place).
+            if (layout.scope_rect.isValid()) {
+                bool scope_hovered = m_hovered_region == HitRegion::Scope && !m_editing_scope;
+                if (scope_hovered) {
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(hover_fill);
+                    painter.drawRoundedRect(layout.scope_rect, 6.0, 6.0);
+                }
+
+                // Crisp mini vector folder glyph.
+                auto folder_color = m_active ? m_colors.accent : m_colors.muted_text;
+                qreal fx = layout.scope_rect.left() + 6.0;
+                qreal fy = layout.scope_rect.center().y();
+                QPainterPath folder;
+                folder.moveTo(fx, fy - 3.2);
+                folder.quadTo(fx, fy - 4.4, fx + 1.2, fy - 4.4);
+                folder.lineTo(fx + 4.4, fy - 4.4);
+                folder.lineTo(fx + 5.7, fy - 2.8);
+                folder.lineTo(fx + 10.8, fy - 2.8);
+                folder.quadTo(fx + 12.0, fy - 2.8, fx + 12.0, fy - 1.6);
+                folder.lineTo(fx + 12.0, fy + 3.4);
+                folder.quadTo(fx + 12.0, fy + 4.6, fx + 10.8, fy + 4.6);
+                folder.lineTo(fx + 1.2, fy + 4.6);
+                folder.quadTo(fx, fy + 4.6, fx, fy + 3.4);
+                folder.closeSubpath();
+                painter.setPen(QPen(folder_color, 1.25, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter.setBrush(with_alpha(folder_color, 0.16));
+                painter.drawPath(folder);
+
+                if (!m_editing_scope) {
+                    auto scope_font = make_scope_font();
+                    QFontMetrics sm(scope_font);
+                    int text_right = layout.scope_rect.right() - (scope_hovered ? 20 : 6);
+                    auto elided = sm.elidedText(m_scope_title, Qt::ElideRight, max(0, text_right - layout.scope_text_left));
+                    painter.setFont(scope_font);
+                    painter.setPen(m_active ? m_colors.text : m_colors.muted_text);
+                    painter.drawText(QRect(layout.scope_text_left, layout.scope_rect.top(), max(0, text_right - layout.scope_text_left), layout.scope_rect.height()), Qt::AlignVCenter | Qt::AlignLeft, elided);
+
+                    if (scope_hovered) {
+                        // Subtle vector edit pencil revealed on hover.
+                        qreal px = layout.scope_rect.right() - 12.5;
+                        qreal py = layout.scope_rect.center().y() + 0.5;
+                        painter.setPen(QPen(m_colors.muted_text, 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                        painter.drawLine(QPointF(px - 3.0, py + 3.0), QPointF(px + 2.8, py - 2.8));
+                        painter.drawLine(QPointF(px - 3.2, py + 3.2), QPointF(px - 1.2, py + 2.6));
+                    }
+                }
+
+                accent_bar_left = layout.scope_rect.left() + 4.0;
+                accent_bar_right = layout.scope_rect.right() - 4.0;
+            }
         }
 
-        if (!m_subtitle.isEmpty() && x < band.right() - 40) {
-            QFont sub_font = font();
-            sub_font.setPixelSize(11);
-            sub_font.setWeight(QFont::Normal);
-            QFontMetrics sm(sub_font);
-            auto elided = sm.elidedText(m_subtitle, Qt::ElideRight, band.right() - x);
-            painter.setFont(sub_font);
-            painter.setPen(with_alpha(m_colors.muted_text, 0.78));
-            painter.drawText(QRect(x, band.top(), band.right() - x, band.height()), Qt::AlignVCenter | Qt::AlignLeft, elided);
+        // Right-aligned quiet ghost action (+ Trail / + Folder) integrated above the full-width baseline.
+        if (layout.action_rect.isValid()) {
+            bool action_hovered = m_hovered_region == HitRegion::Action;
+            if (action_hovered) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(hover_fill);
+                painter.drawRoundedRect(layout.action_rect, 6.5, 6.5);
+            }
+
+            auto plus_color = action_hovered
+                ? m_colors.accent
+                : (m_active ? with_alpha(m_colors.accent, 0.82) : with_alpha(m_colors.muted_text, 0.72));
+            QPointF plus_center(layout.action_rect.left() + 11.5, layout.action_rect.center().y() + 0.5);
+            painter.setPen(QPen(plus_color, 1.45, Qt::SolidLine, Qt::RoundCap));
+            painter.drawLine(QPointF(plus_center.x() - 3.5, plus_center.y()), QPointF(plus_center.x() + 3.5, plus_center.y()));
+            painter.drawLine(QPointF(plus_center.x(), plus_center.y() - 3.5), QPointF(plus_center.x(), plus_center.y() + 3.5));
+
+            auto action_font = make_action_font();
+            painter.setFont(action_font);
+            painter.setPen(action_hovered ? m_colors.text : with_alpha(m_colors.muted_text, m_active ? 0.90 : 0.75));
+            painter.drawText(layout.action_rect.adjusted(20, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft, m_action_label);
         }
 
-        // Crisp hairline underline; accent-colored on the active pane.
+        // Unified full-width baseline hairline spanning the exact column pill width.
         qreal line_y = height() - 1.5;
-        painter.setPen(QPen(m_active ? with_alpha(m_colors.accent, 0.75) : with_alpha(m_colors.guide, 0.24), m_active ? 2.0 : 1.0));
-        painter.drawLine(QPointF(m_left_inset, line_y), QPointF(width() - 6.0, line_y));
+        qreal line_right = width() - 4.0;
+        qreal hairline_alpha = (!m_active && m_hovered_region == HitRegion::Header) ? 0.42 : 0.24;
+        painter.setPen(QPen(with_alpha(m_colors.guide, hairline_alpha), 1.0));
+        painter.drawLine(QPointF(m_left_inset, line_y), QPointF(line_right, line_y));
+
+        // Crisp 2px rounded accent indicator bar anchored cleanly beneath the active pane's title or scoped folder.
+        if (m_active && accent_bar_right > accent_bar_left) {
+            painter.setPen(QPen(m_colors.accent, 2.0, Qt::SolidLine, Qt::RoundCap));
+            painter.drawLine(QPointF(accent_bar_left, line_y), QPointF(min(line_right, accent_bar_right), line_y));
+        }
     }
 
 private:
+    enum class HitRegion : u8 {
+        None,
+        Header,
+        Back,
+        Scope,
+        Action,
+    };
+
+    struct Layout {
+        QRect band;
+        QRect title_rect;
+        QRect back_rect;
+        int separator_x { 0 };
+        QRect scope_rect;
+        int scope_text_left { 0 };
+        QRect action_rect;
+    };
+
+    QFont make_title_font() const
+    {
+        QFont f = font();
+        f.setPixelSize(11);
+        f.setWeight(QFont::Bold);
+        f.setLetterSpacing(QFont::AbsoluteSpacing, 1.35);
+        return f;
+    }
+
+    QFont make_scope_font() const
+    {
+        QFont f = font();
+        f.setPixelSize(12);
+        f.setWeight(QFont::DemiBold);
+        return f;
+    }
+
+    QFont make_action_font() const
+    {
+        QFont f = font();
+        f.setPixelSize(11);
+        f.setWeight(QFont::DemiBold);
+        return f;
+    }
+
+    Layout compute_layout() const
+    {
+        Layout l;
+        l.band = rect().adjusted(m_left_inset, 2, -4, -4);
+        int cy = l.band.center().y();
+
+        int right_limit = l.band.right();
+        if (!m_action_label.isEmpty()) {
+            QFontMetrics am(make_action_font());
+            int action_w = 20 + am.horizontalAdvance(m_action_label) + 9;
+            int action_h = 24;
+            l.action_rect = QRect(l.band.right() - action_w, cy - action_h / 2, action_w, action_h);
+            right_limit = l.action_rect.left() - 8;
+        }
+
+        QFontMetrics tm(make_title_font());
+        int title_w = tm.horizontalAdvance(m_title.toUpper());
+
+        if (m_scope_title.isEmpty()) {
+            l.title_rect = QRect(l.band.left(), l.band.top(), min(title_w + 2, max(0, right_limit - l.band.left())), l.band.height());
+        } else {
+            int back_h = 24;
+            int back_w = 15 + title_w + 7;
+            l.back_rect = QRect(l.band.left() - 4, cy - back_h / 2, back_w, back_h);
+            l.separator_x = l.back_rect.right() + 7;
+
+            int scope_left = l.separator_x + 7;
+            int max_scope_w = right_limit - scope_left;
+            if (max_scope_w > 32) {
+                QFontMetrics sm(make_scope_font());
+                int natural_w = 23 + sm.horizontalAdvance(m_scope_title) + 22;
+                int scope_w = min(natural_w, max_scope_w);
+                l.scope_rect = QRect(scope_left, cy - back_h / 2, scope_w, back_h);
+                l.scope_text_left = scope_left + 23;
+            }
+        }
+        return l;
+    }
+
+    HitRegion hit_test(QPoint const& pos) const
+    {
+        auto layout = compute_layout();
+        if (layout.action_rect.isValid() && layout.action_rect.contains(pos))
+            return HitRegion::Action;
+        if (!m_scope_title.isEmpty()) {
+            if (layout.back_rect.isValid() && layout.back_rect.contains(pos))
+                return HitRegion::Back;
+            if (layout.scope_rect.isValid() && layout.scope_rect.contains(pos))
+                return HitRegion::Scope;
+        }
+        if (rect().contains(pos))
+            return HitRegion::Header;
+        return HitRegion::None;
+    }
+
+    void update_tooltip_for(HitRegion region)
+    {
+        switch (region) {
+        case HitRegion::Action:
+            setToolTip(m_action_tooltip);
+            break;
+        case HitRegion::Back:
+            setToolTip(tr("Back to all Desk trails (← or Backspace)"));
+            break;
+        case HitRegion::Scope:
+            setToolTip(tr("Click to rename this Desk folder"));
+            break;
+        case HitRegion::Header:
+            setToolTip(m_active ? QString {} : tr("Switch to %1 (Tab)").arg(m_title));
+            break;
+        case HitRegion::None:
+            setToolTip({});
+            break;
+        }
+    }
+
     QString m_title;
-    QString m_subtitle;
+    QString m_scope_title;
+    QString m_action_label;
+    QString m_action_tooltip;
     int m_left_inset { 0 };
-    int m_count { 0 };
     bool m_active { false };
+    bool m_editing_scope { false };
+    HitRegion m_hovered_region { HitRegion::None };
     BlujayOverlayColors m_colors;
 };
 
@@ -1391,25 +1668,25 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     desk_layout->setContentsMargins(0, 0, 0, 0);
     desk_layout->setSpacing(6);
 
-    m_desk_header = new PaneHeaderWidget(tr("Desk"), tr("Recent trails"), LEFT_NUMBER_GUTTER_PX + 2, m_desk_column);
+    m_desk_header = new PaneHeaderWidget(tr("Desk"), LEFT_NUMBER_GUTTER_PX, m_desk_column);
     m_desk_header->on_clicked = [this] { set_active_pane(Pane::Desk); };
+    m_desk_header->on_back_clicked = [this] { step_out_of_task(); };
+    m_desk_header->on_scope_clicked = [this] {
+        if (!m_task_scope_folder_id.has_value() || !m_tab_tree.has_folder(*m_task_scope_folder_id))
+            return;
+        auto rect_in_header = m_desk_header->scope_edit_rect();
+        if (!rect_in_header.isValid())
+            return;
+        m_inline_edit_desk_folder_id = *m_task_scope_folder_id;
+        QRect target_rect(m_desk_header->mapTo(this, rect_in_header.topLeft()), rect_in_header.size());
+        m_desk_header->set_editing_scope(true);
+        start_in_place_edit(InlineEditKind::RenameDeskFolder, target_rect, display_title_for_desk_folder(*m_task_scope_folder_id));
+    };
+    m_desk_header->on_action_clicked = [this] {
+        set_active_pane(Pane::Desk, false);
+        start_editing(Mode::NewTab, false);
+    };
     desk_layout->addWidget(m_desk_header);
-
-    // Task breadcrumb bar, shown only when stepped into a Desk folder/task.
-    m_task_scope_bar = new QWidget(m_desk_column);
-    m_task_scope_bar->setObjectName("BlujayTaskScopeBar");
-    auto* task_bar_layout = new QHBoxLayout(m_task_scope_bar);
-    task_bar_layout->setContentsMargins(LEFT_NUMBER_GUTTER_PX + 2, 2, 6, 4);
-    task_bar_layout->setSpacing(8);
-    m_task_back_button = make_button(m_task_scope_bar, tr("← All trails"), tr("Step back out to all Desk trails (← or Backspace)"));
-    m_task_back_button->setObjectName("BlujayInlineActionButton");
-    m_task_scope_button = make_button(m_task_scope_bar, {}, tr("Click to rename this Desk folder"));
-    m_task_scope_button->setObjectName("BlujayTaskScopeButton");
-    task_bar_layout->addWidget(m_task_back_button);
-    task_bar_layout->addWidget(m_task_scope_button);
-    task_bar_layout->addStretch(1);
-    m_task_scope_bar->hide();
-    desk_layout->addWidget(m_task_scope_bar);
 
     m_desk_rows = new BlujayOverlayList(Pane::Desk, m_desk_column);
     m_desk_rows->setObjectName("BlujayRows");
@@ -1431,18 +1708,14 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     shelf_layout->setContentsMargins(0, 0, 0, 0);
     shelf_layout->setSpacing(6);
 
-    auto* shelf_header_row = new QWidget(m_shelf_column);
-    auto* shelf_header_layout = new QHBoxLayout(shelf_header_row);
-    shelf_header_layout->setContentsMargins(0, 0, 0, 0);
-    shelf_header_layout->setSpacing(6);
-
-    m_shelf_header = new PaneHeaderWidget(tr("Shelf"), tr("Grouped library"), SHELF_LEFT_GUTTER_PX + 4, shelf_header_row);
+    m_shelf_header = new PaneHeaderWidget(tr("Shelf"), SHELF_LEFT_GUTTER_PX, m_shelf_column);
     m_shelf_header->on_clicked = [this] { set_active_pane(Pane::Shelf); };
-    m_new_folder_button = make_button(shelf_header_row, tr("+ Folder"), tr("Create a new folder on the Shelf (G)"));
-    m_new_folder_button->setObjectName("BlujayInlineActionButton");
-    shelf_header_layout->addWidget(m_shelf_header, 1);
-    shelf_header_layout->addWidget(m_new_folder_button);
-    shelf_layout->addWidget(shelf_header_row);
+    m_shelf_header->on_action_clicked = [this] {
+        set_active_pane(Pane::Shelf, false);
+        m_inline_edit_parent_folder_id = current_shelf_target_folder_id();
+        start_inline_edit(InlineEditKind::NewShelfFolder, tr("New folder:"), {});
+    };
+    shelf_layout->addWidget(m_shelf_header);
 
     // Inline editor bar for creating Shelf folders or renaming Shelf items / Desk tasks.
     m_inline_edit_bar = new QWidget(m_shelf_column);
@@ -1516,21 +1789,6 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
         if (auto* tab = m_window.current_tab())
             tab->view().reload();
         close();
-    });
-    connect(m_task_back_button, &QToolButton::clicked, this, [this] { step_out_of_task(); });
-    connect(m_task_scope_button, &QToolButton::clicked, this, [this] {
-        if (!m_task_scope_folder_id.has_value() || !m_tab_tree.has_folder(*m_task_scope_folder_id))
-            return;
-        m_inline_edit_desk_folder_id = *m_task_scope_folder_id;
-        auto bar_pos = m_task_scope_button->mapTo(this, QPoint(0, 0));
-        auto bar_right = m_task_scope_bar->mapTo(this, QPoint(m_task_scope_bar->width() - 8, 0)).x();
-        QRect target_rect(bar_pos.x(), bar_pos.y() - 2, max(200, bar_right - bar_pos.x()), max(28, m_task_scope_button->height() + 4));
-        m_task_scope_button->hide();
-        start_in_place_edit(InlineEditKind::RenameDeskFolder, target_rect, display_title_for_desk_folder(*m_task_scope_folder_id));
-    });
-    connect(m_new_folder_button, &QToolButton::clicked, this, [this] {
-        m_inline_edit_parent_folder_id = current_shelf_target_folder_id();
-        start_inline_edit(InlineEditKind::NewShelfFolder, tr("New folder:"), {});
     });
     connect(history_button, &QToolButton::clicked, this, [this] { open_page("about:history"sv); });
     connect(bookmarks_button, &QToolButton::clicked, this, [this] { open_page("about:bookmarks"sv); });
@@ -1679,20 +1937,19 @@ void BlujayOverlay::update_pane_headers()
 
     m_desk_header->set_active(m_active_pane == Pane::Desk);
     m_shelf_header->set_active(m_active_pane == Pane::Shelf);
-    m_desk_header->set_count(m_desk_trail_count);
-    m_shelf_header->set_count(m_shelf_item_count);
 
     if (m_task_scope_folder_id.has_value() && !m_tab_tree.has_folder(*m_task_scope_folder_id))
         m_task_scope_folder_id.clear();
 
-    bool show_task_bar = !is_switcher && m_task_scope_folder_id.has_value();
-    m_task_scope_bar->setVisible(show_task_bar);
-    if (show_task_bar) {
-        m_task_scope_button->setText(tr("📁 %1  ✎").arg(display_title_for_desk_folder(*m_task_scope_folder_id)));
-        m_desk_header->set_subtitle(tr("Inside folder"));
+    if (!is_switcher && m_task_scope_folder_id.has_value()) {
+        auto folder_title = display_title_for_desk_folder(*m_task_scope_folder_id);
+        m_desk_header->set_scope_title(folder_title);
+        m_desk_header->set_action(tr("Trail"), tr("Start a new trail in “%1” (T)").arg(folder_title));
     } else {
-        m_desk_header->set_subtitle(tr("Recent trails"));
+        m_desk_header->set_scope_title({});
+        m_desk_header->set_action(tr("Trail"), tr("Start a new trail on the Desk (T)"));
     }
+    m_shelf_header->set_action(tr("Folder"), tr("Create a new folder on the Shelf (G)"));
 }
 
 void BlujayOverlay::query_history()
@@ -1986,12 +2243,6 @@ void BlujayOverlay::apply_theme()
         #BlujayNavButton:disabled { color: %7; }
         #BlujayFooterButton { font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 7px; color: %7; background: transparent; border: none; }
         #BlujayFooterButton:hover { background: %8; color: %3; }
-        #BlujayInlineActionButton { font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 7px;
-                                    color: %7; background: %9; border: 1px solid %10; }
-        #BlujayInlineActionButton:hover { background: %8; color: %3; border-color: %6; }
-        #BlujayTaskScopeButton { font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 7px;
-                                 color: %6; background: transparent; border: 1px solid transparent; }
-        #BlujayTaskScopeButton:hover { background: %8; border-color: %10; }
         #BlujayInlineEditBar { background: %9; border: 1px solid %10; border-radius: 9px; }
         #BlujayInlineEditLabel { font-size: 12px; font-weight: 600; color: %7; }
         #BlujayInlineEdit { font-size: 13px; padding: 4px 8px; border-radius: 6px;
@@ -2804,7 +3055,6 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
     auto shows_numbers = !is_filtering && !is_switcher && !m_is_editing;
     auto shows_tree = nested_tabs_enabled() && !is_filtering && !is_switcher;
     int tab_number = 0;
-    m_desk_trail_count = 0;
     auto live_tabs = all_window_tabs();
 
     auto ensure_section_header = [&](bool in_held_group) {
@@ -2877,8 +3127,6 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
             }
         }
 
-        if (is_collapsed)
-            m_desk_trail_count += static_cast<int>(folder_tabs.size());
         ensure_section_header(any_held);
 
         auto* item = new QListWidgetItem(title, m_desk_rows);
@@ -2913,7 +3161,6 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
         if (!matches(filter, display_title, url))
             return;
 
-        ++m_desk_trail_count;
         ensure_section_header(entry.is_held || tab->is_pinned());
 
         int audio_state = AUDIO_STATE_NONE;
@@ -3003,7 +3250,6 @@ void BlujayOverlay::rebuild_shelf_rows(bool is_switcher, bool is_filtering, QStr
 
     auto& store = Application::bookmark_store();
     auto const& root_items = store.root_items();
-    m_shelf_item_count = count_shelf_items(root_items);
 
     auto favicon_for_bookmark = [&](BookmarkItem::Bookmark const& bookmark) -> QIcon {
         if (bookmark.favicon_hash.has_value())
@@ -3989,10 +4235,9 @@ void BlujayOverlay::cancel_inline_edit()
     m_in_place_edit->hide();
     m_desk_delegate->set_editing_row(-1);
     m_shelf_delegate->set_editing_row(-1);
+    m_desk_header->set_editing_scope(false);
     m_desk_rows->viewport()->update();
     m_shelf_rows->viewport()->update();
-    if (m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id))
-        m_task_scope_button->show();
     update_hint();
     if (isVisible())
         reclaim_focus();

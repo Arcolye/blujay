@@ -301,8 +301,6 @@ private:
     Vector<ClosedTabParent> m_closed_tab_parents;
     // Collapsed Shelf folder IDs, persisted to BlujayShelfState.json.
     HashTable<String> m_collapsed_shelf_folders;
-    int m_desk_trail_count { 0 };
-    int m_shelf_item_count { 0 };
 
     // Inline editor state (new Shelf folder bar + floating in-place rename editor over rows/headers).
     InlineEditKind m_inline_edit_kind { InlineEditKind::None };
@@ -321,10 +319,6 @@ private:
     QWidget* m_shelf_column { nullptr };
     PaneHeaderWidget* m_desk_header { nullptr };
     PaneHeaderWidget* m_shelf_header { nullptr };
-    QWidget* m_task_scope_bar { nullptr };
-    QToolButton* m_task_back_button { nullptr };
-    QToolButton* m_task_scope_button { nullptr };
-    QToolButton* m_new_folder_button { nullptr };
     QWidget* m_inline_edit_bar { nullptr };
     QLabel* m_inline_edit_label { nullptr };
     QLineEdit* m_inline_edit { nullptr };

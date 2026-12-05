@@ -29,6 +29,7 @@ ladybird_test("TestFullscreenDebounce.cpp" UI/Qt
 set(TEST_SOURCES
     TestBackingStoreRelease.cpp
     TestBlujayHistoryTrail.cpp
+    TestBlujayMarkdown.cpp
     TestBlujayOverlayBlur.cpp
     TestBlujayTabTree.cpp
     TestBlujayTheme.cpp

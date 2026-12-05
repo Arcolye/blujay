@@ -18,6 +18,7 @@
 #include <UI/Qt/Application.h>
 #include <UI/Qt/BlujayHistoryTrail.h>
 #include <UI/Qt/BlujayKeymap.h>
+#include <UI/Qt/BlujayMarkdown.h>
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BookmarkStore.h>
 #include <UI/Qt/BrowserWindow.h>
@@ -37,6 +38,8 @@
 #include <QDragLeaveEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QFile>
+#include <QFileDialog>
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QImage>
@@ -2610,6 +2613,220 @@ void BlujayOverlay::copy_selected_url()
     copy_url(url);
 }
 
+static void append_markdown_node_at_depth(Vector<BlujayMarkdownNode>& roots, Vector<size_t>& path, size_t depth, BlujayMarkdownNode node)
+{
+    while (path.size() > depth)
+        path.take_last();
+    Vector<BlujayMarkdownNode>* target = &roots;
+    for (auto index : path)
+        target = &(*target)[index].children;
+    target->append(AK::move(node));
+    path.append(target->size() - 1);
+}
+
+static BlujayMarkdownNode shelf_item_to_markdown_node(BookmarkItem const& item)
+{
+    if (item.is_bookmark()) {
+        auto const& bookmark = item.bookmark();
+        return {
+            .title = bookmark.title.value_or(String {}),
+            .url = bookmark.url.serialize(),
+            .children = {},
+        };
+    }
+
+    auto const& folder = item.folder();
+    BlujayMarkdownNode node;
+    node.title = folder.title.value_or(MUST(String::from_utf8("Untitled folder"sv)));
+    node.children.ensure_capacity(folder.children.size());
+    for (auto const& child : folder.children)
+        node.children.append(shelf_item_to_markdown_node(child));
+    return node;
+}
+
+Vector<BlujayMarkdownNode> BlujayOverlay::collect_desk_markdown_nodes(Optional<BlujayTabTree::DeskFolderId> scope_folder_id)
+{
+    auto live_tabs = all_window_tabs();
+    auto recent = tabs_by_recency();
+    Vector<void*> recent_raw;
+    recent_raw.ensure_capacity(recent.size());
+    for (auto* tab : recent)
+        recent_raw.append(tab);
+
+    auto entries = m_tab_tree.ordered_desk_entries(live_tabs, recent_raw, {
+        .scope_folder_id = scope_folder_id,
+        .respect_collapsed = false,
+        .is_held = [](void* raw_tab) {
+            auto* tab = static_cast<Tab*>(raw_tab);
+            return tab && tab->is_pinned();
+        },
+    });
+
+    Vector<BlujayMarkdownNode> roots;
+    Vector<size_t> path;
+    for (auto const& entry : entries) {
+        if (entry.kind == BlujayTabTree::DeskEntry::Kind::Folder) {
+            append_markdown_node_at_depth(roots, path, entry.depth, {
+                .title = ak_string_from_qstring(display_title_for_desk_folder(entry.folder_id)),
+                .url = {},
+                .children = {},
+            });
+            continue;
+        }
+        auto* tab = static_cast<Tab*>(entry.tab);
+        if (!tab)
+            continue;
+        append_markdown_node_at_depth(roots, path, entry.depth, {
+            .title = ak_string_from_qstring(display_title_for_tab(tab)),
+            .url = tab->url().serialize(),
+            .children = {},
+        });
+    }
+    return roots;
+}
+
+Vector<BlujayMarkdownSection> BlujayOverlay::build_markdown_export_sections()
+{
+    Vector<BlujayMarkdownSection> sections;
+    if (m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id)) {
+        sections.append({
+            .heading = ak_string_from_qstring(display_title_for_desk_folder(*m_task_scope_folder_id)),
+            .items = collect_desk_markdown_nodes(m_task_scope_folder_id),
+        });
+        return sections;
+    }
+
+    sections.append({
+        .heading = MUST(String::from_utf8("Desk"sv)),
+        .items = collect_desk_markdown_nodes(),
+    });
+
+    Vector<BlujayMarkdownNode> shelf_nodes;
+    auto const& root_items = Application::bookmark_store().root_items();
+    shelf_nodes.ensure_capacity(root_items.size());
+    for (auto const& item : root_items)
+        shelf_nodes.append(shelf_item_to_markdown_node(item));
+    sections.append({
+        .heading = MUST(String::from_utf8("Shelf"sv)),
+        .items = AK::move(shelf_nodes),
+    });
+    return sections;
+}
+
+void BlujayOverlay::copy_selected_as_markdown()
+{
+    Vector<BlujayMarkdownNode> nodes;
+    String heading;
+
+    if (m_active_pane == Pane::Shelf) {
+        auto shelf_id = selected_shelf_id();
+        if (shelf_id.isEmpty())
+            return;
+        auto item = Application::bookmark_store().find_item_by_id(ak_string_from_qstring(shelf_id));
+        if (!item.has_value())
+            return;
+        nodes.append(shelf_item_to_markdown_node(*item));
+    } else if (auto folder_id = selected_desk_folder_id(); folder_id.has_value()) {
+        heading = ak_string_from_qstring(display_title_for_desk_folder(*folder_id));
+        nodes = collect_desk_markdown_nodes(folder_id);
+    } else if (auto* tab = selected_tab()) {
+        auto live_tabs = all_window_tabs();
+        auto recent = tabs_by_recency();
+        Vector<void*> recent_raw;
+        recent_raw.ensure_capacity(recent.size());
+        for (auto* t : recent)
+            recent_raw.append(t);
+
+        auto entries = m_tab_tree.ordered_entries(live_tabs, recent_raw, {
+            .scope_root = tab,
+            .respect_collapsed = false,
+            .is_held = {},
+        });
+        Vector<size_t> path;
+        for (auto const& entry : entries) {
+            auto* entry_tab = static_cast<Tab*>(entry.tab);
+            if (!entry_tab)
+                continue;
+            append_markdown_node_at_depth(nodes, path, entry.depth, {
+                .title = ak_string_from_qstring(display_title_for_tab(entry_tab)),
+                .url = entry_tab->url().serialize(),
+                .children = {},
+            });
+        }
+    } else if (auto* item = active_list()->currentItem()) {
+        auto kind = static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt());
+        if (kind == RowKind::History) {
+            nodes.append({
+                .title = ak_string_from_qstring(item->data(ROW_TITLE_ROLE).toString()),
+                .url = ak_string_from_qstring(item->data(ROW_URL_ROLE).toString()),
+                .children = {},
+            });
+        }
+    }
+
+    auto markdown = export_blujay_markdown_nodes(nodes, heading);
+    auto count = count_blujay_markdown_links(nodes);
+    if (markdown.is_empty() || count == 0) {
+        show_toast(tr("Nothing to export"));
+        return;
+    }
+
+    QGuiApplication::clipboard()->setText(qstring_from_ak_string(markdown));
+    show_toast(count == 1 ? tr("Copied as Markdown") : tr("Copied %1 tabs as Markdown").arg(count));
+}
+
+void BlujayOverlay::export_markdown_to_clipboard()
+{
+    auto sections = build_markdown_export_sections();
+    auto markdown = export_blujay_markdown(sections);
+    auto count = count_blujay_markdown_links(sections);
+    if (markdown.is_empty() || count == 0) {
+        show_toast(tr("Nothing to export"));
+        return;
+    }
+
+    QGuiApplication::clipboard()->setText(qstring_from_ak_string(markdown));
+    show_toast(count == 1 ? tr("Exported 1 tab as Markdown") : tr("Exported %1 tabs as Markdown").arg(count));
+}
+
+void BlujayOverlay::save_markdown_to_file()
+{
+    auto sections = build_markdown_export_sections();
+    auto markdown = export_blujay_markdown(sections);
+    auto count = count_blujay_markdown_links(sections);
+    if (markdown.is_empty() || count == 0) {
+        show_toast(tr("Nothing to export"));
+        return;
+    }
+
+    auto default_name = QStringLiteral("blujay-tabs.md");
+    if (m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id)) {
+        auto slug = display_title_for_desk_folder(*m_task_scope_folder_id).trimmed();
+        slug.replace('/', '-');
+        slug.replace('\\', '-');
+        if (!slug.isEmpty())
+            default_name = slug + QStringLiteral(".md");
+    }
+
+    close();
+    auto file_path = QFileDialog::getSaveFileName(&m_window, tr("Export Tabs as Markdown"), default_name, tr("Markdown files (*.md);;All files (*)"));
+    if (file_path.isEmpty())
+        return;
+
+    QFile file(file_path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        show_toast(tr("Could not save Markdown file"));
+        return;
+    }
+    auto utf8 = qstring_from_ak_string(markdown).toUtf8();
+    if (file.write(utf8) != utf8.size()) {
+        show_toast(tr("Could not save Markdown file"));
+        return;
+    }
+    file.close();
+    show_toast(count == 1 ? tr("Saved 1 tab to Markdown") : tr("Saved %1 tabs to Markdown").arg(count));
+}
+
 void BlujayOverlay::did_create_tab(Tab& tab)
 {
     if (!m_task_scope_folder_id.has_value() || !m_tab_tree.has_folder(*m_task_scope_folder_id))
@@ -4621,6 +4838,15 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
         return;
     case BlujayCommand::CopyUrl:
         copy_selected_url();
+        return;
+    case BlujayCommand::CopyMarkdown:
+        copy_selected_as_markdown();
+        return;
+    case BlujayCommand::ExportMarkdown:
+        export_markdown_to_clipboard();
+        return;
+    case BlujayCommand::SaveMarkdownFile:
+        save_markdown_to_file();
         return;
     case BlujayCommand::PasteAddress:
         paste_into_address();

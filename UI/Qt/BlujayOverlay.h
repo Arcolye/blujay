@@ -49,6 +49,8 @@ namespace Ladybird {
 class BlujayOverlayList;
 class BrowserWindow;
 struct BlujayBinding;
+struct BlujayMarkdownNode;
+struct BlujayMarkdownSection;
 class KeycapHintBar;
 class NativeTextEditingLineEdit;
 class OverlayRowDelegate;
@@ -246,6 +248,11 @@ private:
 
     void copy_url(QString const&);
     void copy_selected_url();
+    void copy_selected_as_markdown();
+    void export_markdown_to_clipboard();
+    void save_markdown_to_file();
+    Vector<BlujayMarkdownNode> collect_desk_markdown_nodes(Optional<BlujayTabTree::DeskFolderId> scope_folder_id = {});
+    Vector<BlujayMarkdownSection> build_markdown_export_sections();
     void close_tab(Tab*);
     Tab* selected_tab() const;
     QString selected_shelf_id() const;

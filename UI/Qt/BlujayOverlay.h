@@ -221,6 +221,8 @@ private:
     void run_command(BlujayBinding const&, bool ctrl);
     void start_editing(Mode, bool keep_address);
     void paste_into_address();
+    bool try_import_pasted_markdown(QString const& text, bool from_command_mode = false);
+    void clear_pending_pasted_link();
     void did_focus_location();
     void stop_editing();
 
@@ -301,6 +303,9 @@ private:
     Optional<BlujayTabTree::DeskFolderId> m_task_scope_folder_id;
     // The address the overlay filled in for the selected row. Until the user changes it, it filters nothing.
     QString m_filled_address;
+    // Title supplied by a pasted single Markdown link, applied if the user navigates to that URL.
+    Optional<URL::URL> m_pending_pasted_url;
+    Optional<String> m_pending_pasted_title;
     // Most recently activated first. Tabs never activated, such as ones opened in the background, are not in it.
     Vector<QPointer<Tab>> m_recent_tabs;
     BlujayTabTree m_tab_tree;

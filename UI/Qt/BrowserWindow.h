@@ -269,6 +269,7 @@ public slots:
     void tab_favicon_changed(int index, QIcon const& icon);
     void tab_audio_state_changed(int index);
     Tab& new_tab_from_url(URL::URL const&, Web::HTML::ActivateTab, TabLocation);
+    Tab& new_deferred_tab_from_url(URL::URL const&, Optional<String> title = {}, TabLocation = TabLocation::end());
     void open_new_tab();
     void activate_tab(int index);
     bool definitely_close_tab(int index);

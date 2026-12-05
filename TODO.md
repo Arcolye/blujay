@@ -42,7 +42,7 @@ Arc features we don't have yet, by effort.
 - [ ] Need more mouse controls on the overlay: right click context menus, new tab, ...
 - [ ] Togglable content mode (reader mode, zen mode): small local llm finds the primary content in a webpage and renders it simple and large.
 - [x] Export tabs and folders as markdown
-- [ ] Import text/markdown as tabs on desk (paste into URL bar)
+- [x] Import text/markdown as tabs on desk (paste into URL bar)
 - [ ] All (non-privacy mode) windows have the same desk and shelf tabs? New window is for new window, not new session. We have "tasks" for sessions
 
 ## Free thanks to Hyprland

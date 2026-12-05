@@ -31,8 +31,10 @@
 #include <UI/Qt/WebContentView.h>
 
 #include <QAbstractButton>
+#include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QContextMenuEvent>
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
@@ -44,9 +46,11 @@
 #include <QHBoxLayout>
 #include <QImage>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPaintEvent>
@@ -127,6 +131,48 @@ static QColor with_alpha(QColor color, qreal alpha)
 struct KeycapHint {
     QString key;
     QString label;
+};
+
+// URL bar line edit that lets Blujay intercept pasted Markdown or multi-URL text to import tabs onto the Desk.
+class BlujayLocationEdit final : public NativeTextEditingLineEdit {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    explicit BlujayLocationEdit(QWidget* parent = nullptr)
+        : NativeTextEditingLineEdit(parent)
+    {
+    }
+
+    Function<bool(QString const&)> on_paste;
+
+protected:
+    virtual void keyPressEvent(QKeyEvent* event) override
+    {
+        if (event->matches(QKeySequence::Paste) && on_paste) {
+            if (auto text = QGuiApplication::clipboard()->text(); !text.isEmpty() && on_paste(text)) {
+                event->accept();
+                return;
+            }
+        }
+        NativeTextEditingLineEdit::keyPressEvent(event);
+    }
+
+    virtual void contextMenuEvent(QContextMenuEvent* event) override
+    {
+        auto* menu = createStandardContextMenu();
+        if (auto* paste_action = menu->findChild<QAction*>(QStringLiteral("edit-paste"), Qt::FindDirectChildrenOnly)) {
+            QObject::disconnect(paste_action, &QAction::triggered, this, nullptr);
+            connect(paste_action, &QAction::triggered, this, [this] {
+                if (on_paste) {
+                    if (auto text = QGuiApplication::clipboard()->text(); !text.isEmpty() && on_paste(text))
+                        return;
+                }
+                paste();
+            });
+        }
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        menu->popup(event->globalPos());
+    }
 };
 
 // Draws miniature rounded keyboard keycap chips beside short action labels in the overlay footer.
@@ -1640,7 +1686,11 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
         top_row->addWidget(button);
     }
 
-    m_location = new NativeTextEditingLineEdit(top_inner);
+    auto* location_edit = new BlujayLocationEdit(top_inner);
+    location_edit->on_paste = [this](QString const& text) {
+        return try_import_pasted_markdown(text, false);
+    };
+    m_location = location_edit;
     m_location->setObjectName("BlujayLocation");
 #if defined(AK_OS_MACOS)
     m_location->setAttribute(Qt::WA_MacShowFocusRect, false);
@@ -1798,6 +1848,8 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     connect(settings_button, &QToolButton::clicked, this, [this] { open_page("about:settings"sv); });
 
     connect(m_location, &QLineEdit::textEdited, this, [this] {
+        if (m_pending_pasted_url.has_value() && m_location->text().trimmed() != qstring_from_ak_string(m_pending_pasted_url->serialize()))
+            clear_pending_pasted_link();
         rebuild_rows();
         query_history();
     });
@@ -2336,6 +2388,7 @@ void BlujayOverlay::open(Mode mode, Focus focus)
     if (auto* trail = m_window.blujay_history_trail())
         trail->hide();
     cancel_inline_edit();
+    clear_pending_pasted_link();
     m_mode = mode;
     m_active_pane = Pane::Desk;
     m_edit_target_tab = nullptr;
@@ -2379,6 +2432,7 @@ void BlujayOverlay::open(Mode mode, Focus focus)
 void BlujayOverlay::start_editing(Mode mode, bool keep_address)
 {
     cancel_inline_edit();
+    clear_pending_pasted_link();
     m_mode = mode;
     m_is_editing = true;
     m_edit_target_tab = keep_address ? selected_tab() : nullptr;
@@ -2408,15 +2462,204 @@ static QString clean_pasted_address(QString text)
     return text.trimmed();
 }
 
+void BlujayOverlay::clear_pending_pasted_link()
+{
+    m_pending_pasted_url.clear();
+    m_pending_pasted_title.clear();
+}
+
 void BlujayOverlay::paste_into_address()
 {
-    auto text = clean_pasted_address(QGuiApplication::clipboard()->text());
+    auto raw_text = QGuiApplication::clipboard()->text();
+    if (try_import_pasted_markdown(raw_text, true))
+        return;
+    auto text = clean_pasted_address(raw_text);
     if (text.isEmpty())
         return;
     start_editing(Mode::NewTab, false);
     m_location->setText(text);
     rebuild_rows();
     query_history();
+}
+
+bool BlujayOverlay::try_import_pasted_markdown(QString const& raw_text, bool from_command_mode)
+{
+    if (m_mode == Mode::Search || raw_text.trimmed().isEmpty())
+        return false;
+
+    auto parsed = parse_blujay_markdown_import(ak_string_from_qstring(raw_text));
+    if (parsed.paste_action == BlujayMarkdownPasteAction::None || parsed.items.is_empty())
+        return false;
+
+    if (parsed.paste_action == BlujayMarkdownPasteAction::FillSingleUrl) {
+        auto const& node = parsed.items[0];
+        if (!node.url.has_value())
+            return false;
+        auto parsed_url = URL::Parser::basic_parse(*node.url);
+        if (!parsed_url.has_value())
+            return false;
+
+        auto url_text = qstring_from_ak_string(parsed_url->serialize());
+        auto has_custom_title = !node.title.is_empty() && node.title != *node.url;
+
+        if (from_command_mode) {
+            start_editing(Mode::NewTab, false);
+            m_location->setText(url_text);
+            if (has_custom_title) {
+                m_pending_pasted_url = *parsed_url;
+                m_pending_pasted_title = node.title;
+            }
+        } else {
+            auto replaces_whole_bar = m_location->text().isEmpty() || m_location->selectedText() == m_location->text();
+            if (replaces_whole_bar) {
+                m_location->setText(url_text);
+                if (has_custom_title) {
+                    m_pending_pasted_url = *parsed_url;
+                    m_pending_pasted_title = node.title;
+                } else {
+                    clear_pending_pasted_link();
+                }
+            } else {
+                clear_pending_pasted_link();
+                m_location->insert(url_text);
+            }
+        }
+        rebuild_rows();
+        query_history();
+        return true;
+    }
+
+    auto active_scope = (m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id))
+        ? m_task_scope_folder_id
+        : Optional<BlujayTabTree::DeskFolderId> {};
+
+    size_t imported_tab_count = 0;
+    size_t imported_folder_count = 0;
+    Optional<BlujayTabTree::DeskFolderId> first_created_folder;
+    QString first_folder_title;
+    QPointer<Tab> first_imported_tab;
+
+    auto add_deferred_subtree = [&](auto& self, BlujayMarkdownNode const& node, Tab* parent_tab) -> Tab* {
+        if (!node.url.has_value())
+            return nullptr;
+        auto parsed_url = URL::Parser::basic_parse(*node.url);
+        if (!parsed_url.has_value())
+            return nullptr;
+
+        Optional<String> custom_title;
+        if (!node.title.is_empty() && node.title != *node.url)
+            custom_title = node.title;
+
+        auto& tab = m_window.new_deferred_tab_from_url(*parsed_url, custom_title, BrowserWindow::TabLocation::after_current_tab());
+        if (!first_imported_tab)
+            first_imported_tab = &tab;
+        ++imported_tab_count;
+
+        if (custom_title.has_value())
+            m_tab_tree.set_custom_title(&tab, *custom_title);
+        if (parent_tab)
+            m_tab_tree.attach_child(&tab, parent_tab, BlujayTabTree::InsertPosition::Last);
+
+        auto attach_children = [&](auto& recurse, Vector<BlujayMarkdownNode> const& children) -> void {
+            for (auto const& child : children) {
+                if (child.is_folder())
+                    recurse(recurse, child.children);
+                else
+                    self(self, child, &tab);
+            }
+        };
+        attach_children(attach_children, node.children);
+        return &tab;
+    };
+
+    for (auto const& item : parsed.items) {
+        if (item.is_folder()) {
+            Vector<void*> folder_root_tabs;
+            auto add_folder_children = [&](auto& self, Vector<BlujayMarkdownNode> const& children) -> void {
+                for (auto const& child : children) {
+                    if (child.is_folder()) {
+                        self(self, child.children);
+                    } else if (auto* root_tab = add_deferred_subtree(add_deferred_subtree, child, nullptr)) {
+                        folder_root_tabs.append(root_tab);
+                    }
+                }
+            };
+            add_folder_children(add_folder_children, item.children);
+
+            if (!folder_root_tabs.is_empty()) {
+                if (active_scope.has_value()) {
+                    for (auto* raw_tab : folder_root_tabs)
+                        m_tab_tree.add_to_folder(raw_tab, *active_scope, BlujayTabTree::InsertPosition::Last);
+                } else {
+                    auto title = item.title.is_empty() ? MUST(String::from_utf8("Imported"sv)) : item.title;
+                    auto folder_id = m_tab_tree.create_folder(title, folder_root_tabs, false);
+                    if (folder_id != 0) {
+                        ++imported_folder_count;
+                        if (!first_created_folder.has_value()) {
+                            first_created_folder = folder_id;
+                            first_folder_title = qstring_from_ak_string(title);
+                        }
+                    }
+                }
+            }
+        } else if (auto* root_tab = add_deferred_subtree(add_deferred_subtree, item, nullptr)) {
+            if (active_scope.has_value())
+                m_tab_tree.add_to_folder(root_tab, *active_scope, BlujayTabTree::InsertPosition::Last);
+        }
+    }
+
+    if (imported_tab_count == 0)
+        return false;
+
+    clear_pending_pasted_link();
+    schedule_persist_tab_tree();
+
+    // Keep the overlay open and show the newly added tabs/folders right on the Desk.
+    if (m_is_editing)
+        stop_editing();
+    else
+        rebuild_rows();
+
+    set_active_pane(Pane::Desk, false);
+    bool selected_imported = false;
+    if (first_created_folder.has_value()) {
+        for (int row = 0; row < m_desk_rows->count(); ++row) {
+            auto* candidate = m_desk_rows->item(row);
+            if (static_cast<RowKind>(candidate->data(ROW_KIND_ROLE).toInt()) == RowKind::DeskFolder
+                && static_cast<BlujayTabTree::DeskFolderId>(candidate->data(ROW_DESK_FOLDER_ID_ROLE).toULongLong()) == *first_created_folder) {
+                select_row(m_desk_rows, row);
+                selected_imported = true;
+                break;
+            }
+        }
+    }
+    if (!selected_imported && first_imported_tab) {
+        for (int row = 0; row < m_desk_rows->count(); ++row) {
+            auto* candidate = m_desk_rows->item(row);
+            if (static_cast<RowKind>(candidate->data(ROW_KIND_ROLE).toInt()) == RowKind::OpenTab
+                && candidate->data(ROW_TAB_INDEX_ROLE).isValid()
+                && m_window.tab_at(candidate->data(ROW_TAB_INDEX_ROLE).toInt()) == first_imported_tab) {
+                select_row(m_desk_rows, row);
+                break;
+            }
+        }
+    }
+
+    if (active_scope.has_value()) {
+        auto scope_title = display_title_for_desk_folder(*active_scope);
+        show_toast(imported_tab_count == 1
+                ? tr("Added 1 tab to “%1”").arg(scope_title)
+                : tr("Added %1 tabs to “%2”").arg(imported_tab_count).arg(scope_title));
+    } else if (imported_folder_count == 1 && !first_folder_title.isEmpty()) {
+        show_toast(imported_tab_count == 1
+                ? tr("Added 1 tab in “%1”").arg(first_folder_title)
+                : tr("Added %1 tabs in “%2”").arg(imported_tab_count).arg(first_folder_title));
+    } else if (imported_folder_count > 1) {
+        show_toast(tr("Added %1 tabs in %2 folders").arg(imported_tab_count).arg(imported_folder_count));
+    } else {
+        show_toast(imported_tab_count == 1 ? tr("Added 1 tab to Desk") : tr("Added %1 tabs to Desk").arg(imported_tab_count));
+    }
+    return true;
 }
 
 void BlujayOverlay::did_focus_location()
@@ -2437,6 +2680,7 @@ void BlujayOverlay::did_focus_location()
 // Esc while typing goes back to single keys, rather than all the way back to the page.
 void BlujayOverlay::stop_editing()
 {
+    clear_pending_pasted_link();
     auto* target_tab = m_edit_target_tab.data();
     m_edit_target_tab = nullptr;
     m_mode = Mode::CurrentTab;
@@ -2561,6 +2805,7 @@ void BlujayOverlay::close()
     if (!isVisible())
         return;
     cancel_inline_edit();
+    clear_pending_pasted_link();
     m_desk_rows->clear_middle_press();
     m_shelf_rows->clear_middle_press();
     m_edit_target_tab = nullptr;
@@ -3257,8 +3502,15 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
     };
 
     if (is_filtering && !is_search) {
-        auto label = tr("Go to “%1”").arg(text);
+        auto display_target = text;
+        if (m_pending_pasted_title.has_value() && !m_pending_pasted_title->is_empty()
+            && m_pending_pasted_url.has_value()
+            && text == qstring_from_ak_string(m_pending_pasted_url->serialize())) {
+            display_target = qstring_from_ak_string(*m_pending_pasted_title);
+        }
+        auto label = tr("Go to “%1”").arg(display_target);
         auto* item = new QListWidgetItem(label, m_desk_rows);
+        item->setToolTip(text);
         item->setData(ROW_KIND_ROLE, to_underlying(RowKind::Go));
         item->setData(ROW_URL_ROLE, text);
         item->setData(ROW_TITLE_ROLE, label);
@@ -3879,13 +4131,27 @@ void BlujayOverlay::open_shelf_folder_all(String const& folder_id)
 void BlujayOverlay::navigate_to(URL::URL const& url, bool in_new_tab)
 {
     auto* tab = m_edit_target_tab ? m_edit_target_tab.data() : m_tab_under_overlay.data();
+    Optional<String> pending_title;
+    if (m_pending_pasted_url.has_value() && *m_pending_pasted_url == url
+        && m_pending_pasted_title.has_value() && !m_pending_pasted_title->is_empty()) {
+        pending_title = *m_pending_pasted_title;
+    }
+    clear_pending_pasted_link();
     close();
     if (in_new_tab || m_mode == Mode::NewTab || !tab) {
-        m_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab());
+        auto& new_tab = m_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab());
+        if (pending_title.has_value()) {
+            m_tab_tree.set_custom_title(&new_tab, *pending_title);
+            schedule_persist_tab_tree();
+        }
         return;
     }
     if (tab != m_window.current_tab())
         m_window.tab_widget().set_current_tab(tab);
+    if (pending_title.has_value()) {
+        m_tab_tree.set_custom_title(tab, *pending_title);
+        schedule_persist_tab_tree();
+    }
     tab->navigate(url);
     if (tab->is_loaded())
         tab->view().setFocus(Qt::OtherFocusReason);

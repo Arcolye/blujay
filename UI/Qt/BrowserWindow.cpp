@@ -703,6 +703,58 @@ Tab& BrowserWindow::new_tab_from_url(URL::URL const& url, Web::HTML::ActivateTab
     return tab;
 }
 
+Tab& BrowserWindow::new_deferred_tab_from_url(URL::URL const& url, Optional<String> title, TabLocation location)
+{
+    cancel_window_close_preflight();
+
+    auto entry = history_entry_for_url(url);
+    QString display_title;
+    if (title.has_value() && !title->is_empty())
+        display_title = qstring_from_ak_string(*title);
+    else if (entry.has_value() && entry->title.has_value() && !entry->title->is_empty())
+        display_title = qstring_from_ak_string(*entry->title);
+    else
+        display_title = qstring_from_ak_string(url.serialize());
+
+    DeferredTab deferred_tab {
+        .session_tab_id = {},
+        .url = url,
+        .title = AK::move(display_title),
+        .favicon = entry.has_value() && entry->favicon_png.has_value() ? favicon_from_png(entry->favicon_png->bytes(), TAB_ICON_SIZE) : QIcon {},
+        .history = {},
+        .discarded_tab_state_id = {},
+    };
+    auto* tab = new Tab(this, AK::move(deferred_tab));
+
+    auto insertion_index = m_tabs_container->count();
+    switch (location.kind()) {
+    case TabLocation::Kind::End:
+        break;
+    case TabLocation::Kind::AfterCurrentTab:
+        insertion_index = constrain_insertion_index(m_tabs_container->current_index() + 1, false);
+        while (insertion_index < m_tabs_container->count() && m_background_tabs_from_current_tab.contains([&](auto const& background_tab) { return background_tab == m_tabs_container->tab(insertion_index); }))
+            ++insertion_index;
+        break;
+    case TabLocation::Kind::AfterTab:
+        if (auto* source_tab = location.tab(); source_tab) {
+            if (auto source_tab_index = tab_index(source_tab); source_tab_index != -1)
+                insertion_index = source_tab_index + 1;
+        }
+        break;
+    case TabLocation::Kind::AtIndex:
+        insertion_index = location.index();
+        break;
+    }
+
+    m_tabs_container->insert_tab(constrain_insertion_index(insertion_index, false), tab, tab->title());
+    if (location.kind() == TabLocation::Kind::AfterCurrentTab)
+        m_background_tabs_from_current_tab.append(tab);
+
+    initialize_tab(tab);
+    tab_title_changed(m_tabs_container->index_of(tab), tab->title());
+    return *tab;
+}
+
 void BrowserWindow::open_new_tab()
 {
     // Blujay: New Tab opens the overlay ready for an address, rather than creating a blank tab first.
@@ -910,7 +962,7 @@ void BrowserWindow::initialize_tab(Tab* tab)
         auto insertion_index = tab_index(tab);
         SessionStore::TabOpened opened {
             .window_id = m_session_window_id,
-            .initial_url = {},
+            .initial_url = tab->is_loaded() ? URL::URL {} : tab->url(),
             .insertion_index = insertion_index >= 0 ? Optional<i64> { insertion_index } : Optional<i64> {},
             .is_active = m_current_tab == tab ? SessionStore::IsActive::Yes : SessionStore::IsActive::No,
         };

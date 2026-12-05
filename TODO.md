@@ -10,7 +10,7 @@ Arc features we don't have yet, by effort.
 ## Easy: Ladybird already does the hard part
 
 - [x] **History in the search**: typing in the overlay matches history after tabs and bookmarks, ranked by Ladybird's own autocomplete
-- [ ] **Learn from picks in the overlay**: report the row picked from the overlay to Ladybird's autocomplete service (`record_engagement`), as its address bar does, so history ranking improves from what's chosen in Blujay (the overlay only queries it for now)
+- [x] **Learn from picks in the overlay**: report the row picked from the overlay to Ladybird's autocomplete service (`record_engagement`), as its address bar does, so history ranking improves from what's chosen in Blujay (the overlay only queries it for now)
 - [x] **Copy URL** (Ctrl+Shift+C): a key that copies the current page's URL, with a brief "Copied" toast
 - [x] **Media in the overlay** (`m`): the list marks tabs that are playing or muted, and `m` mutes or unmutes the selected one
 - [x] **Downloads** (`j`): opens `about:downloads`, as Ctrl+J does in other browsers (a key rather than a button)

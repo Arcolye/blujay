@@ -97,4 +97,53 @@ Optional<URL::URL> url_for_blujay_search_suggestion(
     return URL::Parser::basic_parse(search_engine->format_search_query_for_navigation(trimmed));
 }
 
+Optional<WebView::OmniboxEngagement> make_blujay_overlay_engagement(
+    StringView typed_input,
+    BlujayPickKind pick_kind,
+    StringView destination)
+{
+    auto trimmed_input = typed_input.trim_whitespace();
+    auto trimmed_destination = destination.trim_whitespace();
+    if (trimmed_input.is_empty() || trimmed_destination.is_empty())
+        return {};
+
+    WebView::OmniboxDestinationKind destination_kind = WebView::OmniboxDestinationKind::URL;
+    bool was_explicit = true;
+
+    switch (pick_kind) {
+    case BlujayPickKind::Go: {
+        auto classification = WebView::classify_user_input(trimmed_destination).classification;
+        destination_kind = classification == WebView::UserInputClassification::Search
+            ? WebView::OmniboxDestinationKind::Search
+            : WebView::OmniboxDestinationKind::URL;
+        was_explicit = false;
+        break;
+    }
+    case BlujayPickKind::SearchSuggestion:
+        destination_kind = WebView::OmniboxDestinationKind::Search;
+        was_explicit = true;
+        break;
+    case BlujayPickKind::OpenTab:
+        if (trimmed_destination.equals_ignoring_ascii_case("about:blank"sv)
+            || trimmed_destination.equals_ignoring_ascii_case("about:newtab"sv)) {
+            return {};
+        }
+        destination_kind = WebView::OmniboxDestinationKind::URL;
+        was_explicit = true;
+        break;
+    case BlujayPickKind::Bookmark:
+    case BlujayPickKind::History:
+        destination_kind = WebView::OmniboxDestinationKind::URL;
+        was_explicit = true;
+        break;
+    }
+
+    WebView::OmniboxEngagement engagement;
+    engagement.input = MUST(String::from_utf8(trimmed_input));
+    engagement.destination_kind = destination_kind;
+    engagement.destination = MUST(String::from_utf8(trimmed_destination));
+    engagement.was_explicit = was_explicit;
+    return engagement;
+}
+
 }

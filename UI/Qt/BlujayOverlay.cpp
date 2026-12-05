@@ -4009,6 +4009,17 @@ void BlujayOverlay::move_selection(int delta)
     }
 }
 
+void BlujayOverlay::record_overlay_engagement(QString const& typed_input, u8 pick_kind, StringView destination)
+{
+    if (!m_is_editing || m_mode == Mode::Switcher)
+        return;
+    auto trimmed = typed_input.trimmed();
+    if (trimmed.isEmpty() || trimmed == m_filled_address)
+        return;
+    if (auto engagement = make_blujay_overlay_engagement(ak_string_from_qstring(trimmed), static_cast<BlujayPickKind>(pick_kind), destination); engagement.has_value())
+        m_autocomplete->record_engagement(engagement.release_value());
+}
+
 void BlujayOverlay::activate_selected_row(bool in_new_tab)
 {
     auto* list = active_list();
@@ -4022,8 +4033,11 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
             close();
             return;
         }
-        if (auto url = WebView::sanitize_url(ak_string_from_qstring(text), Application::settings().search_engine_settings().engine); url.has_value())
+        auto text_ak = ak_string_from_qstring(text);
+        if (auto url = WebView::sanitize_url(text_ak, Application::settings().search_engine_settings().engine); url.has_value()) {
+            record_overlay_engagement(text, to_underlying(BlujayPickKind::Go), text_ak);
             navigate_to(*url, in_new_tab);
+        }
         return;
     }
 
@@ -4032,8 +4046,10 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
 
     switch (kind) {
     case RowKind::OpenTab:
-        if (auto* tab = m_window.tab_at(item->data(ROW_TAB_INDEX_ROLE).toInt()))
+        if (auto* tab = m_window.tab_at(item->data(ROW_TAB_INDEX_ROLE).toInt())) {
+            record_overlay_engagement(text, to_underlying(BlujayPickKind::OpenTab), tab->url().serialize());
             m_window.tab_widget().set_current_tab(tab);
+        }
         close();
         return;
     case RowKind::DeskFolder: {
@@ -4050,8 +4066,10 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
         return;
     }
     case RowKind::Go:
-        if (auto url = WebView::sanitize_url(row_url, Application::settings().search_engine_settings().engine); url.has_value())
+        if (auto url = WebView::sanitize_url(row_url, Application::settings().search_engine_settings().engine); url.has_value()) {
+            record_overlay_engagement(text, to_underlying(BlujayPickKind::Go), row_url);
             navigate_to(*url, in_new_tab);
+        }
         return;
     case RowKind::ShelfFolder: {
         auto folder_id = ak_string_from_qstring(item->data(ROW_SHELF_ID_ROLE).toString());
@@ -4069,11 +4087,14 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
         return;
     }
     case RowKind::Bookmark:
-        if (auto url = URL::Parser::basic_parse(row_url); url.has_value())
+        if (auto url = URL::Parser::basic_parse(row_url); url.has_value()) {
+            record_overlay_engagement(text, to_underlying(BlujayPickKind::Bookmark), url->serialize());
             open_shelf_url(*url, in_new_tab);
+        }
         return;
     case RowKind::History:
         if (auto url = URL::Parser::basic_parse(row_url); url.has_value()) {
+            record_overlay_engagement(text, to_underlying(BlujayPickKind::History), url->serialize());
             bool open_fresh = in_new_tab || m_mode == Mode::NewTab || m_mode == Mode::Search;
             if (open_fresh)
                 open_shelf_url(*url, in_new_tab);
@@ -4082,8 +4103,10 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
         }
         return;
     case RowKind::SearchSuggestion:
-        if (auto url = url_for_blujay_search_suggestion(row_url, Application::settings().search_engine_settings().engine); url.has_value())
+        if (auto url = url_for_blujay_search_suggestion(row_url, Application::settings().search_engine_settings().engine); url.has_value()) {
+            record_overlay_engagement(text, to_underlying(BlujayPickKind::SearchSuggestion), row_url);
             navigate_to(*url, in_new_tab);
+        }
         return;
     }
 }

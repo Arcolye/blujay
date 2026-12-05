@@ -14,6 +14,7 @@
 #include <AK/Vector.h>
 #include <LibURL/URL.h>
 #include <LibWebView/Autocomplete.h>
+#include <LibWebView/OmniboxEngagement.h>
 #include <LibWebView/SearchEngine.h>
 
 namespace Ladybird {
@@ -41,5 +42,18 @@ BlujayAutocompletePartition partition_blujay_autocomplete_suggestions(
 Optional<URL::URL> url_for_blujay_search_suggestion(
     StringView query,
     Optional<WebView::SearchEngine> const& search_engine);
+
+enum class BlujayPickKind : u8 {
+    Go,
+    OpenTab,
+    Bookmark,
+    History,
+    SearchSuggestion,
+};
+
+Optional<WebView::OmniboxEngagement> make_blujay_overlay_engagement(
+    StringView typed_input,
+    BlujayPickKind pick_kind,
+    StringView destination);
 
 }

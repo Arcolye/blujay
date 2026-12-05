@@ -270,6 +270,7 @@ private:
     void rebuild_rows_keeping_current_item();
     void query_history();
     void did_receive_history(u64 query_id, Vector<WebView::AutocompleteSuggestion>, bool include_search_suggestions);
+    void record_overlay_engagement(QString const& typed_input, u8 pick_kind, StringView destination);
     // Rebuilds the lists once the current turn of the event loop is done, however many tabs changed their titles.
     void schedule_rows_refresh();
     void show_toast(QString const&);

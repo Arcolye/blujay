@@ -59,16 +59,16 @@ public:
         void* scope_root { nullptr };
         // When true, collapsed nodes hide their descendants (except scope_root itself, which is always expanded when stepped into).
         bool respect_collapsed { false };
-        // Roots that are held (or contain a held tab) sort above unheld trails.
+        // Roots that are held (or contain a held tab) sort above unheld tabs.
         Function<bool(void*)> is_held;
     };
 
     struct DeskOrderOptions {
-        // When set, only trails belonging to this Desk folder are returned (starting at depth 0).
+        // When set, only tabs belonging to this Desk folder are returned (starting at depth 0).
         Optional<DeskFolderId> scope_folder_id;
-        // When true, collapsed folders and collapsed parent trails hide their children.
+        // When true, collapsed folders and collapsed parent tabs hide their children.
         bool respect_collapsed { true };
-        // Trails or folders containing a held tab sort above unheld items.
+        // Tabs or folders containing a held tab sort above unheld items.
         Function<bool(void*)> is_held;
     };
 
@@ -113,13 +113,13 @@ public:
     void set_custom_title(void* tab, Optional<String> title);
 
     // Desk folders: proper named containers for tasks on the Desk.
-    // Converts a trail (and its direct children, flattened 1 level) into a Desk folder. If the trail is already inside
+    // Converts a tab (and its direct children, flattened 1 level) into a Desk folder. If the tab is already inside
     // a Desk folder, returns that existing folder's ID.
     DeskFolderId convert_to_folder(void* root, String title);
     // Creates a new Desk folder populated with the given peer root tabs.
     DeskFolderId create_folder(String title, ReadonlySpan<void*> initial_tabs, bool collapsed = false);
     void add_to_folder(void* tab, DeskFolderId folder_id, InsertPosition = InsertPosition::First);
-    // Dissolves a Desk folder without closing its trails, leaving them as loose top-level trails.
+    // Dissolves a Desk folder without closing its tabs, leaving them as loose top-level tabs.
     void dissolve_folder(DeskFolderId folder_id);
     bool has_folder(DeskFolderId folder_id) const;
     Optional<DeskFolderId> folder_of(void* tab) const;

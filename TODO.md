@@ -17,7 +17,7 @@ Arc features we don't have yet, by effort.
 - [x] **Renaming tabs**: give a tab your own title in the overlay list
 - [ ] Remove irrelevant Ladybug settings
 - [ ] Use SVG from worktree (may need to recreate it from original white background image)
-- [ ] "Trails" as a term to better convey the reality of "Tabs" was smart, but after 20 years of using the word "Tab" to describe a...tab, well I think we should completely eliminate the word "trail" and stick with the word "tab" in the UI, and in the code to the extent Ladybird uses that term. Also "trail" adds an incongruent metaphor to our Desk & Shelf analogy.
+- [x] "Trails" as a term to better convey the reality of "Tabs" was smart, but after 20 years of using the word "Tab" to describe a...tab, well I think we should completely eliminate the word "trail" and stick with the word "tab" in the UI, and in the code to the extent Ladybird uses that term. Also "trail" adds an incongruent metaphor to our Desk & Shelf analogy.
 
 
 ## Medium: real features, but self-contained

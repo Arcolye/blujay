@@ -419,7 +419,7 @@ BlujayTabTree::DeskFolderId BlujayTabTree::convert_to_folder(void* root, String 
     detach_from_folder(root);
     m_collapsed.remove(root);
 
-    // Flatten 1 level: root and its direct children become peer top-level trails inside the new folder,
+    // Flatten 1 level: root and its direct children become peer top-level tabs inside the new folder,
     // while each direct child retains its own nested descendants.
     auto direct_children = m_children.take(root).value_or({});
     Vector<void*> peers;
@@ -857,7 +857,7 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
         }
     }
 
-    // Unscoped Desk mode: interleave Desk folders and loose root trails by (is_held, best_recency_rank).
+    // Unscoped Desk mode: interleave Desk folders and loose root tabs by (is_held, best_recency_rank).
     struct TopItem {
         DeskEntry::Kind kind { DeskEntry::Kind::Tab };
         void* tab { nullptr };

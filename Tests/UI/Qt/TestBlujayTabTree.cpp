@@ -204,7 +204,7 @@ TEST_CASE(session_persistence_round_trip_preserves_order)
     EXPECT_EQ(entries[3].depth, 1uz);
 }
 
-TEST_CASE(held_trails_sort_above_recent_trails)
+TEST_CASE(held_tabs_sort_above_recent_tabs)
 {
     int tabs[4] {};
     auto* recent_root = &tabs[0];
@@ -223,7 +223,7 @@ TEST_CASE(held_trails_sort_above_recent_trails)
 
     auto entries = tree.ordered_entries(all_tabs, recent_tabs, options);
     EXPECT_EQ(entries.size(), 4uz);
-    // The tree containing a held tab floats above more recently used unheld trails.
+    // The tree containing a held tab floats above more recently used unheld tabs.
     EXPECT_EQ(entries[0].tab, held_root);
     EXPECT_EQ(entries[1].tab, held_child);
     EXPECT_EQ(entries[2].tab, recent_root);
@@ -288,7 +288,7 @@ TEST_CASE(make_top_level_and_session_state_round_trip)
     tree.set_collapsed(child, true);
     tree.set_custom_title(child, MUST(String::from_utf8("Trip research"sv)));
 
-    // Detaching child makes it a top-level trail while keeping grandchild attached beneath it.
+    // Detaching child makes it a top-level tab while keeping grandchild attached beneath it.
     tree.make_top_level(child);
     EXPECT_EQ(tree.parent_of(child), nullptr);
     EXPECT_EQ(tree.parent_of(grandchild), child);
@@ -378,7 +378,7 @@ TEST_CASE(convert_to_folder_flattens_one_level_and_preserves_grandchildren)
     EXPECT_EQ(tree.folder_of(article_a), Optional<BlujayTabTree::DeskFolderId> { folder_id });
 }
 
-TEST_CASE(single_trail_folder_dissolves_at_zero_and_supports_collapsed_desk_row)
+TEST_CASE(single_tab_folder_dissolves_at_zero_and_supports_collapsed_desk_row)
 {
     int tabs[3] {};
     auto* first = &tabs[0];
@@ -394,7 +394,7 @@ TEST_CASE(single_trail_folder_dissolves_at_zero_and_supports_collapsed_desk_row)
     EXPECT_EQ(tree.folder_of(fresh), Optional<BlujayTabTree::DeskFolderId> { folder_id });
     EXPECT_EQ(tree.parent_of(fresh), nullptr);
 
-    // Collapsing the folder shows a single Desk folder row alongside loose trails.
+    // Collapsing the folder shows a single Desk folder row alongside loose tabs.
     tree.set_folder_collapsed(folder_id, true);
     Array<void*, 3> all_tabs { first, fresh, other };
     Array<void*, 3> recent_tabs { fresh, other, first };
@@ -461,7 +461,7 @@ TEST_CASE(desk_folder_replace_dissolve_and_session_persistence)
     EXPECT_EQ(restored.folder_title(*restored_folder_id), Optional<String> { MUST(String::from_utf8("Weekend trip"sv)) });
     EXPECT_EQ(restored.is_folder_collapsed(*restored_folder_id), true);
 
-    // Unwrapping / dissolving leaves all trails intact as loose Desk trails.
+    // Unwrapping / dissolving leaves all tabs intact as loose Desk tabs.
     restored.dissolve_folder(*restored_folder_id);
     EXPECT(!restored.has_folder(*restored_folder_id));
     EXPECT_EQ(restored.folder_of(&restored_tabs[0]), Optional<BlujayTabTree::DeskFolderId> {});

@@ -204,7 +204,7 @@ private:
 };
 
 // Column header for Desk and Shelf panes: tracked title (or interactive Desk folder breadcrumb),
-// right-aligned ghost action (+ Trail / + Folder), and a unified full-width baseline with an active accent bar.
+// right-aligned ghost action (+ Tab / + Folder), and a unified full-width baseline with an active accent bar.
 class PaneHeaderWidget final : public QWidget {
 public:
     AK_ALLOC_WITH_KMALLOC;
@@ -434,7 +434,7 @@ protected:
             }
         }
 
-        // Right-aligned quiet ghost action (+ Trail / + Folder) integrated above the full-width baseline.
+        // Right-aligned quiet ghost action (+ Tab / + Folder) integrated above the full-width baseline.
         if (layout.action_rect.isValid()) {
             bool action_hovered = m_hovered_region == HitRegion::Action;
             if (action_hovered) {
@@ -577,7 +577,7 @@ private:
             setToolTip(m_action_tooltip);
             break;
         case HitRegion::Back:
-            setToolTip(tr("Back to all Desk trails (← or Backspace)"));
+            setToolTip(tr("Back to all Desk tabs (← or Backspace)"));
             break;
         case HitRegion::Scope:
             setToolTip(tr("Click to rename this Desk folder"));
@@ -669,7 +669,7 @@ static void draw_fallback_row_icon(QPainter& painter, QRectF const& icon_rect, i
         painter.drawLine(c, QPointF(c.x(), c.y() - 3.2));
         painter.drawLine(c, QPointF(c.x() + 2.5, c.y() + 1.3));
     } else {
-        // Minimal globe for trails without a favicon.
+        // Minimal globe for tabs without a favicon.
         QPen pen(color, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
         painter.setPen(pen);
         painter.setBrush(Qt::NoBrush);
@@ -879,7 +879,7 @@ private:
             painter.drawText(cap_rect, Qt::AlignCenter, QString::number(shortcut_number));
         }
 
-        // Crisp straight vertical guide lines for nested child trails and Shelf folder contents.
+        // Crisp straight vertical guide lines for nested child tabs and Shelf folder contents.
         if (visual_depth > 0) {
             painter.save();
             painter.setRenderHint(QPainter::Antialiasing, false);
@@ -938,7 +938,7 @@ private:
 
         qreal cursor_x = pill.left() + 10.0;
 
-        // Optional chevron for Shelf folders and Desk forking-trail parents.
+        // Optional chevron for Shelf folders and Desk parent tabs with nested children.
         if (has_chevron) {
             QPointF chevron_center(cursor_x + 5.0, pill.center().y());
             auto chevron_color = has_solid_selection ? m_colors.selection_text : (is_selected ? secondary_color : m_colors.muted_text);
@@ -1029,7 +1029,7 @@ private:
             right_edge -= dot_r * 2.0 + 8.0;
         }
 
-        // Desk ephemeral-folder / task count pill when a parent trail has forked children.
+        // Desk ephemeral-folder / task count pill when a parent tab has forked children.
         if (row_kind == 1 && descendant_count > 0) {
             auto label = is_collapsed ? QStringLiteral("+%1").arg(descendant_count) : QString::number(descendant_count);
             auto bg = has_solid_selection
@@ -1439,7 +1439,7 @@ private:
         qreal rel_y = rect.height() > 0 ? static_cast<qreal>(pos.y() - rect.top()) / rect.height() : 0.5;
         int target_kind = target->data(ROW_KIND_ROLE).toInt();
 
-        // Shelf folders, Desk folders, and Desk trails accept "Onto" drops in the middle 50%.
+        // Shelf folders, Desk folders, and Desk tabs accept "Onto" drops in the middle 50%.
         bool allows_onto = (m_pane == BlujayOverlay::Pane::Shelf && target_kind == 4)
             || (m_pane == BlujayOverlay::Pane::Desk && (target_kind == 1 || target_kind == 5));
         if (allows_onto) {
@@ -1944,10 +1944,10 @@ void BlujayOverlay::update_pane_headers()
     if (!is_switcher && m_task_scope_folder_id.has_value()) {
         auto folder_title = display_title_for_desk_folder(*m_task_scope_folder_id);
         m_desk_header->set_scope_title(folder_title);
-        m_desk_header->set_action(tr("Trail"), tr("Start a new trail in “%1” (T)").arg(folder_title));
+        m_desk_header->set_action(tr("Tab"), tr("Open a new tab in “%1” (T)").arg(folder_title));
     } else {
         m_desk_header->set_scope_title({});
-        m_desk_header->set_action(tr("Trail"), tr("Start a new trail on the Desk (T)"));
+        m_desk_header->set_action(tr("Tab"), tr("Open a new tab on the Desk (T)"));
     }
     m_shelf_header->set_action(tr("Folder"), tr("Create a new folder on the Shelf (G)"));
 }
@@ -2346,7 +2346,7 @@ void BlujayOverlay::open(Mode mode, Focus focus)
     if (mode == Mode::Search)
         m_location->setPlaceholderText(tr("Search Desk, Shelf, and history"));
     else if (mode == Mode::NewTab && m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id))
-        m_location->setPlaceholderText(tr("New trail in “%1” — enter address or search").arg(display_title_for_desk_folder(*m_task_scope_folder_id)));
+        m_location->setPlaceholderText(tr("New tab in “%1” — enter address or search").arg(display_title_for_desk_folder(*m_task_scope_folder_id)));
     else
         m_location->setPlaceholderText(tr("Search Desk & Shelf, or enter address"));
     m_desk_delegate->set_active_pane(true);
@@ -2384,7 +2384,7 @@ void BlujayOverlay::start_editing(Mode mode, bool keep_address)
     if (mode == Mode::Search)
         m_location->setPlaceholderText(tr("Search Desk, Shelf, and history"));
     else if (mode == Mode::NewTab && m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id))
-        m_location->setPlaceholderText(tr("New trail in “%1” — enter address or search").arg(display_title_for_desk_folder(*m_task_scope_folder_id)));
+        m_location->setPlaceholderText(tr("New tab in “%1” — enter address or search").arg(display_title_for_desk_folder(*m_task_scope_folder_id)));
     else
         m_location->setPlaceholderText(tr("Search Desk & Shelf, or enter address"));
     update_navigation_buttons();
@@ -2525,7 +2525,7 @@ void BlujayOverlay::update_hint()
         hints.append({ tr("Esc"), tr("Cancel") });
     } else if (m_mode == Mode::Search || m_is_editing) {
         hints.append({ QStringLiteral("↵"), m_mode == Mode::Search ? tr("Open") : tr("Go") });
-        hints.append({ mod_enter, tr("New trail") });
+        hints.append({ mod_enter, tr("New tab") });
         hints.append({ tr("Tab"), tr("Desk ⇄ Shelf") });
         hints.append({ QStringLiteral("↑↓"), tr("Select") });
         hints.append({ tr("Esc"), tr("Commands") });
@@ -2541,7 +2541,7 @@ void BlujayOverlay::update_hint()
     } else {
         hints.append({ tr("Tab"), tr("Shelf") });
         if (m_task_scope_folder_id.has_value())
-            hints.append({ QStringLiteral("←"), tr("All trails") });
+            hints.append({ QStringLiteral("←"), tr("All tabs") });
         else
             hints.append({ QStringLiteral("→"), tr("Step in") });
         hints.append({ QStringLiteral("S"), tr("Save to Shelf") });
@@ -3049,8 +3049,8 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
 
     QListWidgetItem* held_header = nullptr;
     int held_count = 0;
-    QListWidgetItem* trails_header = nullptr;
-    int trails_count = 0;
+    QListWidgetItem* tabs_header = nullptr;
+    int tabs_count = 0;
 
     auto shows_numbers = !is_filtering && !is_switcher && !m_is_editing;
     auto shows_tree = nested_tabs_enabled() && !is_filtering && !is_switcher;
@@ -3059,15 +3059,15 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
 
     auto ensure_section_header = [&](bool in_held_group) {
         if (is_switcher) {
-            if (!trails_header)
-                trails_header = add_header(tr("Recent trails"));
-            ++trails_count;
-            trails_header->setData(ROW_HEADER_COUNT_ROLE, trails_count);
+            if (!tabs_header)
+                tabs_header = add_header(tr("Recent tabs"));
+            ++tabs_count;
+            tabs_header->setData(ROW_HEADER_COUNT_ROLE, tabs_count);
         } else if (is_filtering) {
-            if (!trails_header)
-                trails_header = add_header(tr("On your Desk"));
-            ++trails_count;
-            trails_header->setData(ROW_HEADER_COUNT_ROLE, trails_count);
+            if (!tabs_header)
+                tabs_header = add_header(tr("On your Desk"));
+            ++tabs_count;
+            tabs_header->setData(ROW_HEADER_COUNT_ROLE, tabs_count);
         } else if (!m_task_scope_folder_id.has_value()) {
             if (in_held_group) {
                 if (!held_header)
@@ -3075,10 +3075,10 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
                 ++held_count;
                 held_header->setData(ROW_HEADER_COUNT_ROLE, held_count);
             } else if (held_header) {
-                if (!trails_header)
-                    trails_header = add_header(tr("Recent"));
-                ++trails_count;
-                trails_header->setData(ROW_HEADER_COUNT_ROLE, trails_count);
+                if (!tabs_header)
+                    tabs_header = add_header(tr("Recent"));
+                ++tabs_count;
+                tabs_header->setData(ROW_HEADER_COUNT_ROLE, tabs_count);
             }
         }
     };
@@ -3130,7 +3130,7 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
         ensure_section_header(any_held);
 
         auto* item = new QListWidgetItem(title, m_desk_rows);
-        item->setToolTip(tr("%1 (%2 trails)").arg(title).arg(folder_tabs.size()));
+        item->setToolTip(folder_tabs.size() == 1 ? tr("%1 (1 tab)").arg(title) : tr("%1 (%2 tabs)").arg(title).arg(folder_tabs.size()));
         item->setData(ROW_KIND_ROLE, to_underlying(RowKind::DeskFolder));
         item->setData(ROW_DESK_FOLDER_ID_ROLE, static_cast<qulonglong>(folder_id));
         item->setData(ROW_DEPTH_ROLE, 0);
@@ -3145,7 +3145,7 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
         item->setData(ROW_HAS_USER_EDITS_ROLE, is_collapsed && has_user_edits);
     };
 
-    auto add_trail_row = [&](BlujayTabTree::DeskEntry const& entry) {
+    auto add_tab_row = [&](BlujayTabTree::DeskEntry const& entry) {
         auto* tab = static_cast<Tab*>(entry.tab);
         connect(tab, &Tab::title_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
         connect(tab, &Tab::favicon_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
@@ -3207,7 +3207,7 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
         if (entry.kind == BlujayTabTree::DeskEntry::Kind::Folder)
             add_desk_folder_row(entry.folder_id, entry.is_collapsed, entry.is_held);
         else
-            add_trail_row(entry);
+            add_tab_row(entry);
     }
 
     // History shows only when typing/filtering, appearing cleanly below Desk matches.
@@ -3235,7 +3235,7 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
     }
 
     if (m_desk_rows->count() == 0 && is_search && is_filtering) {
-        auto* empty = new QListWidgetItem(tr("No matching Desk trails or history"), m_desk_rows);
+        auto* empty = new QListWidgetItem(tr("No matching Desk tabs or history"), m_desk_rows);
         empty->setFlags(Qt::NoItemFlags);
         empty->setData(ROW_IS_EMPTY_STATE_ROLE, true);
     }
@@ -3352,7 +3352,7 @@ void BlujayOverlay::rebuild_shelf_rows(bool is_switcher, bool is_filtering, QStr
     walk_tree(walk_tree, root_items, 0, {});
 
     if (m_shelf_rows->count() == 0) {
-        auto* empty = new QListWidgetItem(tr("Your Shelf is empty.\nDrag a trail here, press S to save, or G for a folder."), m_shelf_rows);
+        auto* empty = new QListWidgetItem(tr("Your Shelf is empty.\nDrag a tab here, press S to save, or G for a folder."), m_shelf_rows);
         empty->setFlags(Qt::NoItemFlags);
         empty->setData(ROW_IS_EMPTY_STATE_ROLE, true);
     }
@@ -3602,17 +3602,17 @@ void BlujayOverlay::handle_middle_click(Pane pane, QListWidgetItem& item)
     activate_selected_row(true);
 }
 
-void BlujayOverlay::open_shelf_url(URL::URL const& url, bool force_new_trail)
+void BlujayOverlay::open_shelf_url(URL::URL const& url, bool force_new_tab)
 {
-    // If this Shelf favorite is already open on the Desk, jump straight to it unless Ctrl+Enter forced a fresh trail.
-    if (!force_new_trail && m_window.activate_tab_with_url(url, URL::ExcludeFragment::Yes)) {
+    // If this Shelf favorite is already open on the Desk, jump straight to it unless Ctrl+Enter forced a new tab.
+    if (!force_new_tab && m_window.activate_tab_with_url(url, URL::ExcludeFragment::Yes)) {
         close();
         return;
     }
 
-    // Reuse a blank page if the user is sitting on one; otherwise start a fresh trail so the previous page stays warm on the Desk.
+    // Reuse a blank page if the user is sitting on one; otherwise open a new tab so the previous page stays warm on the Desk.
     auto* current = m_tab_under_overlay.data();
-    bool reuse_blank = !force_new_trail && current && is_blank(current->url());
+    bool reuse_blank = !force_new_tab && current && is_blank(current->url());
     navigate_to(url, !reuse_blank);
 }
 
@@ -3642,7 +3642,7 @@ void BlujayOverlay::open_shelf_folder_all(String const& folder_id)
     m_task_scope_folder_id.clear();
     close();
 
-    // Open all pages as peer trails inside a real Desk folder named after the Shelf folder, and step right into it!
+    // Open all pages as peer tabs inside a real Desk folder named after the Shelf folder, and step right into it!
     Vector<void*> opened_tabs;
     opened_tabs.ensure_capacity(urls.size());
     for (size_t i = 0; i < urls.size(); ++i) {
@@ -3654,7 +3654,9 @@ void BlujayOverlay::open_shelf_folder_all(String const& folder_id)
     if (desk_folder_id != 0)
         m_task_scope_folder_id = desk_folder_id;
     schedule_persist_tab_tree();
-    show_toast(tr("Opened “%1” (%2 trails)").arg(qstring_from_ak_string(folder_title)).arg(urls.size()));
+    show_toast(urls.size() == 1
+            ? tr("Opened “%1” (1 tab)").arg(qstring_from_ak_string(folder_title))
+            : tr("Opened “%1” (%2 tabs)").arg(qstring_from_ak_string(folder_title)).arg(urls.size()));
 }
 
 void BlujayOverlay::navigate_to(URL::URL const& url, bool in_new_tab)
@@ -3838,7 +3840,7 @@ void BlujayOverlay::navigate_in()
         return;
     }
 
-    // Main Desk: step into the selected Desk folder, or graduate the selected trail (even a plain tab) into one and step in.
+    // Main Desk: step into the selected Desk folder, or graduate the selected tab into one and step in.
     step_into_selected_task();
 }
 
@@ -3872,13 +3874,13 @@ void BlujayOverlay::navigate_out()
         return;
     }
 
-    // Desk pane: when stepped into a Desk folder, immediately step back out to all trails.
+    // Desk pane: when stepped into a Desk folder, immediately step back out to all tabs.
     if (m_task_scope_folder_id.has_value()) {
         step_out_of_task();
         return;
     }
 
-    // Main Desk: collapse an expanded Desk folder or parent trail, or jump up to the enclosing parent/folder.
+    // Main Desk: collapse an expanded Desk folder or parent tab, or jump up to the enclosing parent/folder.
     if (auto folder_id = selected_desk_folder_id(); folder_id.has_value()) {
         if (!m_tab_tree.is_folder_collapsed(*folder_id)) {
             m_tab_tree.set_folder_collapsed(*folder_id, true);
@@ -3940,7 +3942,7 @@ void BlujayOverlay::step_into_selected_task()
     if (!tab)
         return;
 
-    // If this trail is already inside a Desk folder, step into that folder.
+    // If this tab is already inside a Desk folder, step into that folder.
     if (auto existing_folder = m_tab_tree.folder_of(tab); existing_folder.has_value()) {
         m_task_scope_folder_id = *existing_folder;
         m_tab_tree.set_folder_collapsed(*existing_folder, false);
@@ -3950,7 +3952,7 @@ void BlujayOverlay::step_into_selected_task()
         return;
     }
 
-    // Graduate this trail (and any direct children, flattened 1 level) into a proper Desk folder and step into it.
+    // Graduate this tab (and any direct children, flattened 1 level) into a proper Desk folder and step into it.
     Tab* root = m_tab_tree.has_children(tab) ? tab : static_cast<Tab*>(m_tab_tree.root_of(tab));
     if (!root)
         root = tab;
@@ -4064,7 +4066,7 @@ void BlujayOverlay::save_branch_to_shelf(Tab* root, Optional<String> const& targ
     }
     if (target_folder_id.has_value())
         m_collapsed_shelf_folders.remove(*target_folder_id);
-    show_toast(tr("Saved %1 trails to Shelf folder").arg(savable.size()));
+    show_toast(tr("Saved %1 tabs to Shelf folder").arg(savable.size()));
 }
 
 void BlujayOverlay::save_desk_folder_to_shelf(BlujayTabTree::DeskFolderId folder_id, Optional<String> const& target_folder_id, Optional<size_t> insert_index)
@@ -4209,7 +4211,7 @@ void BlujayOverlay::commit_inline_edit()
             m_tab_tree.set_custom_title(target_tab, ak_string_from_qstring(text));
         schedule_persist_tab_tree();
         rebuild_rows_keeping_current_item();
-        show_toast(text.isEmpty() ? tr("Reset trail name") : tr("Named “%1”").arg(text));
+        show_toast(text.isEmpty() ? tr("Reset tab name") : tr("Named “%1”").arg(text));
     } else if (kind == InlineEditKind::RenameDeskFolder) {
         if (!desk_folder_id.has_value() || !m_tab_tree.has_folder(*desk_folder_id) || text.isEmpty())
             return;
@@ -4250,7 +4252,7 @@ void BlujayOverlay::handle_desk_drop_on_desk(int dragged_tab_index, QListWidgetI
         return;
 
     if (!target_item) {
-        // Dropped in empty space: pull out to a loose top-level trail (or peer inside current scoped folder).
+        // Dropped in empty space: pull out to a loose top-level tab (or peer inside current scoped folder).
         if (m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id))
             m_tab_tree.add_to_folder(dragged, *m_task_scope_folder_id, BlujayTabTree::InsertPosition::Last);
         else
@@ -4284,7 +4286,7 @@ void BlujayOverlay::handle_desk_drop_on_desk(int dragged_tab_index, QListWidgetI
     if (placement == DropPlacement::Onto) {
         m_tab_tree.attach_child(dragged, target, BlujayTabTree::InsertPosition::Last);
         m_tab_tree.set_collapsed(target, false);
-        show_toast(tr("Nested trail"));
+        show_toast(tr("Nested tab"));
     } else if (parent_tab_of(target) || m_tab_tree.folder_of(target).has_value()) {
         m_tab_tree.attach_sibling(dragged, target);
     } else {
@@ -4317,7 +4319,7 @@ void BlujayOverlay::handle_desk_drop_on_shelf(int dragged_tab_index, QListWidget
         }
     }
 
-    // Dragging a collapsed parent trail saves the whole branch as a Shelf folder.
+    // Dragging a collapsed parent tab saves the whole branch as a Shelf folder.
     if (m_tab_tree.is_collapsed(dragged) && m_tab_tree.has_children(dragged))
         save_branch_to_shelf(dragged, target_folder_id, insert_index);
     else
@@ -4716,7 +4718,7 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
         if (auto* selected = selected_tab()) {
             if (selected->is_pinned()) {
                 m_window.unpin_tab(*selected);
-                show_toast(tr("Released trail"));
+                show_toast(tr("Released tab"));
             } else {
                 m_window.pin_tab(*selected);
                 show_toast(tr("Held on Desk ★"));
@@ -4755,7 +4757,7 @@ void BlujayOverlay::close_selected_tab()
         return;
     }
     if (auto folder_id = selected_desk_folder_id(); folder_id.has_value()) {
-        // Consistent with W on nested parent tabs: unwrap the folder and keep its trails open on the Desk.
+        // Consistent with W on nested parent tabs: unwrap the folder and keep its tabs open on the Desk.
         m_tab_tree.dissolve_folder(*folder_id);
         if (m_task_scope_folder_id == folder_id)
             m_task_scope_folder_id.clear();

@@ -69,11 +69,11 @@ public:
     enum class Mode : u8 {
         // Enter acts on the current page or selected row.
         CurrentTab,
-        // Enter opens a new trail on the Desk, as Ctrl+T does in other browsers.
+        // Enter opens a new tab on the Desk, as Ctrl+T does in other browsers.
         NewTab,
-        // Ctrl+Tab: recent trails, most recently used first. Releasing Ctrl switches to the selected one.
+        // Ctrl+Tab: recent tabs, most recently used first. Releasing Ctrl switches to the selected one.
         Switcher,
-        // /: typing searches Desk trails, Shelf favorites & folders, and deeper history. It is never an address.
+        // /: typing searches Desk tabs, Shelf favorites & folders, and deeper history. It is never an address.
         Search,
     };
 
@@ -91,7 +91,7 @@ public:
     void open(Mode = Mode::CurrentTab, Focus = Focus::Commands);
     // Opens the switcher, or moves through it while it is open. 1 is Ctrl+Tab, -1 is Ctrl+Shift+Tab.
     void cycle_recent_tabs(int direction);
-    // Picks the selected trail if the switcher is currently open, and reports whether it was.
+    // Picks the selected tab if the switcher is currently open, and reports whether it was.
     bool commit_switcher();
     void close();
     void toggle();
@@ -99,13 +99,13 @@ public:
     void edit_address();
     // Copies the address of the current page, and says so for a moment over the page.
     void copy_current_url();
-    // Activates the 1-based trail at that position in the Desk list (no-op if out of range).
+    // Activates the 1-based tab at that position in the Desk list (no-op if out of range).
     void activate_tab_number(int number);
-    // Dismisses the selected Desk trail or removes the selected Shelf item.
+    // Dismisses the selected Desk tab or removes the selected Shelf item.
     void close_selected_tab();
-    // Dismisses the selected Desk trail along with all of its forked children.
+    // Dismisses the selected Desk tab along with all of its forked children.
     void close_selected_branch();
-    // A link opened in a new trail behind the current one, as with a middle click or Ctrl+click.
+    // A link opened in a new tab behind the current one, as with a middle click or Ctrl+click.
     void did_create_tab(Tab&);
     void did_open_background_tab(Tab&);
     void did_open_child_tab(Tab& child, Tab& parent);
@@ -211,7 +211,7 @@ private:
     void handle_middle_click(Pane, QListWidgetItem&);
     bool is_dead_space_for_right_click(QPoint const& overlay_pos) const;
     void navigate_to(URL::URL const&, bool in_new_tab);
-    void open_shelf_url(URL::URL const&, bool force_new_trail);
+    void open_shelf_url(URL::URL const&, bool force_new_tab);
     void open_shelf_folder_all(String const& folder_id);
     void open_page(StringView url);
     void update_navigation_buttons();
@@ -288,16 +288,16 @@ private:
     bool m_tab_change_refresh_is_pending { false };
     bool m_tab_tree_persist_is_pending { false };
     QPointer<Tab> m_tab_under_overlay;
-    // The tab whose address is being edited, when editing started from a highlighted Desk trail.
+    // The tab whose address is being edited, when editing started from a highlighted Desk tab.
     QPointer<Tab> m_edit_target_tab;
-    // When stepped into a Desk folder/task, only trails belonging to this folder appear on the Desk.
+    // When stepped into a Desk folder/task, only tabs belonging to this folder appear on the Desk.
     Optional<BlujayTabTree::DeskFolderId> m_task_scope_folder_id;
     // The address the overlay filled in for the selected row. Until the user changes it, it filters nothing.
     QString m_filled_address;
-    // Most recently activated first. Trails never activated, such as ones opened in the background, are not in it.
+    // Most recently activated first. Tabs never activated, such as ones opened in the background, are not in it.
     Vector<QPointer<Tab>> m_recent_tabs;
     BlujayTabTree m_tab_tree;
-    // Remembers the parent of recently closed child trails so Shift+T can put them back under the same parent.
+    // Remembers the parent of recently closed child tabs so Shift+T can put them back under the same parent.
     Vector<ClosedTabParent> m_closed_tab_parents;
     // Collapsed Shelf folder IDs, persisted to BlujayShelfState.json.
     HashTable<String> m_collapsed_shelf_folders;

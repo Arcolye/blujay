@@ -9,7 +9,6 @@ Arc features we don't have yet, by effort.
 
 ## Easy: Ladybird already does the hard part
 
-- [ ] **Pinned tabs ("Favorites")**: show pinned tabs first in the overlay; optionally jump back to the pinned URL. *Partly done:* `p` pins or unpins the selected tab, and the list marks pinned tabs, but doesn't put them first yet
 - [x] **History in the search**: typing in the overlay matches history after tabs and bookmarks, ranked by Ladybird's own autocomplete
 - [ ] **Learn from picks in the overlay**: report the row picked from the overlay to Ladybird's autocomplete service (`record_engagement`), as its address bar does, so history ranking improves from what's chosen in Blujay (the overlay only queries it for now)
 - [x] **Copy URL** (Ctrl+Shift+C): a key that copies the current page's URL, with a brief "Copied" toast
@@ -18,14 +17,12 @@ Arc features we don't have yet, by effort.
 - [x] **Renaming tabs**: give a tab your own title in the overlay list
 - [ ] Remove irrelevant Ladybug settings
 - [ ] Use SVG from worktree (may need to recreate it from original white background image)
+- [ ] "Trails" as a term to better convey the reality of "Tabs" was smart, but after 20 years of using the word "Tab" to describe a...tab, well I think we should completely eliminate the word "trail" and stick with the word "tab" in the UI, and in the code to the extent Ladybird uses that term. Also "trail" adds an incongruent metaphor to our Desk & Shelf analogy.
 
 
 ## Medium: real features, but self-contained
 
-- [ ] **Spaces**: separate sets of tabs (Work, Personal), each with its own pinned tabs; a row of space names in the overlay and a key to switch; saved with session restore
 - [ ] **Auto-archive**: close tabs not used for 12 hours and list them in an "Archived" section of the overlay (builds on the MRU tracking)
-- [ ] **Little Arc**: links from other apps open in a small throwaway window, floated by a Hyprland rule
-- [ ] **Peek**: preview a link in a small floating window without leaving the page
 - [ ] **Command Palette?**
 - [ ] **Rebindable keys**: pick your own keys in `about:shortcuts`; the overlay and the page already read one table, in `UI/Qt/BlujayKeymap.cpp`
 
@@ -33,14 +30,15 @@ Arc features we don't have yet, by effort.
 
 - [ ] **Boosts**: your own CSS and JS per site (depends on Ladybird supporting injected styles and scripts)
 - [ ] **Profiles per space**: separate logins per space (Ladybird seems to have only private windows and one profile)
-- [ ] **Reading mode**
 - [ ] **Hide element**
 
 ## Ideas: parked, still thinking
 
 - [x] **Nested tabs**: tabs opened from links become children of the tab they came from, indented in the overlay list; Ctrl+T tabs are top-level. Benefits, challenges and open questions in [ideas/nested-tabs.md](ideas/nested-tabs.md)
 - [ ] Get rid of "Hold"? If you want something to stay for a few days to a week, it can stay on the desk. Otherwise move it to the shelf. That's what a shelf is for. Then remove it.
-- [ ] Position the "forked" pill where where the link (if any) was clicked, not center top. 
+- [ ] Position the "forked" pill where where the link (if any) was clicked, not center top.
+- [ ] Similarly, indicate within the page or the cursor styling on hover when an ordinary left-click will open a new page
+- [ ] Should navving back from a new tab close the tab (so you're back on the original page)?
 - [ ] Need more mouse controls on the overlay: right click context menus, new tab, ...
 - [ ] Togglable content mode (reader mode, zen mode): small local llm finds the primary content in a webpage and renders it simple and large.
 - [ ]  
@@ -48,3 +46,9 @@ Arc features we don't have yet, by effort.
 ## Free thanks to Hyprland
 
 - [x] **Split view**: two Blujay windows, tiled side by side
+
+## Rejected features from Arc
+
+- **Little Arc**: links from other apps open in a small throwaway window, floated by a Hyprland rule
+- **Peek**: preview a link in a small floating window without leaving the page
+- **Spaces**: separate sets of tabs (Work, Personal), each with its own pinned tabs; a row of space names in the overlay and a key to switch; saved with session restore

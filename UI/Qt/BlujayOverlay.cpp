@@ -617,13 +617,23 @@ private:
         QRectF pill(row_left + indent, option.rect.top() + 2.0, option.rect.right() - (row_left + indent) - 4.0, option.rect.height() - 4.0);
         constexpr qreal pill_radius = 9.0;
 
+        bool const has_solid_selection = is_selected && !m_colors.selection_border.isValid();
+
         if (is_selected) {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(m_colors.selection);
-            painter.drawRoundedRect(pill, pill_radius, pill_radius);
+            if (m_colors.selection_border.isValid()) {
+                painter.setPen(QPen(m_colors.selection_border, 1.0));
+                painter.setBrush(m_colors.selection);
+                painter.drawRoundedRect(pill.adjusted(0.5, 0.5, -0.5, -0.5), pill_radius, pill_radius);
+            } else {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(m_colors.selection);
+                painter.drawRoundedRect(pill, pill_radius, pill_radius);
+            }
         } else if (is_hovered) {
             painter.setPen(Qt::NoPen);
-            painter.setBrush(with_alpha(m_colors.hover, m_colors.is_dark ? 0.72 : 0.85));
+            auto hover_fill = m_colors.hover;
+            hover_fill.setAlphaF(hover_fill.alphaF() * (m_colors.is_dark ? 0.72 : 0.85));
+            painter.setBrush(hover_fill);
             painter.drawRoundedRect(pill, pill_radius, pill_radius);
         } else if (is_current) {
             painter.setPen(Qt::NoPen);
@@ -640,7 +650,7 @@ private:
         if (is_current) {
             QRectF bar(pill.left() + 4.0, pill.center().y() - 8.5, 3.0, 17.0);
             painter.setPen(Qt::NoPen);
-            painter.setBrush(is_selected ? m_colors.selection_text : m_colors.accent);
+            painter.setBrush(has_solid_selection ? m_colors.selection_text : m_colors.accent);
             painter.drawRoundedRect(bar, 1.5, 1.5);
         }
 
@@ -654,7 +664,8 @@ private:
         // Optional chevron for Shelf folders and Desk forking-trail parents.
         if (has_chevron) {
             QPointF chevron_center(cursor_x + 5.0, pill.center().y());
-            draw_chevron(painter, chevron_center, is_collapsed, is_selected ? m_colors.selection_text : m_colors.muted_text);
+            auto chevron_color = has_solid_selection ? m_colors.selection_text : (is_selected ? secondary_color : m_colors.muted_text);
+            draw_chevron(painter, chevron_center, is_collapsed, chevron_color);
             cursor_x += 16.0;
         }
 
@@ -662,11 +673,11 @@ private:
         constexpr qreal badge_size = 24.0;
         QRectF badge_rect(cursor_x, pill.center().y() - badge_size / 2.0, badge_size, badge_size);
         bool is_folder_row = row_kind == 4 || row_kind == 5;
-        auto badge_bg = is_selected
+        auto badge_bg = has_solid_selection
             ? with_alpha(m_colors.selection_text, 0.16)
             : (is_folder_row
-                    ? with_alpha(m_colors.accent, m_colors.is_dark ? 0.14 : 0.11)
-                    : with_alpha(m_colors.text, m_colors.is_dark ? 0.07 : 0.05));
+                    ? with_alpha(m_colors.accent, m_colors.is_dark ? (is_selected ? 0.22 : 0.14) : (is_selected ? 0.16 : 0.11))
+                    : with_alpha(m_colors.text, m_colors.is_dark ? (is_selected ? 0.10 : 0.07) : (is_selected ? 0.06 : 0.05)));
         painter.setPen(Qt::NoPen);
         painter.setBrush(badge_bg);
         painter.drawRoundedRect(badge_rect, 6.5, 6.5);
@@ -677,11 +688,11 @@ private:
         auto icon = index.data(Qt::DecorationRole).value<QIcon>();
         if (!icon.isNull() && !is_folder_row) {
             QRect icon_target(qRound(badge_rect.center().x() - 7.5), qRound(badge_rect.center().y() - 7.5), 15, 15);
-            icon.paint(&painter, icon_target, Qt::AlignCenter, is_selected ? QIcon::Selected : QIcon::Normal);
+            icon.paint(&painter, icon_target, Qt::AlignCenter, has_solid_selection ? QIcon::Selected : QIcon::Normal);
         } else {
-            auto glyph_color = is_selected
+            auto glyph_color = has_solid_selection
                 ? m_colors.selection_text
-                : ((row_kind == 0 || is_folder_row) ? m_colors.accent : m_colors.muted_text);
+                : ((row_kind == 0 || is_folder_row) ? m_colors.accent : (is_selected ? secondary_color : m_colors.muted_text));
             draw_fallback_row_icon(painter, badge_rect, row_kind, is_collapsed, glyph_color);
         }
         painter.restore();
@@ -717,17 +728,17 @@ private:
 
         // ↵ keycap for the "Go to ..." row.
         if (row_kind == 0) {
-            auto cap_bg = is_selected ? with_alpha(m_colors.selection_text, 0.16) : with_alpha(m_colors.accent, 0.14);
-            auto cap_border = is_selected ? with_alpha(m_colors.selection_text, 0.34) : with_alpha(m_colors.accent, 0.35);
-            draw_pill(QStringLiteral("↵"), cap_bg, is_selected ? m_colors.selection_text : m_colors.accent, cap_border, 22.0, 6.0);
+            auto cap_bg = has_solid_selection ? with_alpha(m_colors.selection_text, 0.16) : with_alpha(m_colors.accent, 0.14);
+            auto cap_border = has_solid_selection ? with_alpha(m_colors.selection_text, 0.34) : with_alpha(m_colors.accent, 0.35);
+            draw_pill(QStringLiteral("↵"), cap_bg, has_solid_selection ? m_colors.selection_text : m_colors.accent, cap_border, 22.0, 6.0);
         }
 
         // Shelf / Desk folder count pill.
         if (row_kind == 4 || row_kind == 5) {
-            auto bg = is_selected
+            auto bg = has_solid_selection
                 ? with_alpha(m_colors.selection_text, 0.18)
-                : (row_kind == 5 && is_collapsed ? with_alpha(m_colors.accent, 0.15) : with_alpha(m_colors.text, 0.07));
-            auto fg = is_selected ? m_colors.selection_text : (row_kind == 5 && is_collapsed ? m_colors.accent : secondary_color);
+                : (row_kind == 5 && is_collapsed ? with_alpha(m_colors.accent, 0.15) : with_alpha(m_colors.text, is_selected ? 0.10 : 0.07));
+            auto fg = has_solid_selection ? m_colors.selection_text : (row_kind == 5 && is_collapsed ? m_colors.accent : secondary_color);
             draw_pill(QString::number(descendant_count), bg, fg, Qt::transparent, 20.0, 9.5);
         }
 
@@ -736,7 +747,7 @@ private:
             qreal dot_r = 3.2;
             QPointF dot_center(right_edge - dot_r, pill.center().y());
             painter.setPen(Qt::NoPen);
-            painter.setBrush(is_selected ? m_colors.selection_text : m_colors.accent);
+            painter.setBrush(has_solid_selection ? m_colors.selection_text : m_colors.accent);
             painter.drawEllipse(dot_center, dot_r, dot_r);
             right_edge -= dot_r * 2.0 + 8.0;
         }
@@ -744,44 +755,44 @@ private:
         // Desk ephemeral-folder / task count pill when a parent trail has forked children.
         if (row_kind == 1 && descendant_count > 0) {
             auto label = is_collapsed ? QStringLiteral("+%1").arg(descendant_count) : QString::number(descendant_count);
-            auto bg = is_selected
+            auto bg = has_solid_selection
                 ? with_alpha(m_colors.selection_text, 0.18)
-                : (is_collapsed ? with_alpha(m_colors.accent, 0.16) : with_alpha(m_colors.text, 0.07));
-            auto fg = is_selected ? m_colors.selection_text : (is_collapsed ? m_colors.accent : secondary_color);
+                : (is_collapsed ? with_alpha(m_colors.accent, 0.16) : with_alpha(m_colors.text, is_selected ? 0.10 : 0.07));
+            auto fg = has_solid_selection ? m_colors.selection_text : (is_collapsed ? m_colors.accent : secondary_color);
             draw_pill(label, bg, fg, Qt::transparent, 20.0, 9.5);
         }
 
         // Audio / Mic / Draft / Held live badges on the Desk.
         if (audio_state == AUDIO_STATE_PLAYING) {
-            auto bg = is_selected ? with_alpha(m_colors.selection_text, 0.18) : with_alpha(m_colors.accent, 0.18);
-            auto fg = is_selected ? m_colors.selection_text : m_colors.accent;
+            auto bg = has_solid_selection ? with_alpha(m_colors.selection_text, 0.18) : with_alpha(m_colors.accent, 0.18);
+            auto fg = has_solid_selection ? m_colors.selection_text : m_colors.accent;
             draw_pill(QStringLiteral("♪ Playing"), bg, fg, Qt::transparent, 0.0, 9.5);
         } else if (audio_state == AUDIO_STATE_MUTED) {
-            auto bg = is_selected ? with_alpha(m_colors.selection_text, 0.14) : with_alpha(m_colors.text, 0.08);
+            auto bg = has_solid_selection ? with_alpha(m_colors.selection_text, 0.14) : with_alpha(m_colors.text, is_selected ? 0.10 : 0.08);
             draw_pill(QStringLiteral("Muted"), bg, secondary_color, Qt::transparent, 0.0, 9.5);
         }
 
         if (mic_active) {
             QColor mic_color(235, 92, 92);
-            auto bg = is_selected ? with_alpha(m_colors.selection_text, 0.18) : with_alpha(mic_color, 0.18);
-            auto fg = is_selected ? m_colors.selection_text : mic_color;
+            auto bg = has_solid_selection ? with_alpha(m_colors.selection_text, 0.18) : with_alpha(mic_color, 0.18);
+            auto fg = has_solid_selection ? m_colors.selection_text : mic_color;
             draw_pill(QStringLiteral("● Mic"), bg, fg, Qt::transparent, 0.0, 9.5);
         }
 
         if (has_user_edits) {
             QColor draft_color = m_colors.is_dark ? QColor(242, 184, 92) : QColor(186, 118, 16);
-            auto bg = is_selected ? with_alpha(m_colors.selection_text, 0.18) : with_alpha(draft_color, 0.16);
-            auto fg = is_selected ? m_colors.selection_text : draft_color;
+            auto bg = has_solid_selection ? with_alpha(m_colors.selection_text, 0.18) : with_alpha(draft_color, 0.16);
+            auto fg = has_solid_selection ? m_colors.selection_text : draft_color;
             draw_pill(QStringLiteral("✎ Draft"), bg, fg, Qt::transparent, 0.0, 9.5);
         }
 
         if (is_pinned) {
-            auto bg = is_selected ? with_alpha(m_colors.selection_text, 0.16) : with_alpha(m_colors.text, 0.08);
+            auto bg = has_solid_selection ? with_alpha(m_colors.selection_text, 0.16) : with_alpha(m_colors.text, is_selected ? 0.10 : 0.08);
             draw_pill(QStringLiteral("★ Held"), bg, secondary_color, Qt::transparent, 0.0, 9.5);
         }
 
         if (depth > MAX_VISUAL_TREE_DEPTH) {
-            auto bg = is_selected ? with_alpha(m_colors.selection_text, 0.16) : with_alpha(m_colors.text, 0.08);
+            auto bg = has_solid_selection ? with_alpha(m_colors.selection_text, 0.16) : with_alpha(m_colors.text, is_selected ? 0.10 : 0.08);
             draw_pill(QStringLiteral("↳%1").arg(depth), bg, secondary_color, Qt::transparent, 0.0, 6.0);
         }
 
@@ -985,9 +996,15 @@ protected:
             p.setRenderHint(QPainter::Antialiasing);
             auto bg = m_colors.selection.isValid() ? with_alpha(m_colors.selection, 0.92) : QColor(60, 120, 220, 230);
             auto fg = m_colors.selection_text.isValid() ? m_colors.selection_text : QColor(Qt::white);
-            p.setPen(Qt::NoPen);
-            p.setBrush(bg);
-            p.drawRoundedRect(QRectF(0, 0, pill_size.width(), pill_size.height()), 9.0, 9.0);
+            if (m_colors.selection_border.isValid()) {
+                p.setPen(QPen(m_colors.selection_border, 1.0));
+                p.setBrush(bg);
+                p.drawRoundedRect(QRectF(0.5, 0.5, pill_size.width() - 1.0, pill_size.height() - 1.0), 9.0, 9.0);
+            } else {
+                p.setPen(Qt::NoPen);
+                p.setBrush(bg);
+                p.drawRoundedRect(QRectF(0, 0, pill_size.width(), pill_size.height()), 9.0, 9.0);
+            }
             p.setFont(drag_font);
             p.setPen(fg);
             p.drawText(QRect(14, 0, pill_size.width() - 28, pill_size.height()), Qt::AlignVCenter | Qt::AlignLeft, elided);
@@ -2004,9 +2021,12 @@ void BlujayOverlay::apply_theme()
 
     setStyleSheet(overlay_style + scrollbar_style);
 
+    auto toast_border = colors.selection_border.isValid()
+        ? QStringLiteral(" border: 1px solid %1;").arg(qss_color(colors.selection_border))
+        : QString {};
     m_toast_label->setStyleSheet(
-        QStringLiteral("#BlujayToast { background: %1; color: %2; border-radius: 16px; padding: 8px 18px; font-size: 13px; font-weight: 600; }")
-            .arg(qss_color(colors.selection), qss_color(colors.selection_text)));
+        QStringLiteral("#BlujayToast { background: %1; color: %2;%3 border-radius: 16px; padding: 8px 18px; font-size: 13px; font-weight: 600; }")
+            .arg(qss_color(colors.selection), qss_color(colors.selection_text), toast_border));
 
     if (isVisible()) {
 #if defined(AK_OS_MACOS)
@@ -2664,10 +2684,16 @@ void BlujayOverlay::show_toast(QString const& message)
     {
         QPainter painter(&image);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(m_colors.selection.isValid() ? m_colors.selection : palette().color(QPalette::Highlight));
         qreal pill_radius = size.height() / 2.0;
-        painter.drawRoundedRect(QRectF { QPointF {}, QSizeF { size } }, pill_radius, pill_radius);
+        if (m_colors.selection_border.isValid()) {
+            painter.setPen(QPen(m_colors.selection_border, 1.0));
+            painter.setBrush(m_colors.selection);
+            painter.drawRoundedRect(QRectF { QPointF {}, QSizeF { size } }.adjusted(0.5, 0.5, -0.5, -0.5), pill_radius, pill_radius);
+        } else {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(m_colors.selection.isValid() ? m_colors.selection : palette().color(QPalette::Highlight));
+            painter.drawRoundedRect(QRectF { QPointF {}, QSizeF { size } }, pill_radius, pill_radius);
+        }
         painter.setFont(font);
         painter.setPen(m_colors.selection_text.isValid() ? m_colors.selection_text : palette().color(QPalette::HighlightedText));
         painter.drawText(QRect { QPoint {}, size }, Qt::AlignCenter, text);

@@ -166,6 +166,7 @@ BlujayOverlayColors blujay_colors_from_omarchy(OmarchyThemeColors const& omarchy
         .field_border = field_border,
         .accent = omarchy.accent,
         .selection = omarchy.accent,
+        .selection_border = {},
         .selection_text = contrasting_text_color(omarchy.accent, omarchy.darker_background, QColor(Qt::white)),
         .text = omarchy.foreground,
         .muted_text = muted_text,
@@ -175,25 +176,81 @@ BlujayOverlayColors blujay_colors_from_omarchy(OmarchyThemeColors const& omarchy
     };
 }
 
-static BlujayOverlayColors blujay_colors_from_ladybird_panel()
+static QColor accent_with_contrast(QColor color, QColor const& background, double minimum_ratio, bool lighten)
 {
-    auto const& panel = Theme::panel();
-    auto accent = Theme::accent();
-    auto selection = Theme::selected_row();
+    if (!color.isValid())
+        return color;
 
+    double const step = lighten ? 0.02 : -0.02;
+    auto hue = color.hslHueF();
+    auto saturation = color.hslSaturationF();
+    auto lightness = color.lightnessF();
+    auto safe_hue = hue < 0.0 ? 0.0 : hue;
+
+    while (contrast_ratio(color, background) < minimum_ratio) {
+        lightness += step;
+        if (lightness <= 0.0 || lightness >= 1.0)
+            break;
+        color = QColor::fromHslF(safe_hue, saturation, lightness);
+    }
+    return color;
+}
+
+static BlujayOverlayColors neutral_overlay_surfaces(bool is_dark)
+{
+    if (is_dark) {
+        QColor backdrop(0x0c, 0x0c, 0x0e);
+        QColor text(0xf2, 0xf2, 0xf5);
+        return BlujayOverlayColors {
+            .backdrop = backdrop,
+            .field_background = QColor(0x18, 0x18, 0x1c),
+            .field_border = QColor(0x36, 0x36, 0x3f),
+            .accent = {},
+            .selection = {},
+            .selection_border = {},
+            .selection_text = {},
+            .text = text,
+            .muted_text = blend_colors(text, backdrop, 0.62),
+            .hover = QColor(0x1f, 0x1f, 0x24),
+            .guide = QColor(0x42, 0x42, 0x4d),
+            .is_dark = true,
+        };
+    }
+
+    QColor backdrop(0xf2, 0xf2, 0xf5);
+    QColor text(0x1d, 0x1d, 0x1f);
     return BlujayOverlayColors {
-        .backdrop = panel.surface,
-        .field_background = panel.page,
-        .field_border = panel.separator,
-        .accent = accent,
-        .selection = selection,
-        .selection_text = contrasting_text_color(selection),
-        .text = panel.text,
-        .muted_text = panel.muted,
-        .hover = panel.control,
-        .guide = panel.separator,
-        .is_dark = Theme::is_dark(),
+        .backdrop = backdrop,
+        .field_background = QColor(Qt::white),
+        .field_border = QColor(0xc8, 0xc8, 0xd0),
+        .accent = {},
+        .selection = {},
+        .selection_border = {},
+        .selection_text = {},
+        .text = text,
+        .muted_text = blend_colors(text, backdrop, 0.62),
+        .hover = QColor(0xe4, 0xe4, 0xea),
+        .guide = QColor(0xb6, 0xb6, 0xc0),
+        .is_dark = false,
     };
+}
+
+static BlujayOverlayColors blujay_colors_from_ladybird_appearance()
+{
+    bool const is_dark = Theme::is_dark();
+    auto colors = neutral_overlay_surfaces(is_dark);
+    auto accent = accent_with_contrast(Theme::accent(), colors.backdrop, 4.5, is_dark);
+
+    // Keep surfaces neutral so the chosen accent color stays an accent: crisp accent focus/indicators and a
+    // softly tinted selection pill framed by an accent hairline, preserving high text and favicon clarity.
+    colors.accent = accent;
+    colors.selection = is_dark
+        ? blend_colors(accent, colors.field_background, 0.24)
+        : blend_colors(accent, colors.backdrop, 0.16);
+    colors.selection_border = accent;
+    colors.selection_border.setAlphaF(is_dark ? 0.55 : 0.48);
+    colors.selection_text = colors.text;
+    return colors;
 }
 
 BlujayOverlayColors resolve_blujay_overlay_colors(QWidget const& window, bool is_private, WebView::Appearance const& appearance, Optional<OmarchyThemeColors> const& omarchy)
@@ -208,17 +265,18 @@ BlujayOverlayColors resolve_blujay_overlay_colors(QWidget const& window, bool is
             .field_border = chrome.separator,
             .accent = accent,
             .selection = selection,
+            .selection_border = {},
             .selection_text = contrasting_text_color(selection),
             .text = chrome.text,
             .muted_text = chrome.muted,
-            .hover = chrome.hover,
+            .hover = blend_colors(QColor(Qt::white), chrome.toolbar, 0.09),
             .guide = chrome.separator,
             .is_dark = true,
         };
     }
 
     if (appearance.color_theme != WebView::ColorTheme::Neutral)
-        return blujay_colors_from_ladybird_panel();
+        return blujay_colors_from_ladybird_appearance();
 
     if (omarchy.has_value()) {
         bool matches_interface_theme = appearance.interface_theme == WebView::ThemePreference::System
@@ -228,16 +286,16 @@ BlujayOverlayColors resolve_blujay_overlay_colors(QWidget const& window, bool is
         if (matches_interface_theme)
             return blujay_colors_from_omarchy(*omarchy);
 
-        // User explicitly forced Light or Dark in Ladybird opposite to Omarchy's mode: keep Ladybird's light/dark
+        // User explicitly forced Light or Dark in Ladybird opposite to Omarchy's mode: keep neutral light/dark
         // surfaces while still honoring Omarchy's accent color.
-        auto colors = blujay_colors_from_ladybird_panel();
+        auto colors = neutral_overlay_surfaces(Theme::is_dark());
         colors.accent = omarchy->accent;
         colors.selection = omarchy->accent;
         colors.selection_text = contrasting_text_color(omarchy->accent, omarchy->darker_background, QColor(Qt::white));
         return colors;
     }
 
-    return blujay_colors_from_ladybird_panel();
+    return blujay_colors_from_ladybird_appearance();
 }
 
 BlujayOmarchyThemeWatcher& BlujayOmarchyThemeWatcher::the()

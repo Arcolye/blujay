@@ -26,6 +26,7 @@ struct BlujayOverlayColors {
     QColor field_border;
     QColor accent;
     QColor selection;
+    QColor selection_border {};
     QColor selection_text;
     QColor text;
     QColor muted_text;
@@ -64,9 +65,9 @@ BlujayOverlayColors blujay_colors_from_omarchy(OmarchyThemeColors const&);
 
 // Resolves overlay colors with precedence:
 //   1. Private window (Ladybird's private dark-violet chrome)
-//   2. Explicit Ladybird Color Theme (anything other than Neutral)
+//   2. Explicit Ladybird Accent Color (neutral Light/Dark surfaces + refined accent & softly tinted selection)
 //   3. Omarchy colors.toml (on Neutral when available; honors explicit Light/Dark override)
-//   4. Ladybird Theme::panel() + Theme::accent() / Theme::selected_row() (follows system Light/Dark & accent)
+//   4. Neutral Light/Dark surfaces + system accent (when Omarchy is not active)
 BlujayOverlayColors resolve_blujay_overlay_colors(QWidget const& window, bool is_private, WebView::Appearance const&, Optional<OmarchyThemeColors> const& omarchy);
 
 // Watches ~/.local/state/omarchy/current/theme/colors.toml (re-arming across symlink swaps) and emits changed() live.

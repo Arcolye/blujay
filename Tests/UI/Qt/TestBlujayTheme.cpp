@@ -99,32 +99,98 @@ TEST_CASE(blujay_overlay_color_precedence_respects_private_ladybird_theme_and_om
     EXPECT_EQ(omarchy_resolved.backdrop, QColor("#1e1e2e"));
     EXPECT_EQ(omarchy_resolved.accent, QColor("#89b4fa"));
     EXPECT_EQ(omarchy_resolved.selection, QColor("#89b4fa"));
+    EXPECT(!omarchy_resolved.selection_border.isValid());
     EXPECT(omarchy_resolved.selection_text.lightness() < 40);
 
-    // 2. Explicit Ladybird Color Theme overrides Omarchy.
+    // 2. Explicit Ladybird Accent Color overrides Omarchy with neutral surfaces and a refined accent/selection.
+    settings.interface_theme = WebView::ThemePreference::Dark;
     settings.color_theme = WebView::ColorTheme::Moss;
+    Theme::set_interface_theme(settings.interface_theme);
     Theme::set_color_theme(settings.color_theme);
     auto moss_resolved = resolve_blujay_overlay_colors(normal_window, false, settings, omarchy);
-    EXPECT_EQ(moss_resolved.backdrop, Theme::panel().surface);
-    EXPECT_EQ(moss_resolved.accent, Theme::accent());
-    EXPECT_EQ(moss_resolved.selection, Theme::selected_row());
+    EXPECT(moss_resolved.is_dark);
+    EXPECT_NE(moss_resolved.backdrop, QColor("#1e1e2e"));
+    EXPECT_NE(moss_resolved.backdrop, Theme::panel().surface);
+    EXPECT(moss_resolved.selection_border.isValid());
+    EXPECT_EQ(moss_resolved.selection_text, moss_resolved.text);
+    EXPECT_EQ(moss_resolved.hover.alpha(), 255);
 
     // 3. Private window overrides both Ladybird Color Theme and Omarchy.
     auto private_resolved = resolve_blujay_overlay_colors(private_window, true, settings, omarchy);
     EXPECT_EQ(private_resolved.backdrop, Theme::chrome(private_window).toolbar);
+    EXPECT(!private_resolved.selection_border.isValid());
+    EXPECT_EQ(private_resolved.hover.alpha(), 255);
     EXPECT(private_resolved.is_dark);
 
-    // 4. Explicit Light mode in Ladybird with a dark Omarchy theme keeps Light surfaces and Omarchy accent.
+    // 4. Explicit Light mode in Ladybird with a dark Omarchy theme keeps neutral Light surfaces and Omarchy accent.
     settings.color_theme = WebView::ColorTheme::Neutral;
     settings.interface_theme = WebView::ThemePreference::Light;
     Theme::set_color_theme(settings.color_theme);
     Theme::set_interface_theme(settings.interface_theme);
     auto light_override = resolve_blujay_overlay_colors(normal_window, false, settings, omarchy);
     EXPECT(!light_override.is_dark);
-    EXPECT_EQ(light_override.backdrop, Theme::panel().surface);
+    EXPECT(light_override.backdrop.lightness() > 220);
     EXPECT_EQ(light_override.accent, QColor("#89b4fa"));
+    EXPECT_EQ(light_override.selection, QColor("#89b4fa"));
+    EXPECT(!light_override.selection_border.isValid());
 
     // Restore defaults for subsequent tests.
+    Theme::set_interface_theme(WebView::ThemePreference::System);
+    Theme::set_color_theme(WebView::ColorTheme::Neutral);
+}
+
+TEST_CASE(accent_color_does_not_tint_neutral_overlay_surfaces)
+{
+    QWidget window;
+    Optional<OmarchyThemeColors> no_omarchy;
+
+    constexpr WebView::ColorTheme accent_themes[] = {
+        WebView::ColorTheme::Harbor,
+        WebView::ColorTheme::Glacier,
+        WebView::ColorTheme::Lagoon,
+        WebView::ColorTheme::Moss,
+        WebView::ColorTheme::Saffron,
+        WebView::ColorTheme::Copper,
+        WebView::ColorTheme::Cherry,
+        WebView::ColorTheme::Blossom,
+        WebView::ColorTheme::Lavender,
+    };
+
+    for (auto preference : { WebView::ThemePreference::Dark, WebView::ThemePreference::Light }) {
+        WebView::Appearance neutral_settings;
+        neutral_settings.interface_theme = preference;
+        neutral_settings.color_theme = WebView::ColorTheme::Neutral;
+        Theme::set_interface_theme(preference);
+        Theme::set_color_theme(WebView::ColorTheme::Neutral);
+        auto baseline = resolve_blujay_overlay_colors(window, false, neutral_settings, no_omarchy);
+
+        for (auto theme : accent_themes) {
+            WebView::Appearance settings;
+            settings.interface_theme = preference;
+            settings.color_theme = theme;
+            Theme::set_color_theme(theme);
+
+            auto resolved = resolve_blujay_overlay_colors(window, false, settings, no_omarchy);
+
+            // Surfaces, borders, hover, and text stay completely neutral regardless of accent color.
+            EXPECT_EQ(resolved.backdrop, baseline.backdrop);
+            EXPECT_EQ(resolved.field_background, baseline.field_background);
+            EXPECT_EQ(resolved.field_border, baseline.field_border);
+            EXPECT_EQ(resolved.guide, baseline.guide);
+            EXPECT_EQ(resolved.hover, baseline.hover);
+            EXPECT_EQ(resolved.text, baseline.text);
+            EXPECT_EQ(resolved.muted_text, baseline.muted_text);
+
+            // Accent and soft selection stay distinct, valid, and high-contrast.
+            EXPECT(resolved.accent.isValid());
+            EXPECT(resolved.selection.isValid());
+            EXPECT(resolved.selection_border.isValid());
+            EXPECT_NE(resolved.selection, resolved.backdrop);
+            EXPECT_NE(resolved.selection, resolved.accent);
+            EXPECT_EQ(resolved.selection_text, resolved.text);
+        }
+    }
+
     Theme::set_interface_theme(WebView::ThemePreference::System);
     Theme::set_color_theme(WebView::ColorTheme::Neutral);
 }

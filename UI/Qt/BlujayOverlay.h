@@ -8,6 +8,7 @@
 
 #include <AK/HashTable.h>
 #include <AK/Optional.h>
+#include <AK/OwnPtr.h>
 #include <AK/Platform.h>
 #include <AK/String.h>
 #include <AK/Vector.h>
@@ -40,6 +41,7 @@ class QTimer;
 class QToolButton;
 
 namespace WebView {
+class Autocomplete;
 struct AutocompleteSuggestion;
 struct ContextMenuRequest;
 }
@@ -144,6 +146,7 @@ private:
         History = 3,
         ShelfFolder = 4,
         DeskFolder = 5,
+        SearchSuggestion = 6,
     };
 
     enum class InlineEditKind : u8 {
@@ -199,6 +202,7 @@ private:
     void schedule_tab_change_refresh();
     virtual void appearance_changed() override;
     virtual void tab_settings_changed() override;
+    virtual void search_engine_settings_changed() override;
     virtual void bookmarks_changed() override;
     void apply_theme();
     void update_hint();
@@ -265,7 +269,7 @@ private:
     // Rebuilds the lists with the same row selected, wherever it moved to, such as when history arrives after typing.
     void rebuild_rows_keeping_current_item();
     void query_history();
-    void did_receive_history(u64 query_id, Vector<WebView::AutocompleteSuggestion>);
+    void did_receive_history(u64 query_id, Vector<WebView::AutocompleteSuggestion>, bool include_search_suggestions);
     // Rebuilds the lists once the current turn of the event loop is done, however many tabs changed their titles.
     void schedule_rows_refresh();
     void show_toast(QString const&);
@@ -346,13 +350,15 @@ private:
     OverlayRowDelegate* m_shelf_delegate { nullptr };
     KeycapHintBar* m_hint { nullptr };
 
-    // The history matches for the typing, which come from Ladybird's autocomplete service a moment after each key.
+    // The history and search suggestion matches for the typing, from Ladybird's autocomplete engine.
+    OwnPtr<WebView::Autocomplete> m_autocomplete;
     u64 m_history_client_id { 0 };
     u64 m_history_query_id { 0 };
-    // The typing m_history matches. Until the matches for newer typing arrive, the ones shown are those that still match.
+    // The typing m_history and m_search_suggestions match. Until matches for newer typing arrive, rows that still match stay visible.
     QString m_history_query;
     QString m_pending_history_query;
     Vector<HistoryRow> m_history;
+    Vector<QString> m_search_suggestions;
 
     // The toast shows as an image on the page's own surface where it can, which costs the page nothing, and as a
     // widget over the page otherwise.

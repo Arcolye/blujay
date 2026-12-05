@@ -4,7 +4,7 @@ Arc features we don't have yet, by effort.
 
 ## Bugs
 
-- [ ] **Search suggestions?**: I enabled search suggestions in Ladybird settings, but I don't see them in the Blujay URL bar
+- [x] **Search suggestions?**: I enabled search suggestions in Ladybird settings, but I don't see them in the Blujay URL bar
 - [x] V (paste) command should open new tab, not replace current tab
 
 ## Easy: Ladybird already does the hard part

@@ -1,0 +1,45 @@
+/*
+ * Blujay: adapts Ladybird's autocomplete suggestions for the overlay's history and search sections.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include <AK/ByteBuffer.h>
+#include <AK/Optional.h>
+#include <AK/Span.h>
+#include <AK/String.h>
+#include <AK/StringView.h>
+#include <AK/Vector.h>
+#include <LibURL/URL.h>
+#include <LibWebView/Autocomplete.h>
+#include <LibWebView/SearchEngine.h>
+
+namespace Ladybird {
+
+struct BlujayHistoryMatch {
+    String title;
+    String url;
+    Optional<ByteBuffer> favicon_png;
+};
+
+struct BlujaySearchSuggestion {
+    String query;
+};
+
+struct BlujayAutocompletePartition {
+    Vector<BlujayHistoryMatch> history;
+    Vector<BlujaySearchSuggestion> search_suggestions;
+};
+
+BlujayAutocompletePartition partition_blujay_autocomplete_suggestions(
+    StringView typed_query,
+    ReadonlySpan<WebView::AutocompleteSuggestion> suggestions,
+    bool include_search_suggestions);
+
+Optional<URL::URL> url_for_blujay_search_suggestion(
+    StringView query,
+    Optional<WebView::SearchEngine> const& search_engine);
+
+}

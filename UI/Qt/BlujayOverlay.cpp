@@ -16,6 +16,7 @@
 #include <LibWebView/URL.h>
 #include <LibWebView/Utilities.h>
 #include <UI/Qt/Application.h>
+#include <UI/Qt/BlujayAutocomplete.h>
 #include <UI/Qt/BlujayHistoryTrail.h>
 #include <UI/Qt/BlujayKeymap.h>
 #include <UI/Qt/BlujayMarkdown.h>
@@ -657,7 +658,7 @@ static void draw_fallback_row_icon(QPainter& painter, QRectF const& icon_rect, i
     painter.setRenderHint(QPainter::Antialiasing);
     auto c = icon_rect.center();
 
-    // RowKind: 0=Go, 1=OpenTab, 2=Bookmark, 3=History, 4=ShelfFolder, 5=DeskFolder.
+    // RowKind: 0=Go, 1=OpenTab, 2=Bookmark, 3=History, 4=ShelfFolder, 5=DeskFolder, 6=SearchSuggestion.
     if (row_kind == 0) {
         // Right arrow for "Go to..."
         QPen pen(color, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
@@ -717,6 +718,13 @@ static void draw_fallback_row_icon(QPainter& painter, QRectF const& icon_rect, i
         painter.drawEllipse(c, 5.6, 5.6);
         painter.drawLine(c, QPointF(c.x(), c.y() - 3.2));
         painter.drawLine(c, QPointF(c.x() + 2.5, c.y() + 1.3));
+    } else if (row_kind == 6) {
+        // Minimal magnifying glass for search suggestions.
+        QPen pen(color, 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(QPointF(c.x() - 1.2, c.y() - 1.2), 4.4, 4.4);
+        painter.drawLine(QPointF(c.x() + 2.0, c.y() + 2.0), QPointF(c.x() + 5.4, c.y() + 5.4));
     } else {
         // Minimal globe for tabs without a favicon.
         QPen pen(color, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
@@ -1853,8 +1861,12 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
         rebuild_rows();
         query_history();
     });
+    m_autocomplete = make<WebView::Autocomplete>(Application::the(), m_window.is_private());
+    m_autocomplete->on_autocomplete_query_complete = [this](auto query_id, auto suggestions, auto) {
+        did_receive_history(query_id, AK::move(suggestions), m_mode != Mode::Search);
+    };
     m_history_client_id = Application::the().autocomplete_service().register_client([this](auto query_id, auto suggestions) {
-        did_receive_history(query_id, AK::move(suggestions));
+        did_receive_history(query_id, AK::move(suggestions), false);
     });
 
     // Wire Desk list callbacks.
@@ -2012,35 +2024,51 @@ void BlujayOverlay::query_history()
     auto& service = Application::the().autocomplete_service();
     auto text = m_location->text().trimmed();
     if (m_mode == Mode::Switcher || text.isEmpty()) {
+        m_autocomplete->cancel_pending_query();
         service.cancel(m_history_client_id);
+        m_history.clear();
+        m_search_suggestions.clear();
+        m_history_query.clear();
+        m_pending_history_query.clear();
         return;
     }
     m_pending_history_query = text;
-    service.query(m_history_client_id, ++m_history_query_id, ak_string_from_qstring(text), WebView::default_autocomplete_suggestion_limit);
+    if (m_mode == Mode::Search) {
+        m_autocomplete->cancel_pending_query();
+        m_search_suggestions.clear();
+        service.query(m_history_client_id, ++m_history_query_id, ak_string_from_qstring(text), WebView::default_autocomplete_suggestion_limit);
+    } else {
+        service.cancel(m_history_client_id);
+        m_autocomplete->query_autocomplete_engine(++m_history_query_id, ak_string_from_qstring(text), WebView::default_autocomplete_suggestion_limit);
+    }
 }
 
-void BlujayOverlay::did_receive_history(u64 query_id, Vector<WebView::AutocompleteSuggestion> suggestions)
+void BlujayOverlay::did_receive_history(u64 query_id, Vector<WebView::AutocompleteSuggestion> suggestions, bool include_search_suggestions)
 {
     // NB: Matches for typing that has changed since are dropped; the ones for the newest typing are on their way.
     if (query_id != m_history_query_id)
         return;
 
+    auto partition = partition_blujay_autocomplete_suggestions(
+        ak_string_from_qstring(m_pending_history_query),
+        suggestions.span(),
+        include_search_suggestions);
+
     m_history.clear();
-    for (auto& suggestion : suggestions) {
-        Optional<URL::URL> url;
-        if (suggestion.source == WebView::AutocompleteSuggestionSource::History)
-            url = URL::Parser::basic_parse(suggestion.text);
-        // NB: A learned row holds the address as the user typed it, such as "github.com".
-        else if (suggestion.source == WebView::AutocompleteSuggestionSource::Adaptive)
-            url = WebView::sanitize_url(suggestion.text);
-        if (!url.has_value())
-            continue;
-        auto address = qstring_from_ak_string(url->serialize());
-        if (any_of(m_history, [&](auto const& row) { return row.url == address; }))
-            continue;
-        auto title = suggestion.title.has_value() ? qstring_from_ak_string(*suggestion.title) : QString {};
-        m_history.append({ .title = AK::move(title), .url = AK::move(address), .icon = icon_from_png(suggestion.favicon_png) });
+    m_history.ensure_capacity(partition.history.size());
+    for (auto& match : partition.history) {
+        m_history.append({
+            .title = qstring_from_ak_string(match.title),
+            .url = qstring_from_ak_string(match.url),
+            .icon = icon_from_png(match.favicon_png),
+        });
     }
+
+    m_search_suggestions.clear();
+    m_search_suggestions.ensure_capacity(partition.search_suggestions.size());
+    for (auto const& suggestion : partition.search_suggestions)
+        m_search_suggestions.append(qstring_from_ak_string(suggestion.query));
+
     m_history_query = m_pending_history_query;
 
     if (isVisible())
@@ -2347,6 +2375,13 @@ void BlujayOverlay::apply_theme()
 void BlujayOverlay::appearance_changed()
 {
     apply_theme();
+}
+
+void BlujayOverlay::search_engine_settings_changed()
+{
+    m_search_suggestions.clear();
+    if (isVisible())
+        schedule_rows_refresh();
 }
 
 void BlujayOverlay::bookmarks_changed()
@@ -2806,6 +2841,8 @@ void BlujayOverlay::close()
         return;
     cancel_inline_edit();
     clear_pending_pasted_link();
+    m_autocomplete->cancel_pending_query();
+    Application::the().autocomplete_service().cancel(m_history_client_id);
     m_desk_rows->clear_middle_press();
     m_shelf_rows->clear_middle_press();
     m_edit_target_tab = nullptr;
@@ -3701,6 +3738,30 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
             item->setData(ROW_URL_ROLE, row.url);
             item->setData(ROW_TITLE_ROLE, display_title);
         }
+
+        auto const& search_settings = Application::settings().search_engine_settings();
+        if (!is_search && search_settings.suggestions && search_settings.engine.has_value()) {
+            QListWidgetItem* suggestions_header = nullptr;
+            int suggestions_count = 0;
+            auto filter_ak = ak_string_from_qstring(filter);
+            for (auto const& query : m_search_suggestions) {
+                auto query_ak = ak_string_from_qstring(query);
+                if (query_ak.bytes_as_string_view().equals_ignoring_ascii_case(filter_ak))
+                    continue;
+                if (!matches_are_current && !WebView::remote_autocomplete_suggestion_matches_input(query_ak, filter_ak))
+                    continue;
+                if (!suggestions_header)
+                    suggestions_header = add_header(tr("Search with %1").arg(qstring_from_ak_string(search_settings.engine->name)));
+                ++suggestions_count;
+                suggestions_header->setData(ROW_HEADER_COUNT_ROLE, suggestions_count);
+
+                auto* item = new QListWidgetItem(query, m_desk_rows);
+                item->setToolTip(tr("Search %1 for “%2”").arg(qstring_from_ak_string(search_settings.engine->name), query));
+                item->setData(ROW_KIND_ROLE, to_underlying(RowKind::SearchSuggestion));
+                item->setData(ROW_URL_ROLE, query);
+                item->setData(ROW_TITLE_ROLE, query);
+            }
+        }
     }
 
     if (m_desk_rows->count() == 0 && is_search && is_filtering) {
@@ -4020,6 +4081,10 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
                 navigate_to(*url, false);
         }
         return;
+    case RowKind::SearchSuggestion:
+        if (auto url = url_for_blujay_search_suggestion(row_url, Application::settings().search_engine_settings().engine); url.has_value())
+            navigate_to(*url, in_new_tab);
+        return;
     }
 }
 
@@ -4208,6 +4273,10 @@ QString BlujayOverlay::selected_row_url() const
         auto kind = static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt());
         if (kind == RowKind::Bookmark || kind == RowKind::History)
             return item->data(ROW_URL_ROLE).toString();
+        if (kind == RowKind::SearchSuggestion) {
+            if (auto url = url_for_blujay_search_suggestion(ak_string_from_qstring(item->data(ROW_URL_ROLE).toString()), Application::settings().search_engine_settings().engine); url.has_value())
+                return qstring_from_ak_string(url->serialize());
+        }
     }
     return {};
 }

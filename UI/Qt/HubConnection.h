@@ -197,6 +197,7 @@ private:
     virtual void view_loading_state_change(u64 view_id, bool is_loading) override;
     virtual void view_top_level_navigation_commit(u64 view_id) override;
     virtual void view_browser_history_traversal_complete(u64 view_id) override;
+    virtual void view_keyboard_history_traversal(u64 view_id, i32 delta, u32 modifiers, u64 target_index, i32 committed_step, bool hit_boundary) override;
     virtual void view_cursor_change(u64 view_id, Gfx::Cursor cursor) override;
     virtual void view_input_method_state_change(u64 view_id) override;
     virtual void view_enter_tooltip_area(u64 view_id, ByteString tooltip) override;

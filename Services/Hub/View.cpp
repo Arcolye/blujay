@@ -376,6 +376,13 @@ void View::forward_callbacks_to_ui(bool is_tab)
         }
     };
 
+    on_keyboard_history_traversal = [this](i32 delta, Web::UIEvents::KeyModifier modifiers, size_t target_index, i32 committed_step, bool hit_boundary) {
+        if (auto* ui = ConnectionFromUI::the()) {
+            push_state_to_ui();
+            ui->async_view_keyboard_history_traversal(view_id(), delta, to_underlying(modifiers), static_cast<u64>(target_index), committed_step, hit_boundary);
+        }
+    };
+
     on_cursor_change = [this](auto const&... arguments) {
         if (auto* ui = ConnectionFromUI::the()) {
             push_state_to_ui();

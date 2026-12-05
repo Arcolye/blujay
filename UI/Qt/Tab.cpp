@@ -20,6 +20,7 @@
 #include <LibWebView/Utilities.h>
 #include <LibWebView/WebContentClient.h>
 #include <UI/Qt/Application.h>
+#include <UI/Qt/BlujayHistoryTrail.h>
 #include <UI/Qt/ApplicationActions.h>
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BookmarkPopover.h>
@@ -380,6 +381,8 @@ void Tab::initialize(Optional<u64> hub_view_id)
 
     view().on_load_finish = [this](auto const&) {
         m_suppress_javascript_dialogs_until_navigation = false;
+        if (auto* trail = m_window->blujay_history_trail())
+            trail->note_tab_load_finished(*this);
     };
 
     view().on_top_level_navigation_commit = [this] {
@@ -395,8 +398,15 @@ void Tab::initialize(Optional<u64> hub_view_id)
         m_javascript_dialogs_blocked_for_document = false;
     };
 
+    view().on_keyboard_history_traversal = [this](i32 delta, Web::UIEvents::KeyModifier modifiers, size_t target_index, i32 committed_step, bool hit_boundary) {
+        if (auto* trail = m_window->blujay_history_trail())
+            trail->on_keyboard_history_traversal(*this, delta, modifiers, target_index, committed_step, hit_boundary);
+    };
+
     view().on_url_change = [this](auto const& url) {
         m_location_edit->set_url(url);
+        if (auto* trail = m_window->blujay_history_trail())
+            trail->note_tab_url(*this, url);
     };
 
     m_location_edit->on_navigation = [this](auto input, auto fallback_url, auto destination_kind) {
@@ -412,6 +422,8 @@ void Tab::initialize(Optional<u64> hub_view_id)
             m_needs_attention = true;
         m_title = AK::move(new_title);
         update_tab_title();
+        if (auto* trail = m_window->blujay_history_trail())
+            trail->note_tab_title(*this, m_title);
     };
 
     view().on_favicon_change = [this](auto const& bitmap) {
@@ -430,6 +442,8 @@ void Tab::initialize(Optional<u64> hub_view_id)
 
         m_favicon = favicon_with_rounded_corners(qpixmap);
         update_tab_icon();
+        if (auto* trail = m_window->blujay_history_trail())
+            trail->note_tab_favicon(*this, m_favicon);
     };
 
     // A dialog from a page says which site it comes from.
@@ -1355,6 +1369,8 @@ void Tab::update_hover_label()
 {
     if (m_hover_text.isEmpty())
         return;
+    if (m_window->blujay_history_trail() && m_window->blujay_history_trail()->is_visible())
+        return;
     m_hover_text_is_on_right = hover_text_belongs_on_right(m_view->mapFromGlobal(QCursor::pos()));
     auto text = QFontMetrics(m_hover_label->font()).elidedText(m_hover_text, Qt::ElideRight, width() / 2 - 10);
 
@@ -1388,7 +1404,8 @@ void Tab::hide_hover_label()
 {
     m_hover_text = {};
     if (m_hover_text_is_over_page) {
-        m_view->hide_image_over_page();
+        if (!(m_window->blujay_history_trail() && m_window->blujay_history_trail()->is_visible()))
+            m_view->hide_image_over_page();
         m_hover_text_is_over_page = false;
     }
     m_hover_label->hide();

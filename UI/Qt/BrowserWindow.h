@@ -44,6 +44,7 @@ class TabBarButton;
 class WebContentView;
 class BrowserWindow;
 class DevToolsBanner;
+class BlujayHistoryTrail;
 class BlujayOverlay;
 
 class ExitFullscreenButton : public QPushButton {
@@ -189,6 +190,7 @@ public:
     // Opens a window's restored tabs, keeping the session rows the store re-adopted for them.
     void restore_tabs(Vector<RestoredSessionTab> const&, i64 active_tab_index);
     Tab* current_tab() const { return m_current_tab; }
+    BlujayHistoryTrail* blujay_history_trail() const { return m_blujay_history_trail; }
     BlujayOverlay* blujay_overlay() const { return m_blujay_overlay; }
     bool start_window_move();
 
@@ -349,6 +351,7 @@ private:
     QPointer<WebContentView> m_page_cards_view;
     Vector<QPointer<Tab>> m_background_tabs_from_current_tab;
     DevToolsBanner* m_devtools_banner { nullptr };
+    BlujayHistoryTrail* m_blujay_history_trail { nullptr };
     BlujayOverlay* m_blujay_overlay { nullptr };
 
     QWidget* m_menu_bar_window_controls { nullptr };

@@ -16,6 +16,7 @@
 #include <LibWebView/URL.h>
 #include <LibWebView/Utilities.h>
 #include <UI/Qt/Application.h>
+#include <UI/Qt/BlujayHistoryTrail.h>
 #include <UI/Qt/BlujayKeymap.h>
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BookmarkStore.h>
@@ -2058,6 +2059,8 @@ void BlujayOverlay::paintEvent(QPaintEvent* event)
 
 void BlujayOverlay::open(Mode mode, Focus focus)
 {
+    if (auto* trail = m_window.blujay_history_trail())
+        trail->hide();
     cancel_inline_edit();
     m_mode = mode;
     m_active_pane = Pane::Desk;
@@ -2613,6 +2616,8 @@ QString BlujayOverlay::parent_prefix_for(Tab const* tab) const
 
 void BlujayOverlay::show_toast(QString const& message)
 {
+    if (auto* trail = m_window.blujay_history_trail())
+        trail->hide();
     hide_toast();
 
     if (isVisible()) {

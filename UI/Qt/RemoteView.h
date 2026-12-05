@@ -378,6 +378,7 @@ public:
     decltype(Hub::View::on_loading_state_change) on_loading_state_change;
     decltype(Hub::View::on_top_level_navigation_commit) on_top_level_navigation_commit;
     decltype(Hub::View::on_browser_history_traversal_complete) on_browser_history_traversal_complete;
+    decltype(Hub::View::on_keyboard_history_traversal) on_keyboard_history_traversal;
     decltype(Hub::View::on_request_dictionary_lookup) on_request_dictionary_lookup;
     decltype(Hub::View::on_favicon_change) on_favicon_change;
     decltype(Hub::View::on_cursor_change) on_cursor_change;

@@ -1031,6 +1031,8 @@ void AppKitWindowChromeSnapshots::update()
 
 void round_appkit_view_corners(QWidget& widget, qreal radius, QColor const& border_color)
 {
+    if (QGuiApplication::platformName() != "cocoa")
+        return;
     auto* view = reinterpret_cast<NSView*>(widget.winId());
     if (!view)
         return;
@@ -1068,6 +1070,7 @@ AppKitViewShadow::AppKitViewShadow()
     view.layer.masksToBounds = YES;
     view.hidden = YES;
     auto* caster = [[CALayer alloc] init];
+    caster.cornerCurve = kCACornerCurveContinuous;
     [view.layer addSublayer:caster];
     auto* focus_edge = [[CALayer alloc] init];
     auto* focus_ring = [[CALayer alloc] init];

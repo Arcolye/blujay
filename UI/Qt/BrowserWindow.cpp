@@ -18,6 +18,7 @@
 #include <LibWebView/HistoryStore.h>
 #include <LibWebView/URL.h>
 #include <UI/Qt/Application.h>
+#include <UI/Qt/BlujayHistoryTrail.h>
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeLayout.h>
@@ -465,6 +466,7 @@ BrowserWindow::BrowserWindow(Vector<URL::URL> const& initial_urls, IsPopupWindow
 
     // Blujay: The page fills the window. The tab strip and toolbar stay hidden, and the overlay stands in for them.
     m_tabs_container->set_tab_bar_visible(false);
+    m_blujay_history_trail = new BlujayHistoryTrail(*this);
     m_blujay_overlay = new BlujayOverlay(*this);
 
     // The first tab was made current before the tabs were in the window, so its focus never reached the window. Without
@@ -1047,6 +1049,8 @@ void BrowserWindow::move_tab_to_window(int index, BrowserWindow& target_window, 
     m_tabs_container->take_tab(index);
     if (m_blujay_overlay)
         m_blujay_overlay->did_detach_tab(*tab);
+    if (m_blujay_history_trail)
+        m_blujay_history_trail->did_close_tab(*tab);
     if (m_current_tab == tab)
         set_current_tab(m_tabs_container->count() > 0 ? m_tabs_container->tab(m_tabs_container->current_index()) : nullptr);
 
@@ -1126,6 +1130,8 @@ void BrowserWindow::set_current_tab(Tab* tab)
     }
 
     reposition_page_cards();
+    if (m_blujay_history_trail)
+        m_blujay_history_trail->did_switch_tab(m_current_tab);
     Application::the().report_active_view();
 }
 
@@ -1211,6 +1217,8 @@ bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for
     m_tabs_container->remove_tab(index);
     if (m_blujay_overlay)
         m_blujay_overlay->did_close_tab(*tab);
+    if (m_blujay_history_trail)
+        m_blujay_history_trail->did_close_tab(*tab);
     if (auto session_tab_id = tab->session_tab_id(); session_tab_id.has_value()) {
         SessionStore::TabClosed closed {
             .tab_id = *session_tab_id,
@@ -1286,6 +1294,8 @@ void BrowserWindow::discard_tab(Tab& tab)
     m_tabs_container->replace_tab(index, discarded_tab);
     if (m_blujay_overlay)
         m_blujay_overlay->did_replace_tab(tab, *discarded_tab);
+    if (m_blujay_history_trail)
+        m_blujay_history_trail->did_replace_tab(tab, *discarded_tab);
     initialize_tab(discarded_tab);
     tab_title_changed(index, discarded_tab->title());
     tab_favicon_changed(index, discarded_tab->favicon());

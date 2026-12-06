@@ -71,7 +71,6 @@ static constexpr auto s_command_bindings = to_array<BlujayBinding>({
     { Qt::Key_8, Qt::NoModifier, BlujayCommand::GoToTab, 8, {}, {} },
     { Qt::Key_9, Qt::NoModifier, BlujayCommand::GoToTab, 9, {}, {} },
     { Qt::Key_M, Qt::NoModifier, BlujayCommand::ToggleMute, 0, "M"sv, "Mute or unmute the selected tab"sv },
-    { Qt::Key_P, Qt::NoModifier, BlujayCommand::TogglePin, 0, "P"sv, "Hold or release the selected tab on the Desk"sv },
     { Qt::Key_Question, Qt::NoModifier, BlujayCommand::ShowShortcuts, 0, "?"sv, "This list of keyboard shortcuts"sv },
     { Qt::Key_Escape, Qt::NoModifier, BlujayCommand::Close, 0, "Esc"sv, "Back to the page"sv },
 });

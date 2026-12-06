@@ -79,19 +79,18 @@ static constexpr int ROW_TITLE_ROLE = Qt::UserRole + 6;
 static constexpr int ROW_PARENT_PREFIX_ROLE = Qt::UserRole + 7;
 static constexpr int ROW_NUMBER_ROLE = Qt::UserRole + 8;
 static constexpr int ROW_IS_CURRENT_ROLE = Qt::UserRole + 9;
-static constexpr int ROW_IS_PINNED_ROLE = Qt::UserRole + 10;
-static constexpr int ROW_AUDIO_ROLE = Qt::UserRole + 11;
-static constexpr int ROW_IS_EMPTY_STATE_ROLE = Qt::UserRole + 12;
-static constexpr int ROW_IS_FADED_ROLE = Qt::UserRole + 13;
-static constexpr int ROW_HAS_USER_EDITS_ROLE = Qt::UserRole + 14;
-static constexpr int ROW_MIC_ACTIVE_ROLE = Qt::UserRole + 15;
-static constexpr int ROW_DESCENDANT_COUNT_ROLE = Qt::UserRole + 16;
-static constexpr int ROW_IS_COLLAPSED_ROLE = Qt::UserRole + 17;
-static constexpr int ROW_SHELF_ID_ROLE = Qt::UserRole + 18;
-static constexpr int ROW_SHELF_PARENT_ID_ROLE = Qt::UserRole + 19;
-static constexpr int ROW_SHELF_SIBLING_INDEX_ROLE = Qt::UserRole + 20;
-static constexpr int ROW_IS_LIVE_ON_DESK_ROLE = Qt::UserRole + 21;
-static constexpr int ROW_DESK_FOLDER_ID_ROLE = Qt::UserRole + 22;
+static constexpr int ROW_AUDIO_ROLE = Qt::UserRole + 10;
+static constexpr int ROW_IS_EMPTY_STATE_ROLE = Qt::UserRole + 11;
+static constexpr int ROW_IS_FADED_ROLE = Qt::UserRole + 12;
+static constexpr int ROW_HAS_USER_EDITS_ROLE = Qt::UserRole + 13;
+static constexpr int ROW_MIC_ACTIVE_ROLE = Qt::UserRole + 14;
+static constexpr int ROW_DESCENDANT_COUNT_ROLE = Qt::UserRole + 15;
+static constexpr int ROW_IS_COLLAPSED_ROLE = Qt::UserRole + 16;
+static constexpr int ROW_SHELF_ID_ROLE = Qt::UserRole + 17;
+static constexpr int ROW_SHELF_PARENT_ID_ROLE = Qt::UserRole + 18;
+static constexpr int ROW_SHELF_SIBLING_INDEX_ROLE = Qt::UserRole + 19;
+static constexpr int ROW_IS_LIVE_ON_DESK_ROLE = Qt::UserRole + 20;
+static constexpr int ROW_DESK_FOLDER_ID_ROLE = Qt::UserRole + 21;
 
 static constexpr int AUDIO_STATE_NONE = 0;
 static constexpr int AUDIO_STATE_PLAYING = 1;
@@ -899,7 +898,6 @@ private:
         bool const is_selected = raw_selected && m_is_active_pane;
         bool const is_hovered = (option.state & QStyle::State_MouseOver) != 0;
         bool const is_current = index.data(ROW_IS_CURRENT_ROLE).toBool();
-        bool const is_pinned = index.data(ROW_IS_PINNED_ROLE).toBool();
         bool const is_faded = index.data(ROW_IS_FADED_ROLE).toBool();
         bool const has_user_edits = index.data(ROW_HAS_USER_EDITS_ROLE).toBool();
         bool const mic_active = index.data(ROW_MIC_ACTIVE_ROLE).toBool();
@@ -1096,7 +1094,7 @@ private:
             draw_pill(label, bg, fg, Qt::transparent, 20.0, 9.5);
         }
 
-        // Audio / Mic / Draft / Held live badges on the Desk.
+        // Audio / Mic / Draft live badges on the Desk.
         if (audio_state == AUDIO_STATE_PLAYING) {
             auto bg = has_solid_selection ? with_alpha(m_colors.selection_text, 0.18) : with_alpha(m_colors.accent, 0.18);
             auto fg = has_solid_selection ? m_colors.selection_text : m_colors.accent;
@@ -1118,11 +1116,6 @@ private:
             auto bg = has_solid_selection ? with_alpha(m_colors.selection_text, 0.18) : with_alpha(draft_color, 0.16);
             auto fg = has_solid_selection ? m_colors.selection_text : draft_color;
             draw_pill(QStringLiteral("✎ Draft"), bg, fg, Qt::transparent, 0.0, 9.5);
-        }
-
-        if (is_pinned) {
-            auto bg = has_solid_selection ? with_alpha(m_colors.selection_text, 0.16) : with_alpha(m_colors.text, is_selected ? 0.10 : 0.08);
-            draw_pill(QStringLiteral("★ Held"), bg, secondary_color, Qt::transparent, 0.0, 9.5);
         }
 
         if (depth > MAX_VISUAL_TREE_DEPTH) {
@@ -2827,7 +2820,6 @@ void BlujayOverlay::update_hint()
         else
             hints.append({ QStringLiteral("→"), tr("Step in") });
         hints.append({ QStringLiteral("S"), tr("Save to Shelf") });
-        hints.append({ QStringLiteral("P"), tr("Hold") });
         hints.append({ QStringLiteral("W"), tr("Dismiss") });
         hints.append({ QStringLiteral("/"), tr("Search") });
         hints.append({ QStringLiteral("?"), tr("Keys") });
@@ -2938,10 +2930,6 @@ Vector<BlujayMarkdownNode> BlujayOverlay::collect_desk_markdown_nodes(Optional<B
     auto entries = m_tab_tree.ordered_desk_entries(live_tabs, recent_raw, {
         .scope_folder_id = scope_folder_id,
         .respect_collapsed = false,
-        .is_held = [](void* raw_tab) {
-            auto* tab = static_cast<Tab*>(raw_tab);
-            return tab && tab->is_pinned();
-        },
     });
 
     Vector<BlujayMarkdownNode> roots;
@@ -3022,7 +3010,6 @@ void BlujayOverlay::copy_selected_as_markdown()
         auto entries = m_tab_tree.ordered_entries(live_tabs, recent_raw, {
             .scope_root = tab,
             .respect_collapsed = false,
-            .is_held = {},
         });
         Vector<size_t> path;
         for (auto const& entry : entries) {
@@ -3220,6 +3207,15 @@ void BlujayOverlay::did_replace_tab(Tab& old_tab, Tab& new_tab)
 
 void BlujayOverlay::restore_tab_tree()
 {
+    // Release any legacy pinned ("Held") tabs restored from older sessions so they behave like normal Desk tabs.
+    Vector<Tab*> legacy_pinned_tabs;
+    for (int i = 0; i < m_window.tab_count(); ++i) {
+        if (auto* tab = m_window.tab_at(i); tab && tab->is_pinned())
+            legacy_pinned_tabs.append(tab);
+    }
+    for (auto* tab : legacy_pinned_tabs)
+        m_window.unpin_tab(*tab);
+
     if (m_window.is_private() == WebView::IsPrivate::Yes || !m_window.session().is_persistent())
         return;
 
@@ -3553,8 +3549,6 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
         item->setData(ROW_TITLE_ROLE, label);
     }
 
-    QListWidgetItem* held_header = nullptr;
-    int held_count = 0;
     QListWidgetItem* tabs_header = nullptr;
     int tabs_count = 0;
 
@@ -3563,7 +3557,7 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
     int tab_number = 0;
     auto live_tabs = all_window_tabs();
 
-    auto ensure_section_header = [&](bool in_held_group) {
+    auto ensure_section_header = [&]() {
         if (is_switcher) {
             if (!tabs_header)
                 tabs_header = add_header(tr("Recent tabs"));
@@ -3574,22 +3568,10 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
                 tabs_header = add_header(tr("On your Desk"));
             ++tabs_count;
             tabs_header->setData(ROW_HEADER_COUNT_ROLE, tabs_count);
-        } else if (!m_task_scope_folder_id.has_value()) {
-            if (in_held_group) {
-                if (!held_header)
-                    held_header = add_header(tr("Held"));
-                ++held_count;
-                held_header->setData(ROW_HEADER_COUNT_ROLE, held_count);
-            } else if (held_header) {
-                if (!tabs_header)
-                    tabs_header = add_header(tr("Recent"));
-                ++tabs_count;
-                tabs_header->setData(ROW_HEADER_COUNT_ROLE, tabs_count);
-            }
         }
     };
 
-    auto add_desk_folder_row = [&](BlujayTabTree::DeskFolderId folder_id, bool is_collapsed, bool is_held) {
+    auto add_desk_folder_row = [&](BlujayTabTree::DeskFolderId folder_id, bool is_collapsed) {
         auto folder_tabs = m_tab_tree.folder_tabs_preorder(folder_id, live_tabs);
         if (folder_tabs.is_empty())
             return;
@@ -3603,7 +3585,6 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
         int audio_state = AUDIO_STATE_NONE;
         bool mic_active = false;
         bool has_user_edits = false;
-        bool any_held = is_held;
 
         for (auto* raw_tab : folder_tabs) {
             auto* tab = static_cast<Tab*>(raw_tab);
@@ -3618,8 +3599,6 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
 
             if (tab == m_tab_under_overlay)
                 contains_current = true;
-            if (tab->is_pinned())
-                any_held = true;
             if (tab->is_loaded()) {
                 any_loaded = true;
                 if (tab->view().tab_indicator_visible(WebView::TabIndicator::PlayingAudio))
@@ -3633,7 +3612,7 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
             }
         }
 
-        ensure_section_header(any_held);
+        ensure_section_header();
 
         auto* item = new QListWidgetItem(title, m_desk_rows);
         item->setToolTip(folder_tabs.size() == 1 ? tr("%1 (1 tab)").arg(title) : tr("%1 (%2 tabs)").arg(title).arg(folder_tabs.size()));
@@ -3644,7 +3623,6 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
         item->setData(ROW_DESCENDANT_COUNT_ROLE, static_cast<int>(folder_tabs.size()));
         item->setData(ROW_IS_COLLAPSED_ROLE, is_collapsed);
         item->setData(ROW_IS_CURRENT_ROLE, is_collapsed && contains_current);
-        item->setData(ROW_IS_PINNED_ROLE, any_held);
         item->setData(ROW_IS_FADED_ROLE, !any_loaded);
         item->setData(ROW_AUDIO_ROLE, is_collapsed ? audio_state : AUDIO_STATE_NONE);
         item->setData(ROW_MIC_ACTIVE_ROLE, is_collapsed && mic_active);
@@ -3667,7 +3645,7 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
         if (!matches(filter, display_title, url))
             return;
 
-        ensure_section_header(entry.is_held || tab->is_pinned());
+        ensure_section_header();
 
         int audio_state = AUDIO_STATE_NONE;
         bool mic_active = false;
@@ -3694,7 +3672,6 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
             item->setData(ROW_PARENT_PREFIX_ROLE, parent_prefix_for(tab));
         item->setData(ROW_NUMBER_ROLE, number);
         item->setData(ROW_IS_CURRENT_ROLE, tab == m_tab_under_overlay);
-        item->setData(ROW_IS_PINNED_ROLE, tab->is_pinned());
         item->setData(ROW_IS_FADED_ROLE, !tab->is_loaded());
         item->setData(ROW_AUDIO_ROLE, audio_state);
         item->setData(ROW_MIC_ACTIVE_ROLE, mic_active);
@@ -3706,12 +3683,12 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
     if (is_filtering && !is_switcher) {
         // Show matching Desk folders first so users can jump straight into a named task by typing its name.
         for (auto folder_id : m_tab_tree.all_folder_ids())
-            add_desk_folder_row(folder_id, true, false);
+            add_desk_folder_row(folder_id, true);
     }
 
     for (auto const& entry : ordered_desk_entries(shows_tree, shows_tree)) {
         if (entry.kind == BlujayTabTree::DeskEntry::Kind::Folder)
-            add_desk_folder_row(entry.folder_id, entry.is_collapsed, entry.is_held);
+            add_desk_folder_row(entry.folder_id, entry.is_collapsed);
         else
             add_tab_row(entry);
     }
@@ -5040,10 +5017,6 @@ Vector<BlujayTabTree::DeskEntry> BlujayOverlay::ordered_desk_entries(bool includ
         BlujayTabTree::DeskOrderOptions options;
         options.scope_folder_id = m_task_scope_folder_id;
         options.respect_collapsed = respect_collapsed;
-        options.is_held = [](void* raw_tab) {
-            auto* tab = static_cast<Tab*>(raw_tab);
-            return tab && tab->is_pinned();
-        };
         return m_tab_tree.ordered_desk_entries(all_tabs, recent_tabs, options);
     }
 
@@ -5052,7 +5025,6 @@ Vector<BlujayTabTree::DeskEntry> BlujayOverlay::ordered_desk_entries(bool includ
         entries.append({
             .kind = BlujayTabTree::DeskEntry::Kind::Tab,
             .tab = tab,
-            .is_held = tab && tab->is_pinned(),
         });
     }
     return entries;
@@ -5276,38 +5248,6 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
                 if (isVisible())
                     rebuild_rows_keeping_selection();
             });
-        }
-        return;
-    case BlujayCommand::TogglePin:
-        if (auto folder_id = selected_desk_folder_id(); folder_id.has_value()) {
-            auto live_tabs = all_window_tabs();
-            auto folder_tabs = m_tab_tree.folder_tabs_preorder(*folder_id, live_tabs);
-            bool any_unpinned = false;
-            for (auto* raw : folder_tabs) {
-                if (auto* t = static_cast<Tab*>(raw); t && !t->is_pinned())
-                    any_unpinned = true;
-            }
-            for (auto* raw : folder_tabs) {
-                if (auto* t = static_cast<Tab*>(raw)) {
-                    if (any_unpinned)
-                        m_window.pin_tab(*t);
-                    else
-                        m_window.unpin_tab(*t);
-                }
-            }
-            show_toast(any_unpinned ? tr("Held folder on Desk ★") : tr("Released folder"));
-            rebuild_rows_keeping_current_item();
-            return;
-        }
-        if (auto* selected = selected_tab()) {
-            if (selected->is_pinned()) {
-                m_window.unpin_tab(*selected);
-                show_toast(tr("Released tab"));
-            } else {
-                m_window.pin_tab(*selected);
-                show_toast(tr("Held on Desk ★"));
-            }
-            rebuild_rows_keeping_current_item();
         }
         return;
     case BlujayCommand::ShowShortcuts:

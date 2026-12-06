@@ -52,7 +52,6 @@ enum class BlujayCommand : u8 {
     Activate,
     GoToTab,
     ToggleMute,
-    TogglePin,
     SwitchPane,
     ToggleCollapse,
     NavigateIn,

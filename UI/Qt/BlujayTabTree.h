@@ -51,7 +51,6 @@ public:
         size_t depth { 0 };
         size_t descendant_count { 0 };
         bool is_collapsed { false };
-        bool is_held { false };
     };
 
     struct OrderOptions {
@@ -59,8 +58,6 @@ public:
         void* scope_root { nullptr };
         // When true, collapsed nodes hide their descendants (except scope_root itself, which is always expanded when stepped into).
         bool respect_collapsed { false };
-        // Roots that are held (or contain a held tab) sort above unheld tabs.
-        Function<bool(void*)> is_held;
     };
 
     struct DeskOrderOptions {
@@ -68,8 +65,6 @@ public:
         Optional<DeskFolderId> scope_folder_id;
         // When true, collapsed folders and collapsed parent tabs hide their children.
         bool respect_collapsed { true };
-        // Tabs or folders containing a held tab sort above unheld items.
-        Function<bool(void*)> is_held;
     };
 
     struct PersistedFolder {

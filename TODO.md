@@ -22,7 +22,6 @@ Arc features we don't have yet, by effort.
 
 ## Medium: real features, but self-contained
 
-- [ ] **Auto-archive**: close tabs not used for 12 hours and list them in an "Archived" section of the overlay (builds on the MRU tracking)
 - [ ] **Command Palette?**
 - [ ] **Rebindable keys**: pick your own keys in `about:shortcuts`; the overlay and the page already read one table, in `UI/Qt/BlujayKeymap.cpp`
 
@@ -35,7 +34,8 @@ Arc features we don't have yet, by effort.
 ## Ideas: parked, still thinking
 
 - [x] **Nested tabs**: tabs opened from links become children of the tab they came from, indented in the overlay list; Ctrl+T tabs are top-level. Benefits, challenges and open questions in [ideas/nested-tabs.md](ideas/nested-tabs.md)
-- [ ] Get rid of "Hold"? If you want something to stay for a few days to a week, it can stay on the desk. Otherwise move it to the shelf. That's what a shelf is for. Then remove it.
+- [x] Get rid of "Hold"? If you want something to stay for a few days to a week, it can stay on the desk. Otherwise move it to the shelf. That's what a shelf is for. Then remove it.
+- [ ] **Desk top-level item limit**: cap the number of top-level items on the Desk so older items naturally fade out as newer tabs push them out of relevance
 - [ ] Position the "forked" pill where where the link (if any) was clicked, not center top.
 - [ ] Similarly, indicate within the page or the cursor styling on hover when an ordinary left-click will open a new page
 - [ ] Should navving back from a new tab close the tab (so you're back on the original page)?
@@ -44,6 +44,7 @@ Arc features we don't have yet, by effort.
 - [x] Export tabs and folders as markdown
 - [x] Import text/markdown as tabs on desk (paste into URL bar)
 - [ ] All (non-privacy mode) windows have the same desk and shelf tabs? New window is for new window, not new session. We have "tasks" for sessions
+- [ ] Better first suggestion - When typing in the URL bar, I don't want the first suggestion to be "Go to <input>" until it really starts to look like a valid URL.
 
 ## Free thanks to Hyprland
 
@@ -51,6 +52,7 @@ Arc features we don't have yet, by effort.
 
 ## Rejected features from Arc
 
+- **Auto-archive (12-hour timer)** *(will not implement)*: closing tabs after a fixed number of hours doesn't fit the Desk model—Desk tabs should stay around and naturally fade out as newer tabs push them down (possibly with a cap on top-level Desk items instead)
 - **Little Arc**: links from other apps open in a small throwaway window, floated by a Hyprland rule
 - **Peek**: preview a link in a small floating window without leaving the page
 - **Spaces**: separate sets of tabs (Work, Personal), each with its own pinned tabs; a row of space names in the overlay and a key to switch; saved with session restore

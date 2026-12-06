@@ -677,7 +677,6 @@ Vector<BlujayTabTree::Entry> BlujayTabTree::ordered_entries(ReadonlySpan<void*> 
 
     struct RootInfo {
         void* tab { nullptr };
-        bool is_held { false };
         size_t best_rank { NumericLimits<size_t>::max() };
         size_t original_index { 0 };
     };
@@ -688,15 +687,12 @@ Vector<BlujayTabTree::Entry> BlujayTabTree::ordered_entries(ReadonlySpan<void*> 
         if (!tab || live_parent_of(tab) != nullptr)
             continue;
 
-        bool held = false;
         size_t best_rank = NumericLimits<size_t>::max();
         HashTable<void*> seen;
         auto scan_root = [&](auto& self, void* node) -> void {
             if (!node || !live_tabs.contains(node) || seen.contains(node))
                 return;
             seen.set(node);
-            if (options.is_held && options.is_held(node))
-                held = true;
             if (auto rank = recency_rank.get(node); rank.has_value())
                 best_rank = min(best_rank, *rank);
             if (auto children = m_children.get(node); children.has_value()) {
@@ -705,12 +701,10 @@ Vector<BlujayTabTree::Entry> BlujayTabTree::ordered_entries(ReadonlySpan<void*> 
             }
         };
         scan_root(scan_root, tab);
-        roots.append({ .tab = tab, .is_held = held, .best_rank = best_rank, .original_index = i });
+        roots.append({ .tab = tab, .best_rank = best_rank, .original_index = i });
     }
 
     quick_sort(roots, [](RootInfo const& a, RootInfo const& b) {
-        if (a.is_held != b.is_held)
-            return a.is_held;
         if (a.best_rank != b.best_rank)
             return a.best_rank < b.best_rank;
         return a.original_index < b.original_index;
@@ -769,7 +763,6 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
     };
 
     struct SubtreeMetrics {
-        bool is_held { false };
         size_t best_rank { NumericLimits<size_t>::max() };
         size_t live_count { 0 };
     };
@@ -782,8 +775,6 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
                 return;
             seen.set(node);
             ++metrics.live_count;
-            if (options.is_held && options.is_held(node))
-                metrics.is_held = true;
             if (auto rank = recency_rank.get(node); rank.has_value())
                 metrics.best_rank = min(metrics.best_rank, *rank);
             if (auto children = m_children.get(node); children.has_value()) {
@@ -801,13 +792,12 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
     entries.ensure_capacity(all_tabs.size() + m_folders.size());
     HashTable<void*> emitted;
 
-    auto emit_tab_tree = [&](auto& self, void* node, size_t depth, bool group_held) -> void {
+    auto emit_tab_tree = [&](auto& self, void* node, size_t depth) -> void {
         if (!node || !live_tabs.contains(node) || emitted.contains(node))
             return;
         emitted.set(node);
         auto descendants = count_live_descendants(node);
         bool collapsed = options.respect_collapsed && descendants > 0 && is_collapsed(node);
-        bool node_held = group_held || (options.is_held && options.is_held(node));
         entries.append({
             .kind = DeskEntry::Kind::Tab,
             .tab = node,
@@ -815,14 +805,13 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
             .depth = depth,
             .descendant_count = descendants,
             .is_collapsed = collapsed,
-            .is_held = node_held,
         });
         if (collapsed)
             return;
         if (auto children = m_children.get(node); children.has_value()) {
             for (auto* child : *children) {
                 if (live_parent_of(child) == node)
-                    self(self, child, depth + 1, group_held);
+                    self(self, child, depth + 1);
             }
         }
     };
@@ -832,7 +821,6 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
         if (auto const* folder = find_folder(*options.scope_folder_id)) {
             struct PeerInfo {
                 void* tab { nullptr };
-                bool is_held { false };
                 size_t best_rank { NumericLimits<size_t>::max() };
                 size_t original_index { 0 };
             };
@@ -842,27 +830,24 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
                 if (!peer || !live_tabs.contains(peer))
                     continue;
                 auto m = scan_subtree(peer);
-                peers.append({ .tab = peer, .is_held = m.is_held, .best_rank = m.best_rank, .original_index = i });
+                peers.append({ .tab = peer, .best_rank = m.best_rank, .original_index = i });
             }
             quick_sort(peers, [](PeerInfo const& a, PeerInfo const& b) {
-                if (a.is_held != b.is_held)
-                    return a.is_held;
                 if (a.best_rank != b.best_rank)
                     return a.best_rank < b.best_rank;
                 return a.original_index < b.original_index;
             });
             for (auto const& peer : peers)
-                emit_tab_tree(emit_tab_tree, peer.tab, 0, peer.is_held);
+                emit_tab_tree(emit_tab_tree, peer.tab, 0);
             return entries;
         }
     }
 
-    // Unscoped Desk mode: interleave Desk folders and loose root tabs by (is_held, best_recency_rank).
+    // Unscoped Desk mode: interleave Desk folders and loose root tabs by best recency rank.
     struct TopItem {
         DeskEntry::Kind kind { DeskEntry::Kind::Tab };
         void* tab { nullptr };
         DeskFolderId folder_id { 0 };
-        bool is_held { false };
         size_t best_rank { NumericLimits<size_t>::max() };
         size_t live_count { 0 };
         size_t original_index { 0 };
@@ -873,7 +858,6 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
     size_t next_order = 0;
 
     for (auto const& folder : m_folders) {
-        bool folder_held = false;
         size_t folder_best_rank = NumericLimits<size_t>::max();
         size_t folder_live_count = 0;
         for (auto* peer : folder.root_tabs) {
@@ -881,7 +865,6 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
                 continue;
             folder_owned_roots.set(peer);
             auto m = scan_subtree(peer);
-            folder_held = folder_held || m.is_held;
             folder_best_rank = min(folder_best_rank, m.best_rank);
             folder_live_count += m.live_count;
         }
@@ -890,7 +873,6 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
                 .kind = DeskEntry::Kind::Folder,
                 .tab = nullptr,
                 .folder_id = folder.id,
-                .is_held = folder_held,
                 .best_rank = folder_best_rank,
                 .live_count = folder_live_count,
                 .original_index = next_order++,
@@ -906,7 +888,6 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
             .kind = DeskEntry::Kind::Tab,
             .tab = tab,
             .folder_id = 0,
-            .is_held = m.is_held,
             .best_rank = m.best_rank,
             .live_count = m.live_count,
             .original_index = next_order++,
@@ -914,8 +895,6 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
     }
 
     quick_sort(top_items, [](TopItem const& a, TopItem const& b) {
-        if (a.is_held != b.is_held)
-            return a.is_held;
         if (a.best_rank != b.best_rank)
             return a.best_rank < b.best_rank;
         return a.original_index < b.original_index;
@@ -923,7 +902,7 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
 
     for (auto const& item : top_items) {
         if (item.kind == DeskEntry::Kind::Tab) {
-            emit_tab_tree(emit_tab_tree, item.tab, 0, item.is_held);
+            emit_tab_tree(emit_tab_tree, item.tab, 0);
             continue;
         }
 
@@ -938,12 +917,11 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
             .depth = 0,
             .descendant_count = item.live_count,
             .is_collapsed = collapsed,
-            .is_held = item.is_held,
         });
         if (!collapsed) {
             for (auto* peer : folder->root_tabs) {
                 if (peer && live_tabs.contains(peer))
-                    emit_tab_tree(emit_tab_tree, peer, 1, item.is_held);
+                    emit_tab_tree(emit_tab_tree, peer, 1);
             }
         }
     }

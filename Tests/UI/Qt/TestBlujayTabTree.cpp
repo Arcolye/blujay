@@ -204,32 +204,6 @@ TEST_CASE(session_persistence_round_trip_preserves_order)
     EXPECT_EQ(entries[3].depth, 1uz);
 }
 
-TEST_CASE(held_tabs_sort_above_recent_tabs)
-{
-    int tabs[4] {};
-    auto* recent_root = &tabs[0];
-    auto* held_root = &tabs[1];
-    auto* held_child = &tabs[2];
-    auto* older_root = &tabs[3];
-
-    BlujayTabTree tree;
-    tree.attach_child(held_child, held_root);
-
-    Array<void*, 4> all_tabs { recent_root, held_root, held_child, older_root };
-    Array<void*, 4> recent_tabs { recent_root, older_root, held_root, held_child };
-
-    BlujayTabTree::OrderOptions options;
-    options.is_held = [&](void* tab) { return tab == held_child; };
-
-    auto entries = tree.ordered_entries(all_tabs, recent_tabs, options);
-    EXPECT_EQ(entries.size(), 4uz);
-    // The tree containing a held tab floats above more recently used unheld tabs.
-    EXPECT_EQ(entries[0].tab, held_root);
-    EXPECT_EQ(entries[1].tab, held_child);
-    EXPECT_EQ(entries[2].tab, recent_root);
-    EXPECT_EQ(entries[3].tab, older_root);
-}
-
 TEST_CASE(collapsing_hides_descendants_and_stepping_into_task_scopes_and_expands)
 {
     int tabs[5] {};

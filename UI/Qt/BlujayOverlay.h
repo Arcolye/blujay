@@ -73,12 +73,10 @@ public:
     enum class Mode : u8 {
         // Enter acts on the current page or selected row.
         CurrentTab,
-        // Enter opens a new tab on the Desk, as Ctrl+T does in other browsers.
+        // Enter jumps to a matching Desk/Shelf item, or opens a URL/search in a new tab on the Desk.
         NewTab,
         // Ctrl+Tab: recent tabs, most recently used first. Releasing Ctrl switches to the selected one.
         Switcher,
-        // /: typing searches Desk tabs, Shelf favorites & folders, and deeper history. It is never an address.
-        Search,
     };
 
     // Where the keys go once the overlay is up: to single-key commands, or to the address field.
@@ -181,9 +179,19 @@ private:
     void switch_pane();
     void update_pane_headers();
 
+    struct BestFilterMatch {
+        int row { -1 };
+        i32 score { -1 };
+    };
+
+    struct DeskRebuildResult {
+        BestFilterMatch best_match;
+        int verbatim_row { -1 };
+    };
+
     void rebuild_rows();
-    void rebuild_desk_rows(bool is_switcher, bool is_search, bool is_filtering, QString const& text, QString const& filter, QSet<QString>& listed_urls);
-    void rebuild_shelf_rows(bool is_switcher, bool is_filtering, QString const& filter, QSet<QString> const& open_urls, QSet<QString>& listed_urls);
+    DeskRebuildResult rebuild_desk_rows(bool is_switcher, bool is_filtering, bool looks_like_url, bool allow_folder_first, QString const& text, QString const& filter, QSet<QString>& listed_urls);
+    BestFilterMatch rebuild_shelf_rows(bool is_switcher, bool is_filtering, bool allow_folder_first, QString const& filter, QSet<QString> const& open_urls, QSet<QString>& listed_urls);
     void note_tab_activated(Tab*);
     Vector<Tab*> tabs_by_recency();
     Vector<void*> all_window_tabs() const;
@@ -353,7 +361,6 @@ private:
 
     // The history and search suggestion matches for the typing, from Ladybird's autocomplete engine.
     OwnPtr<WebView::Autocomplete> m_autocomplete;
-    u64 m_history_client_id { 0 };
     u64 m_history_query_id { 0 };
     // The typing m_history and m_search_suggestions match. Until matches for newer typing arrive, rows that still match stay visible.
     QString m_history_query;

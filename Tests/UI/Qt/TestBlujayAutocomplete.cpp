@@ -7,9 +7,13 @@
 #include <LibTest/TestCase.h>
 #include <UI/Qt/BlujayAutocomplete.h>
 
+using Ladybird::BlujayMatchCandidate;
+using Ladybird::BlujayMatchKind;
 using Ladybird::BlujayPickKind;
 using Ladybird::make_blujay_overlay_engagement;
 using Ladybird::partition_blujay_autocomplete_suggestions;
+using Ladybird::score_blujay_filter_match;
+using Ladybird::should_prioritize_blujay_literal_url;
 using Ladybird::url_for_blujay_search_suggestion;
 using WebView::AutocompleteSuggestion;
 using WebView::AutocompleteSuggestionSource;
@@ -133,4 +137,103 @@ TEST_CASE(blujay_overlay_engagement_maps_picks_to_omnibox_engagements)
 
     EXPECT(!make_blujay_overlay_engagement("   "sv, BlujayPickKind::History, "https://github.com/"sv).has_value());
     EXPECT(!make_blujay_overlay_engagement("gh"sv, BlujayPickKind::History, "   "sv).has_value());
+}
+
+TEST_CASE(blujay_literal_url_detection_distinguishes_queries_from_addresses)
+{
+    EXPECT(!should_prioritize_blujay_literal_url(""sv));
+    EXPECT(!should_prioritize_blujay_literal_url("   "sv));
+    EXPECT(!should_prioritize_blujay_literal_url("x"sv));
+    EXPECT(!should_prioritize_blujay_literal_url("flux"sv));
+    EXPECT(!should_prioritize_blujay_literal_url("flux sleep mattress"sv));
+    EXPECT(!should_prioritize_blujay_literal_url("hacker n"sv));
+
+    EXPECT(should_prioritize_blujay_literal_url("x.com"sv));
+    EXPECT(should_prioritize_blujay_literal_url("https://x.com/home"sv));
+    EXPECT(should_prioritize_blujay_literal_url("github.com/LadybirdBrowser/ladybird"sv));
+    EXPECT(should_prioritize_blujay_literal_url("localhost:3000"sv));
+    EXPECT(should_prioritize_blujay_literal_url("127.0.0.1"sv));
+    EXPECT(should_prioritize_blujay_literal_url("about:settings"sv));
+}
+
+TEST_CASE(blujay_filter_match_scoring_prefers_strong_matches_across_desk_and_shelf)
+{
+    // Exact host stem on Shelf ("x.com") beats substring match on Desk ("Flux Sleep").
+    auto shelf_x = score_blujay_filter_match("x"sv, {
+        .kind = BlujayMatchKind::ShelfBookmark,
+        .title = "X"sv,
+        .url = "https://x.com/"sv,
+    });
+    auto desk_flux = score_blujay_filter_match("x"sv, {
+        .kind = BlujayMatchKind::DeskTab,
+        .title = "Flux Sleep Water Cooled Mattress Pad | Shop Now"sv,
+        .url = "https://fluxsleep.com/products/pad"sv,
+    });
+    EXPECT(shelf_x.has_value());
+    EXPECT(desk_flux.has_value());
+    EXPECT(*shelf_x > *desk_flux);
+
+    // Typing "flux" strongly matches Flux Sleep on the Desk.
+    auto desk_flux_prefix = score_blujay_filter_match("flux"sv, {
+        .kind = BlujayMatchKind::DeskTab,
+        .title = "Flux Sleep Water Cooled Mattress Pad | Shop Now"sv,
+        .url = "https://fluxsleep.com/products/pad"sv,
+    });
+    auto shelf_other_flux = score_blujay_filter_match("flux"sv, {
+        .kind = BlujayMatchKind::ShelfBookmark,
+        .title = "InfluxDB Docs"sv,
+        .url = "https://docs.influxdata.com/"sv,
+    });
+    EXPECT(desk_flux_prefix.has_value());
+    EXPECT(shelf_other_flux.has_value());
+    EXPECT(*desk_flux_prefix > *shelf_other_flux);
+
+    // Live Desk tab beats identical Shelf bookmark on tie.
+    auto desk_x = score_blujay_filter_match("x"sv, {
+        .kind = BlujayMatchKind::DeskTab,
+        .title = "Home / X"sv,
+        .url = "https://x.com/home"sv,
+    });
+    EXPECT(desk_x.has_value());
+    EXPECT(*desk_x > *shelf_x);
+
+    // Multi-word matching requires every word to match somewhere.
+    auto multi_match = score_blujay_filter_match("flux mattress"sv, {
+        .kind = BlujayMatchKind::DeskTab,
+        .title = "Flux Sleep Water Cooled Mattress Pad | Shop Now"sv,
+        .url = "https://fluxsleep.com/products/pad"sv,
+    });
+    auto multi_miss = score_blujay_filter_match("flux review"sv, {
+        .kind = BlujayMatchKind::DeskTab,
+        .title = "Flux Sleep Water Cooled Mattress Pad | Shop Now"sv,
+        .url = "https://fluxsleep.com/products/pad"sv,
+    });
+    EXPECT(multi_match.has_value());
+    EXPECT(!multi_miss.has_value());
+
+    // An exact folder match beats a weak substring tab match, while a tab beats a folder at the same tier.
+    auto exact_folder = score_blujay_filter_match("work"sv, {
+        .kind = BlujayMatchKind::DeskFolder,
+        .title = "Work"sv,
+    });
+    auto substring_tab = score_blujay_filter_match("work"sv, {
+        .kind = BlujayMatchKind::DeskTab,
+        .title = "Network Diagnostics"sv,
+        .url = "https://example.com/net"sv,
+    });
+    auto prefix_tab = score_blujay_filter_match("wor"sv, {
+        .kind = BlujayMatchKind::DeskTab,
+        .title = "Workday"sv,
+        .url = "https://workday.com/"sv,
+    });
+    auto prefix_folder = score_blujay_filter_match("wor"sv, {
+        .kind = BlujayMatchKind::DeskFolder,
+        .title = "Work"sv,
+    });
+    EXPECT(exact_folder.has_value());
+    EXPECT(substring_tab.has_value());
+    EXPECT(*exact_folder > *substring_tab);
+    EXPECT(prefix_tab.has_value());
+    EXPECT(prefix_folder.has_value());
+    EXPECT(*prefix_tab > *prefix_folder);
 }

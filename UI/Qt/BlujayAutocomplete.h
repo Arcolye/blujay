@@ -43,6 +43,27 @@ Optional<URL::URL> url_for_blujay_search_suggestion(
     StringView query,
     Optional<WebView::SearchEngine> const& search_engine);
 
+// Whether typed input looks like an address (e.g. "x.com", "https://...", "localhost:3000", "about:settings")
+// rather than a filter/search query. Ignores relative local files in the working directory.
+bool should_prioritize_blujay_literal_url(StringView typed_input);
+
+enum class BlujayMatchKind : u8 {
+    DeskTab,
+    DeskFolder,
+    ShelfBookmark,
+    ShelfFolder,
+};
+
+struct BlujayMatchCandidate {
+    BlujayMatchKind kind;
+    StringView title;
+    StringView url {};
+    StringView folder_path {};
+};
+
+// Scores how strongly a Desk or Shelf row matches the filter query. Returns empty if any query word does not match.
+Optional<i32> score_blujay_filter_match(StringView query, BlujayMatchCandidate const& candidate);
+
 enum class BlujayPickKind : u8 {
     Go,
     OpenTab,

@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/CharacterTypes.h>
 #include <LibURL/Parser.h>
+#include <LibURL/PublicSuffixData.h>
 #include <LibWebView/URL.h>
 #include <UI/Qt/BlujayAutocomplete.h>
 
@@ -95,6 +97,131 @@ Optional<URL::URL> url_for_blujay_search_suggestion(
     if (trimmed.is_empty() || !search_engine.has_value())
         return {};
     return URL::Parser::basic_parse(search_engine->format_search_query_for_navigation(trimmed));
+}
+
+bool should_prioritize_blujay_literal_url(StringView typed_input)
+{
+    auto trimmed = typed_input.trim_whitespace();
+    if (trimmed.is_empty())
+        return false;
+    return WebView::classify_user_input_ignoring_local_files(trimmed).classification != WebView::UserInputClassification::Search;
+}
+
+static bool contains_word_start_ignoring_ascii_case(StringView haystack, StringView needle)
+{
+    if (needle.is_empty() || needle.length() > haystack.length())
+        return false;
+
+    auto last_start = haystack.length() - needle.length();
+    for (size_t i = 0; i <= last_start; ++i) {
+        if (i > 0 && is_ascii_alphanumeric(haystack[i - 1]))
+            continue;
+        if (haystack.substring_view(i, needle.length()).equals_ignoring_ascii_case(needle))
+            return true;
+    }
+    return false;
+}
+
+Optional<i32> score_blujay_filter_match(StringView query, BlujayMatchCandidate const& candidate)
+{
+    auto trimmed_query = query.trim_whitespace();
+    if (trimmed_query.is_empty())
+        return {};
+
+    auto trimmed_title = candidate.title.trim_whitespace();
+
+    String host_storage;
+    StringView display_host;
+    StringView host_stem;
+    StringView host_registrable_label;
+    if (!candidate.url.is_empty()) {
+        if (auto parsed_url = URL::Parser::basic_parse(candidate.url); parsed_url.has_value() && parsed_url->host().has_value() && parsed_url->host()->is_domain()) {
+            host_storage = parsed_url->host()->get<String>();
+            display_host = host_storage.bytes_as_string_view();
+            if (display_host.starts_with("www."sv, CaseSensitivity::CaseInsensitive) && display_host.length() > 4)
+                display_host = display_host.substring_view(4);
+
+            auto public_suffix = URL::PublicSuffixData::find_matching_public_suffix(display_host, URL::PublicSuffixData::IncludeStarRule::No);
+            if (public_suffix.has_value()) {
+                auto suffix_length = public_suffix->byte_count();
+                if (display_host.length() > suffix_length + 1 && display_host[display_host.length() - suffix_length - 1] == '.') {
+                    host_stem = display_host.substring_view(0, display_host.length() - suffix_length - 1);
+                    if (auto last_dot = host_stem.find_last('.'); last_dot.has_value() && *last_dot + 1 < host_stem.length())
+                        host_registrable_label = host_stem.substring_view(*last_dot + 1);
+                }
+            }
+        }
+    }
+
+    bool all_words_matched = true;
+    bool all_words_start = true;
+    bool any_word_start = false;
+    bool any_in_title_or_host = false;
+
+    trimmed_query.for_each_split_view(' ', SplitBehavior::Nothing, [&](StringView word) {
+        if (!all_words_matched)
+            return;
+
+        bool in_title = !trimmed_title.is_empty() && trimmed_title.contains(word, CaseSensitivity::CaseInsensitive);
+        bool in_host = !display_host.is_empty() && display_host.contains(word, CaseSensitivity::CaseInsensitive);
+        bool in_url = !candidate.url.is_empty() && candidate.url.contains(word, CaseSensitivity::CaseInsensitive);
+        bool in_folder_path = !candidate.folder_path.is_empty() && candidate.folder_path.contains(word, CaseSensitivity::CaseInsensitive);
+
+        if (!in_title && !in_url && !in_folder_path) {
+            all_words_matched = false;
+            return;
+        }
+
+        bool word_start = contains_word_start_ignoring_ascii_case(trimmed_title, word)
+            || contains_word_start_ignoring_ascii_case(display_host, word);
+        if (!word_start)
+            all_words_start = false;
+        if (word_start)
+            any_word_start = true;
+        if (in_title || in_host)
+            any_in_title_or_host = true;
+    });
+
+    if (!all_words_matched)
+        return {};
+
+    i32 base_score = 120;
+    if (any_in_title_or_host)
+        base_score = max(base_score, 180);
+    if (any_word_start)
+        base_score = max(base_score, 260);
+    if (all_words_start)
+        base_score = max(base_score, 360);
+    if (!trimmed_title.is_empty() && trimmed_title.starts_with(trimmed_query, CaseSensitivity::CaseInsensitive))
+        base_score = max(base_score, 440);
+    if (!display_host.is_empty() && display_host.starts_with(trimmed_query, CaseSensitivity::CaseInsensitive))
+        base_score = max(base_score, 480);
+    if (!host_registrable_label.is_empty() && host_registrable_label.equals_ignoring_ascii_case(trimmed_query))
+        base_score = max(base_score, 520);
+    if (!trimmed_title.is_empty() && trimmed_title.equals_ignoring_ascii_case(trimmed_query))
+        base_score = max(base_score, 560);
+    if ((!display_host.is_empty() && display_host.equals_ignoring_ascii_case(trimmed_query))
+        || (!host_stem.is_empty() && host_stem.equals_ignoring_ascii_case(trimmed_query))) {
+        base_score = max(base_score, 600);
+    }
+
+    i32 kind_bonus = 0;
+    switch (candidate.kind) {
+    case BlujayMatchKind::DeskTab:
+        kind_bonus = 20;
+        break;
+    case BlujayMatchKind::ShelfBookmark:
+        kind_bonus = 15;
+        break;
+    case BlujayMatchKind::DeskFolder:
+        kind_bonus = 5;
+        break;
+    case BlujayMatchKind::ShelfFolder:
+        kind_bonus = 0;
+        break;
+    }
+
+    return base_score + kind_bonus;
 }
 
 Optional<WebView::OmniboxEngagement> make_blujay_overlay_engagement(

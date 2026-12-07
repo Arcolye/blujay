@@ -7,6 +7,7 @@
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/LexicalPath.h>
+#include <AK/QuickSort.h>
 #include <AK/TemporaryChange.h>
 #include <AK/TypeCasts.h>
 #include <LibURL/Parser.h>
@@ -91,6 +92,7 @@ static constexpr int ROW_SHELF_PARENT_ID_ROLE = Qt::UserRole + 18;
 static constexpr int ROW_SHELF_SIBLING_INDEX_ROLE = Qt::UserRole + 19;
 static constexpr int ROW_IS_LIVE_ON_DESK_ROLE = Qt::UserRole + 20;
 static constexpr int ROW_DESK_FOLDER_ID_ROLE = Qt::UserRole + 21;
+static constexpr int ROW_IS_VERBATIM_SEARCH_ROLE = Qt::UserRole + 22;
 
 static constexpr int AUDIO_STATE_NONE = 0;
 static constexpr int AUDIO_STATE_PLAYING = 1;
@@ -103,6 +105,7 @@ static constexpr int SHELF_LEFT_GUTTER_PX = 4;
 static constexpr int CHEVRON_HIT_WIDTH_PX = 22;
 static constexpr int OVERLAY_CONTENT_MAX_WIDTH = 1320;
 static constexpr size_t MAX_CLOSED_TAB_PARENTS = 32;
+static constexpr int MAX_OVERLAY_SEARCH_SUGGESTIONS = 3;
 
 static auto const MIME_DESK_TAB = QStringLiteral("application/x-blujay-desk-tab");
 static auto const MIME_DESK_FOLDER = QStringLiteral("application/x-blujay-desk-folder");
@@ -768,6 +771,7 @@ public:
 
     void set_colors(BlujayOverlayColors const& colors) { m_colors = colors; }
     void set_active_pane(bool active) { m_is_active_pane = active; }
+    void set_filtering(bool filtering) { m_is_filtering = filtering; }
     void set_editing_row(int row) { m_editing_row = row; }
     int left_gutter() const { return m_left_gutter; }
 
@@ -1022,9 +1026,10 @@ private:
             QRect icon_target(qRound(badge_rect.center().x() - 7.5), qRound(badge_rect.center().y() - 7.5), 15, 15);
             icon.paint(&painter, icon_target, Qt::AlignCenter, has_solid_selection ? QIcon::Selected : QIcon::Normal);
         } else {
+            bool is_verbatim_search = index.data(ROW_IS_VERBATIM_SEARCH_ROLE).toBool();
             auto glyph_color = has_solid_selection
                 ? m_colors.selection_text
-                : ((row_kind == 0 || is_folder_row) ? m_colors.accent : (is_selected ? secondary_color : m_colors.muted_text));
+                : ((row_kind == 0 || is_verbatim_search || is_folder_row) ? m_colors.accent : (is_selected ? secondary_color : m_colors.muted_text));
             draw_fallback_row_icon(painter, badge_rect, row_kind, is_collapsed, glyph_color);
         }
         painter.restore();
@@ -1058,8 +1063,8 @@ private:
             right_edge = r.left() - 6.0;
         };
 
-        // ↵ keycap for the "Go to ..." row.
-        if (row_kind == 0) {
+        // ↵ keycap on the selected row while filtering so the active Enter target is unmistakable across both panes.
+        if (is_selected && (m_is_filtering || row_kind == 0)) {
             auto cap_bg = has_solid_selection ? with_alpha(m_colors.selection_text, 0.16) : with_alpha(m_colors.accent, 0.14);
             auto cap_border = has_solid_selection ? with_alpha(m_colors.selection_text, 0.34) : with_alpha(m_colors.accent, 0.35);
             draw_pill(QStringLiteral("↵"), cap_bg, has_solid_selection ? m_colors.selection_text : m_colors.accent, cap_border, 22.0, 6.0);
@@ -1164,6 +1169,7 @@ private:
     int m_left_gutter { 0 };
     int m_editing_row { -1 };
     bool m_is_active_pane { true };
+    bool m_is_filtering { false };
     BlujayOverlayColors m_colors;
 };
 
@@ -1856,11 +1862,8 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     });
     m_autocomplete = make<WebView::Autocomplete>(Application::the(), m_window.is_private());
     m_autocomplete->on_autocomplete_query_complete = [this](auto query_id, auto suggestions, auto) {
-        did_receive_history(query_id, AK::move(suggestions), m_mode != Mode::Search);
+        did_receive_history(query_id, AK::move(suggestions), true);
     };
-    m_history_client_id = Application::the().autocomplete_service().register_client([this](auto query_id, auto suggestions) {
-        did_receive_history(query_id, AK::move(suggestions), false);
-    });
 
     // Wire Desk list callbacks.
     m_desk_rows->on_empty_clicked = [this] {
@@ -1944,7 +1947,6 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
 BlujayOverlay::~BlujayOverlay()
 {
     qApp->removeEventFilter(this);
-    Application::the().autocomplete_service().unregister_client(m_history_client_id);
 }
 
 BlujayOverlayList* BlujayOverlay::active_list() const
@@ -2014,11 +2016,9 @@ void BlujayOverlay::update_pane_headers()
 
 void BlujayOverlay::query_history()
 {
-    auto& service = Application::the().autocomplete_service();
     auto text = m_location->text().trimmed();
     if (m_mode == Mode::Switcher || text.isEmpty()) {
         m_autocomplete->cancel_pending_query();
-        service.cancel(m_history_client_id);
         m_history.clear();
         m_search_suggestions.clear();
         m_history_query.clear();
@@ -2026,14 +2026,7 @@ void BlujayOverlay::query_history()
         return;
     }
     m_pending_history_query = text;
-    if (m_mode == Mode::Search) {
-        m_autocomplete->cancel_pending_query();
-        m_search_suggestions.clear();
-        service.query(m_history_client_id, ++m_history_query_id, ak_string_from_qstring(text), WebView::default_autocomplete_suggestion_limit);
-    } else {
-        service.cancel(m_history_client_id);
-        m_autocomplete->query_autocomplete_engine(++m_history_query_id, ak_string_from_qstring(text), WebView::default_autocomplete_suggestion_limit);
-    }
+    m_autocomplete->query_autocomplete_engine(++m_history_query_id, ak_string_from_qstring(text), WebView::default_autocomplete_suggestion_limit);
 }
 
 void BlujayOverlay::did_receive_history(u64 query_id, Vector<WebView::AutocompleteSuggestion> suggestions, bool include_search_suggestions)
@@ -2420,16 +2413,14 @@ void BlujayOverlay::open(Mode mode, Focus focus)
     m_mode = mode;
     m_active_pane = Pane::Desk;
     m_edit_target_tab = nullptr;
-    m_is_editing = mode == Mode::NewTab || mode == Mode::Search || (mode == Mode::CurrentTab && focus == Focus::Address);
+    m_is_editing = mode == Mode::NewTab || (mode == Mode::CurrentTab && focus == Focus::Address);
     setGeometry(m_window.rect());
     if (!isVisible())
         attach_to_tab_under_overlay(m_window.current_tab());
 
     m_filled_address = mode == Mode::CurrentTab ? address_of(m_tab_under_overlay) : QString {};
     m_location->setText(m_filled_address);
-    if (mode == Mode::Search)
-        m_location->setPlaceholderText(tr("Search Desk, Shelf, and history"));
-    else if (mode == Mode::NewTab && m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id))
+    if (mode == Mode::NewTab && m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id))
         m_location->setPlaceholderText(tr("New tab in “%1” — enter address or search").arg(display_title_for_desk_folder(*m_task_scope_folder_id)));
     else
         m_location->setPlaceholderText(tr("Search Desk & Shelf, or enter address"));
@@ -2466,9 +2457,7 @@ void BlujayOverlay::start_editing(Mode mode, bool keep_address)
     m_edit_target_tab = keep_address ? selected_tab() : nullptr;
     m_filled_address = keep_address ? (active_list()->currentItem() ? selected_row_url() : address_of(m_tab_under_overlay)) : QString {};
     m_location->setText(m_filled_address);
-    if (mode == Mode::Search)
-        m_location->setPlaceholderText(tr("Search Desk, Shelf, and history"));
-    else if (mode == Mode::NewTab && m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id))
+    if (mode == Mode::NewTab && m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id))
         m_location->setPlaceholderText(tr("New tab in “%1” — enter address or search").arg(display_title_for_desk_folder(*m_task_scope_folder_id)));
     else
         m_location->setPlaceholderText(tr("Search Desk & Shelf, or enter address"));
@@ -2512,7 +2501,7 @@ void BlujayOverlay::paste_into_address()
 
 bool BlujayOverlay::try_import_pasted_markdown(QString const& raw_text, bool from_command_mode)
 {
-    if (m_mode == Mode::Search || raw_text.trimmed().isEmpty())
+    if (raw_text.trimmed().isEmpty())
         return false;
 
     auto parsed = parse_blujay_markdown_import(ak_string_from_qstring(raw_text));
@@ -2798,8 +2787,8 @@ void BlujayOverlay::update_hint()
         hints.append({ tr("Tab"), tr("Next") });
         hints.append({ mod_close, tr("Dismiss") });
         hints.append({ tr("Esc"), tr("Cancel") });
-    } else if (m_mode == Mode::Search || m_is_editing) {
-        hints.append({ QStringLiteral("↵"), m_mode == Mode::Search ? tr("Open") : tr("Go") });
+    } else if (m_is_editing) {
+        hints.append({ QStringLiteral("↵"), tr("Go") });
         hints.append({ mod_enter, tr("New tab") });
         hints.append({ tr("Tab"), tr("Desk ⇄ Shelf") });
         hints.append({ QStringLiteral("↑↓"), tr("Select") });
@@ -2834,7 +2823,6 @@ void BlujayOverlay::close()
     cancel_inline_edit();
     clear_pending_pasted_link();
     m_autocomplete->cancel_pending_query();
-    Application::the().autocomplete_service().cancel(m_history_client_id);
     m_desk_rows->clear_middle_press();
     m_shelf_rows->clear_middle_press();
     m_edit_target_tab = nullptr;
@@ -3483,7 +3471,7 @@ void BlujayOverlay::hide_toast()
 void BlujayOverlay::update_navigation_buttons()
 {
     auto* tab = m_tab_under_overlay.data();
-    auto has_page = tab && tab->is_loaded() && (m_mode == Mode::CurrentTab || m_mode == Mode::Search);
+    auto has_page = tab && tab->is_loaded() && m_mode == Mode::CurrentTab;
     m_back_button->setEnabled(has_page && tab->view().can_navigate_back());
     m_forward_button->setEnabled(has_page && tab->view().can_navigate_forward());
     m_reload_button->setEnabled(has_page);
@@ -3521,8 +3509,9 @@ static int first_selectable_row(QListWidget const* list)
     return -1;
 }
 
-void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_filtering, QString const& text, QString const& filter, QSet<QString>& listed_urls)
+BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_filtering, bool looks_like_url, bool allow_folder_first, QString const& text, QString const& filter, QSet<QString>& listed_urls)
 {
+    DeskRebuildResult result;
     m_desk_rows->clear();
     m_desk_rows->set_drag_drop_enabled(!is_filtering && !is_switcher);
 
@@ -3534,7 +3523,7 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
         return item;
     };
 
-    if (is_filtering && !is_search) {
+    if (is_filtering && looks_like_url) {
         auto display_target = text;
         if (m_pending_pasted_title.has_value() && !m_pending_pasted_title->is_empty()
             && m_pending_pasted_url.has_value()
@@ -3547,6 +3536,7 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
         item->setData(ROW_KIND_ROLE, to_underlying(RowKind::Go));
         item->setData(ROW_URL_ROLE, text);
         item->setData(ROW_TITLE_ROLE, label);
+        result.verbatim_row = m_desk_rows->count() - 1;
     }
 
     QListWidgetItem* tabs_header = nullptr;
@@ -3571,14 +3561,12 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
         }
     };
 
-    auto add_desk_folder_row = [&](BlujayTabTree::DeskFolderId folder_id, bool is_collapsed) {
+    auto add_desk_folder_row = [&](BlujayTabTree::DeskFolderId folder_id, bool is_collapsed) -> int {
         auto folder_tabs = m_tab_tree.folder_tabs_preorder(folder_id, live_tabs);
         if (folder_tabs.is_empty())
-            return;
+            return -1;
 
         auto title = display_title_for_desk_folder(folder_id);
-        if (is_filtering && !matches(filter, title, {}))
-            return;
 
         bool any_loaded = false;
         bool contains_current = false;
@@ -3627,9 +3615,10 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
         item->setData(ROW_AUDIO_ROLE, is_collapsed ? audio_state : AUDIO_STATE_NONE);
         item->setData(ROW_MIC_ACTIVE_ROLE, is_collapsed && mic_active);
         item->setData(ROW_HAS_USER_EDITS_ROLE, is_collapsed && has_user_edits);
+        return m_desk_rows->count() - 1;
     };
 
-    auto add_tab_row = [&](BlujayTabTree::DeskEntry const& entry) {
+    auto add_tab_row = [&](BlujayTabTree::DeskEntry const& entry) -> int {
         auto* tab = static_cast<Tab*>(entry.tab);
         connect(tab, &Tab::title_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
         connect(tab, &Tab::favicon_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
@@ -3642,8 +3631,6 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
         auto display_title = display_title_for_tab(tab);
         auto url = qstring_from_ak_string(tab->url().serialize());
         listed_urls.insert(url);
-        if (!matches(filter, display_title, url))
-            return;
 
         ensure_section_header();
 
@@ -3678,82 +3665,200 @@ void BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_search, bool is_
         item->setData(ROW_HAS_USER_EDITS_ROLE, has_user_edits);
         item->setData(ROW_DESCENDANT_COUNT_ROLE, shows_tree ? static_cast<int>(entry.descendant_count) : 0);
         item->setData(ROW_IS_COLLAPSED_ROLE, shows_tree && entry.is_collapsed);
+        return m_desk_rows->count() - 1;
     };
 
     if (is_filtering && !is_switcher) {
-        // Show matching Desk folders first so users can jump straight into a named task by typing its name.
-        for (auto folder_id : m_tab_tree.all_folder_ids())
-            add_desk_folder_row(folder_id, true);
-    }
+        struct FilteredDeskItem {
+            bool is_folder { false };
+            BlujayTabTree::DeskFolderId folder_id { 0 };
+            BlujayTabTree::DeskEntry entry {};
+            i32 score { 0 };
+            size_t original_order { 0 };
+        };
 
-    for (auto const& entry : ordered_desk_entries(shows_tree, shows_tree)) {
-        if (entry.kind == BlujayTabTree::DeskEntry::Kind::Folder)
-            add_desk_folder_row(entry.folder_id, entry.is_collapsed);
-        else
-            add_tab_row(entry);
-    }
+        auto filter_ak = ak_string_from_qstring(filter);
+        Vector<FilteredDeskItem> matched_desk_items;
+        size_t next_order = 0;
 
-    // History shows only when typing/filtering, appearing cleanly below Desk matches.
-    if (is_filtering && !is_switcher) {
-        QListWidgetItem* history_header = nullptr;
-        int history_count = 0;
-        auto matches_are_current = m_history_query == filter;
-        for (auto const& row : m_history) {
-            if (listed_urls.contains(row.url))
+        for (auto const& entry : ordered_desk_entries(false, false)) {
+            if (entry.kind == BlujayTabTree::DeskEntry::Kind::Folder)
                 continue;
-            if (!matches_are_current && !matches(filter, row.title, row.url))
-                continue;
-            if (!history_header)
-                history_header = add_header(tr("History"));
-            ++history_count;
-            history_header->setData(ROW_HEADER_COUNT_ROLE, history_count);
-
-            auto display_title = row.title.isEmpty() ? row.url : row.title;
-            auto* item = new QListWidgetItem(row.icon, display_title, m_desk_rows);
-            item->setToolTip(row.url);
-            item->setData(ROW_KIND_ROLE, to_underlying(RowKind::History));
-            item->setData(ROW_URL_ROLE, row.url);
-            item->setData(ROW_TITLE_ROLE, display_title);
-        }
-
-        auto const& search_settings = Application::settings().search_engine_settings();
-        if (!is_search && search_settings.suggestions && search_settings.engine.has_value()) {
-            QListWidgetItem* suggestions_header = nullptr;
-            int suggestions_count = 0;
-            auto filter_ak = ak_string_from_qstring(filter);
-            for (auto const& query : m_search_suggestions) {
-                auto query_ak = ak_string_from_qstring(query);
-                if (query_ak.bytes_as_string_view().equals_ignoring_ascii_case(filter_ak))
-                    continue;
-                if (!matches_are_current && !WebView::remote_autocomplete_suggestion_matches_input(query_ak, filter_ak))
-                    continue;
-                if (!suggestions_header)
-                    suggestions_header = add_header(tr("Search with %1").arg(qstring_from_ak_string(search_settings.engine->name)));
-                ++suggestions_count;
-                suggestions_header->setData(ROW_HEADER_COUNT_ROLE, suggestions_count);
-
-                auto* item = new QListWidgetItem(query, m_desk_rows);
-                item->setToolTip(tr("Search %1 for “%2”").arg(qstring_from_ak_string(search_settings.engine->name), query));
-                item->setData(ROW_KIND_ROLE, to_underlying(RowKind::SearchSuggestion));
-                item->setData(ROW_URL_ROLE, query);
-                item->setData(ROW_TITLE_ROLE, query);
+            auto* tab = static_cast<Tab*>(entry.tab);
+            auto url = qstring_from_ak_string(tab->url().serialize());
+            listed_urls.insert(url);
+            auto title_ak = ak_string_from_qstring(display_title_for_tab(tab));
+            auto url_ak = ak_string_from_qstring(url);
+            auto score = score_blujay_filter_match(filter_ak, {
+                .kind = BlujayMatchKind::DeskTab,
+                .title = title_ak,
+                .url = url_ak,
+            });
+            if (score.has_value()) {
+                matched_desk_items.append({
+                    .is_folder = false,
+                    .entry = entry,
+                    .score = *score,
+                    .original_order = next_order++,
+                });
             }
         }
+
+        for (auto folder_id : m_tab_tree.all_folder_ids()) {
+            if (m_tab_tree.folder_tabs_preorder(folder_id, live_tabs).is_empty())
+                continue;
+            auto title_ak = ak_string_from_qstring(display_title_for_desk_folder(folder_id));
+            auto score = score_blujay_filter_match(filter_ak, {
+                .kind = BlujayMatchKind::DeskFolder,
+                .title = title_ak,
+            });
+            if (score.has_value()) {
+                matched_desk_items.append({
+                    .is_folder = true,
+                    .folder_id = folder_id,
+                    .score = *score,
+                    .original_order = next_order++,
+                });
+            }
+        }
+
+        quick_sort(matched_desk_items, [](auto const& a, auto const& b) {
+            if (a.score != b.score)
+                return a.score > b.score;
+            return a.original_order < b.original_order;
+        });
+
+        for (auto const& matched : matched_desk_items) {
+            int row = matched.is_folder
+                ? add_desk_folder_row(matched.folder_id, true)
+                : add_tab_row(matched.entry);
+            if (row >= 0 && result.best_match.row < 0 && (allow_folder_first || !matched.is_folder)) {
+                result.best_match = { .row = row, .score = matched.score };
+            }
+        }
+    } else {
+        for (auto const& entry : ordered_desk_entries(shows_tree, shows_tree)) {
+            if (entry.kind == BlujayTabTree::DeskEntry::Kind::Folder)
+                add_desk_folder_row(entry.folder_id, entry.is_collapsed);
+            else
+                add_tab_row(entry);
+        }
     }
 
-    if (m_desk_rows->count() == 0 && is_search && is_filtering) {
+    if (is_filtering && !is_switcher) {
+        auto matches_are_current = m_history_query == filter;
+        auto const& search_settings = Application::settings().search_engine_settings();
+        auto filter_ak = ak_string_from_qstring(filter);
+
+        auto add_history_section = [&]() {
+            QListWidgetItem* history_header = nullptr;
+            int history_count = 0;
+            for (auto const& row : m_history) {
+                if (listed_urls.contains(row.url))
+                    continue;
+                if (!matches_are_current && !matches(filter, row.title, row.url))
+                    continue;
+                if (!history_header)
+                    history_header = add_header(tr("History"));
+                ++history_count;
+                history_header->setData(ROW_HEADER_COUNT_ROLE, history_count);
+
+                auto display_title = row.title.isEmpty() ? row.url : row.title;
+                auto* item = new QListWidgetItem(row.icon, display_title, m_desk_rows);
+                item->setToolTip(row.url);
+                item->setData(ROW_KIND_ROLE, to_underlying(RowKind::History));
+                item->setData(ROW_URL_ROLE, row.url);
+                item->setData(ROW_TITLE_ROLE, display_title);
+            }
+        };
+
+        auto add_verbatim_search_row = [&](QString const& engine_name) {
+            auto label = tr("Search %1 for “%2”").arg(engine_name, text);
+            auto* item = new QListWidgetItem(label, m_desk_rows);
+            item->setToolTip(label);
+            item->setData(ROW_KIND_ROLE, to_underlying(RowKind::SearchSuggestion));
+            item->setData(ROW_URL_ROLE, text);
+            item->setData(ROW_TITLE_ROLE, label);
+            item->setData(ROW_IS_VERBATIM_SEARCH_ROLE, true);
+            result.verbatim_row = m_desk_rows->count() - 1;
+        };
+
+        auto add_search_section = [&](bool include_verbatim_search, QString const& header_title) {
+            if (!search_settings.engine.has_value())
+                return;
+            auto engine_name = qstring_from_ak_string(search_settings.engine->name);
+            QListWidgetItem* suggestions_header = nullptr;
+            int suggestions_count = 0;
+
+            auto ensure_search_header = [&]() {
+                if (!suggestions_header)
+                    suggestions_header = add_header(header_title);
+                ++suggestions_count;
+                suggestions_header->setData(ROW_HEADER_COUNT_ROLE, suggestions_count);
+            };
+
+            if (include_verbatim_search) {
+                ensure_search_header();
+                add_verbatim_search_row(engine_name);
+            }
+
+            if (search_settings.suggestions) {
+                int remote_count = 0;
+                for (auto const& query : m_search_suggestions) {
+                    if (remote_count >= MAX_OVERLAY_SEARCH_SUGGESTIONS)
+                        break;
+                    auto query_ak = ak_string_from_qstring(query);
+                    if (query_ak.bytes_as_string_view().equals_ignoring_ascii_case(filter_ak))
+                        continue;
+                    if (!matches_are_current && !WebView::remote_autocomplete_suggestion_matches_input(query_ak, filter_ak))
+                        continue;
+                    ensure_search_header();
+                    auto* item = new QListWidgetItem(query, m_desk_rows);
+                    item->setToolTip(tr("Search %1 for “%2”").arg(engine_name, query));
+                    item->setData(ROW_KIND_ROLE, to_underlying(RowKind::SearchSuggestion));
+                    item->setData(ROW_URL_ROLE, query);
+                    item->setData(ROW_TITLE_ROLE, query);
+                    ++remote_count;
+                }
+            }
+        };
+
+        auto engine_name = search_settings.engine.has_value()
+            ? qstring_from_ak_string(search_settings.engine->name)
+            : QString {};
+
+        if (looks_like_url) {
+            add_history_section();
+            add_search_section(false, tr("Search suggestions"));
+        } else if (tabs_count == 0) {
+            // With no Desk matches, keep only the single verbatim search action at the top so History sits right underneath.
+            if (search_settings.engine.has_value())
+                add_verbatim_search_row(engine_name);
+            add_history_section();
+            add_search_section(false, tr("Search suggestions"));
+        } else {
+            // History always takes precedence over external search suggestions.
+            add_history_section();
+            add_search_section(true, tr("Search with %1").arg(engine_name));
+        }
+    }
+
+    if (m_desk_rows->count() == 0 && is_filtering) {
         auto* empty = new QListWidgetItem(tr("No matching Desk tabs or history"), m_desk_rows);
         empty->setFlags(Qt::NoItemFlags);
         empty->setData(ROW_IS_EMPTY_STATE_ROLE, true);
     }
+
+    return result;
 }
 
-void BlujayOverlay::rebuild_shelf_rows(bool is_switcher, bool is_filtering, QString const& filter, QSet<QString> const& open_urls, QSet<QString>& listed_urls)
+BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switcher, bool is_filtering, bool allow_folder_first, QString const& filter, QSet<QString> const& open_urls, QSet<QString>& listed_urls)
 {
+    BestFilterMatch best_match;
     m_shelf_rows->clear();
     m_shelf_rows->set_drag_drop_enabled(!is_filtering && !is_switcher);
     if (is_switcher)
-        return;
+        return best_match;
 
     auto& store = Application::bookmark_store();
     auto const& root_items = store.root_items();
@@ -3765,7 +3870,26 @@ void BlujayOverlay::rebuild_shelf_rows(bool is_switcher, bool is_filtering, QStr
     };
 
     if (is_filtering) {
-        int matched = 0;
+        struct FilteredShelfItem {
+            bool is_folder { false };
+            QString title {};
+            QString url {};
+            QString parent_prefix {};
+            QString shelf_id {};
+            QString parent_id {};
+            int sibling_index { 0 };
+            int descendant_count { 0 };
+            bool is_collapsed { false };
+            bool is_live_on_desk { false };
+            QIcon icon {};
+            i32 score { 0 };
+            size_t original_order { 0 };
+        };
+
+        auto filter_ak = ak_string_from_qstring(filter);
+        Vector<FilteredShelfItem> matched_items;
+        size_t next_order = 0;
+
         auto walk_filter = [&](auto& self, Vector<BookmarkItem> const& items, QString const& folder_path, QString const& parent_id) -> void {
             for (size_t i = 0; i < items.size(); ++i) {
                 auto const& entry = items[i];
@@ -3773,17 +3897,26 @@ void BlujayOverlay::rebuild_shelf_rows(bool is_switcher, bool is_filtering, QStr
                     auto const& folder = entry.folder();
                     auto name = folder.title.has_value() && !folder.title->is_empty() ? qstring_from_ak_string(*folder.title) : tr("Untitled folder");
                     auto next_path = folder_path.isEmpty() ? name : folder_path + QStringLiteral(" › ") + name;
-                    if (matches(filter, name, {})) {
-                        ++matched;
-                        auto* row_item = new QListWidgetItem(name, m_shelf_rows);
-                        row_item->setData(ROW_KIND_ROLE, to_underlying(RowKind::ShelfFolder));
-                        row_item->setData(ROW_TITLE_ROLE, name);
-                        row_item->setData(ROW_PARENT_PREFIX_ROLE, folder_path.isEmpty() ? QString {} : folder_path + QStringLiteral(" › "));
-                        row_item->setData(ROW_SHELF_ID_ROLE, qstring_from_ak_string(entry.id));
-                        row_item->setData(ROW_SHELF_PARENT_ID_ROLE, parent_id);
-                        row_item->setData(ROW_SHELF_SIBLING_INDEX_ROLE, static_cast<int>(i));
-                        row_item->setData(ROW_DESCENDANT_COUNT_ROLE, count_shelf_items(folder.children));
-                        row_item->setData(ROW_IS_COLLAPSED_ROLE, m_collapsed_shelf_folders.contains(entry.id));
+                    auto name_ak = ak_string_from_qstring(name);
+                    auto folder_path_ak = ak_string_from_qstring(folder_path);
+                    auto score = score_blujay_filter_match(filter_ak, {
+                        .kind = BlujayMatchKind::ShelfFolder,
+                        .title = name_ak,
+                        .folder_path = folder_path_ak,
+                    });
+                    if (score.has_value()) {
+                        matched_items.append({
+                            .is_folder = true,
+                            .title = name,
+                            .parent_prefix = folder_path.isEmpty() ? QString {} : folder_path + QStringLiteral(" › "),
+                            .shelf_id = qstring_from_ak_string(entry.id),
+                            .parent_id = parent_id,
+                            .sibling_index = static_cast<int>(i),
+                            .descendant_count = count_shelf_items(folder.children),
+                            .is_collapsed = m_collapsed_shelf_folders.contains(entry.id),
+                            .score = *score,
+                            .original_order = next_order++,
+                        });
                     }
                     self(self, folder.children, next_path, qstring_from_ak_string(entry.id));
                 } else {
@@ -3791,30 +3924,76 @@ void BlujayOverlay::rebuild_shelf_rows(bool is_switcher, bool is_filtering, QStr
                     auto url = qstring_from_ak_string(bookmark.url.serialize());
                     listed_urls.insert(url);
                     auto title = bookmark.title.has_value() && !bookmark.title->is_empty() ? qstring_from_ak_string(*bookmark.title) : url;
-                    if (!matches(filter, folder_path.isEmpty() ? title : folder_path + QStringLiteral(" ") + title, url))
+                    auto title_ak = ak_string_from_qstring(title);
+                    auto url_ak = ak_string_from_qstring(url);
+                    auto folder_path_ak = ak_string_from_qstring(folder_path);
+                    auto score = score_blujay_filter_match(filter_ak, {
+                        .kind = BlujayMatchKind::ShelfBookmark,
+                        .title = title_ak,
+                        .url = url_ak,
+                        .folder_path = folder_path_ak,
+                    });
+                    if (!score.has_value())
                         continue;
-                    ++matched;
-                    auto* row_item = new QListWidgetItem(favicon_for_bookmark(bookmark), title, m_shelf_rows);
-                    row_item->setToolTip(url);
-                    row_item->setData(ROW_KIND_ROLE, to_underlying(RowKind::Bookmark));
-                    row_item->setData(ROW_URL_ROLE, url);
-                    row_item->setData(ROW_TITLE_ROLE, title);
-                    row_item->setData(ROW_PARENT_PREFIX_ROLE, folder_path.isEmpty() ? QString {} : folder_path + QStringLiteral(" › "));
-                    row_item->setData(ROW_SHELF_ID_ROLE, qstring_from_ak_string(entry.id));
-                    row_item->setData(ROW_SHELF_PARENT_ID_ROLE, parent_id);
-                    row_item->setData(ROW_SHELF_SIBLING_INDEX_ROLE, static_cast<int>(i));
-                    row_item->setData(ROW_IS_LIVE_ON_DESK_ROLE, open_urls.contains(url));
+                    matched_items.append({
+                        .is_folder = false,
+                        .title = title,
+                        .url = url,
+                        .parent_prefix = folder_path.isEmpty() ? QString {} : folder_path + QStringLiteral(" › "),
+                        .shelf_id = qstring_from_ak_string(entry.id),
+                        .parent_id = parent_id,
+                        .sibling_index = static_cast<int>(i),
+                        .is_live_on_desk = open_urls.contains(url),
+                        .icon = favicon_for_bookmark(bookmark),
+                        .score = *score,
+                        .original_order = next_order++,
+                    });
                 }
             }
         };
         walk_filter(walk_filter, root_items, {}, {});
 
-        if (matched == 0) {
+        quick_sort(matched_items, [](auto const& a, auto const& b) {
+            if (a.score != b.score)
+                return a.score > b.score;
+            return a.original_order < b.original_order;
+        });
+
+        for (auto const& matched : matched_items) {
+            QListWidgetItem* row_item = nullptr;
+            if (matched.is_folder) {
+                row_item = new QListWidgetItem(matched.title, m_shelf_rows);
+                row_item->setData(ROW_KIND_ROLE, to_underlying(RowKind::ShelfFolder));
+                row_item->setData(ROW_TITLE_ROLE, matched.title);
+                row_item->setData(ROW_PARENT_PREFIX_ROLE, matched.parent_prefix);
+                row_item->setData(ROW_SHELF_ID_ROLE, matched.shelf_id);
+                row_item->setData(ROW_SHELF_PARENT_ID_ROLE, matched.parent_id);
+                row_item->setData(ROW_SHELF_SIBLING_INDEX_ROLE, matched.sibling_index);
+                row_item->setData(ROW_DESCENDANT_COUNT_ROLE, matched.descendant_count);
+                row_item->setData(ROW_IS_COLLAPSED_ROLE, matched.is_collapsed);
+            } else {
+                row_item = new QListWidgetItem(matched.icon, matched.title, m_shelf_rows);
+                row_item->setToolTip(matched.url);
+                row_item->setData(ROW_KIND_ROLE, to_underlying(RowKind::Bookmark));
+                row_item->setData(ROW_URL_ROLE, matched.url);
+                row_item->setData(ROW_TITLE_ROLE, matched.title);
+                row_item->setData(ROW_PARENT_PREFIX_ROLE, matched.parent_prefix);
+                row_item->setData(ROW_SHELF_ID_ROLE, matched.shelf_id);
+                row_item->setData(ROW_SHELF_PARENT_ID_ROLE, matched.parent_id);
+                row_item->setData(ROW_SHELF_SIBLING_INDEX_ROLE, matched.sibling_index);
+                row_item->setData(ROW_IS_LIVE_ON_DESK_ROLE, matched.is_live_on_desk);
+            }
+            int row = m_shelf_rows->count() - 1;
+            if (best_match.row < 0 && (allow_folder_first || !matched.is_folder))
+                best_match = { .row = row, .score = matched.score };
+        }
+
+        if (matched_items.is_empty()) {
             auto* empty = new QListWidgetItem(tr("No matching Shelf items"), m_shelf_rows);
             empty->setFlags(Qt::NoItemFlags);
             empty->setData(ROW_IS_EMPTY_STATE_ROLE, true);
         }
-        return;
+        return best_match;
     }
 
     auto walk_tree = [&](auto& self, Vector<BookmarkItem> const& items, int depth, QString const& parent_id) -> void {
@@ -3863,6 +4042,7 @@ void BlujayOverlay::rebuild_shelf_rows(bool is_switcher, bool is_filtering, QStr
         empty->setFlags(Qt::NoItemFlags);
         empty->setData(ROW_IS_EMPTY_STATE_ROLE, true);
     }
+    return best_match;
 }
 
 void BlujayOverlay::rebuild_rows()
@@ -3871,10 +4051,17 @@ void BlujayOverlay::rebuild_rows()
     m_shelf_rows->clear_middle_press();
 
     auto is_switcher = m_mode == Mode::Switcher;
-    auto is_search = m_mode == Mode::Search;
     auto text = is_switcher ? QString {} : m_location->text().trimmed();
-    auto is_filtering = m_is_editing && !text.isEmpty() && (is_search || text != m_filled_address);
+    auto is_filtering = m_is_editing && !text.isEmpty() && text != m_filled_address;
     auto filter = is_filtering ? text : QString {};
+    auto has_pending_pasted_url = m_pending_pasted_url.has_value()
+        && text == qstring_from_ak_string(m_pending_pasted_url->serialize());
+    auto looks_like_url = is_filtering
+        && (has_pending_pasted_url || should_prioritize_blujay_literal_url(ak_string_from_qstring(text)));
+    auto allow_folder_first = m_mode == Mode::NewTab;
+
+    m_desk_delegate->set_filtering(is_filtering);
+    m_shelf_delegate->set_filtering(is_filtering);
 
     // Collect currently open URLs so Shelf favorites can display a subtle live dot.
     QSet<QString> open_urls;
@@ -3885,27 +4072,48 @@ void BlujayOverlay::rebuild_rows()
 
     // Build Shelf first so listed_urls includes Shelf URLs when deduplicating deeper History on the Desk.
     QSet<QString> listed_urls;
-    rebuild_shelf_rows(is_switcher, is_filtering, filter, open_urls, listed_urls);
-    rebuild_desk_rows(is_switcher, is_search, is_filtering, text, filter, listed_urls);
+    auto shelf_best = rebuild_shelf_rows(is_switcher, is_filtering, allow_folder_first, filter, open_urls, listed_urls);
+    auto desk_result = rebuild_desk_rows(is_switcher, is_filtering, looks_like_url, allow_folder_first, text, filter, listed_urls);
 
     update_pane_headers();
 
     if (is_filtering) {
         int desk_first = first_selectable_row(m_desk_rows);
         int shelf_first = first_selectable_row(m_shelf_rows);
-        if (m_active_pane == Pane::Desk && desk_first < 0 && shelf_first >= 0)
-            m_active_pane = Pane::Shelf;
-        else if (m_active_pane == Pane::Shelf && shelf_first < 0 && desk_first >= 0)
+        int desk_target = desk_first;
+        int shelf_target = shelf_first;
+
+        if (looks_like_url && desk_result.verbatim_row >= 0) {
             m_active_pane = Pane::Desk;
+            desk_target = desk_result.verbatim_row;
+        } else if (desk_result.best_match.row >= 0 || shelf_best.row >= 0) {
+            bool shelf_wins = shelf_best.row >= 0
+                && (desk_result.best_match.row < 0 || shelf_best.score > desk_result.best_match.score);
+            if (shelf_wins) {
+                m_active_pane = Pane::Shelf;
+                shelf_target = shelf_best.row;
+            } else {
+                m_active_pane = Pane::Desk;
+                desk_target = desk_result.best_match.row;
+            }
+        } else if (desk_result.verbatim_row >= 0) {
+            m_active_pane = Pane::Desk;
+            desk_target = desk_result.verbatim_row;
+        } else {
+            if (m_active_pane == Pane::Desk && desk_first < 0 && shelf_first >= 0)
+                m_active_pane = Pane::Shelf;
+            else if (m_active_pane == Pane::Shelf && shelf_first < 0 && desk_first >= 0)
+                m_active_pane = Pane::Desk;
+        }
 
         m_desk_delegate->set_active_pane(m_active_pane == Pane::Desk);
         m_shelf_delegate->set_active_pane(m_active_pane == Pane::Shelf);
         update_pane_headers();
 
-        if (desk_first >= 0)
-            m_desk_rows->setCurrentRow(desk_first);
-        if (shelf_first >= 0)
-            m_shelf_rows->setCurrentRow(shelf_first);
+        if (desk_target >= 0)
+            m_desk_rows->setCurrentRow(desk_target);
+        if (shelf_target >= 0)
+            m_shelf_rows->setCurrentRow(shelf_target);
         sync_location_to_selection();
     } else {
         m_desk_rows->setCurrentRow(-1);
@@ -4004,8 +4212,6 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
     auto text = m_location->text().trimmed();
 
     if (!item) {
-        if (m_mode == Mode::Search)
-            return;
         if (text.isEmpty()) {
             close();
             return;
@@ -4050,8 +4256,24 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
         return;
     case RowKind::ShelfFolder: {
         auto folder_id = ak_string_from_qstring(item->data(ROW_SHELF_ID_ROLE).toString());
+        auto is_filtering = m_is_editing && !text.isEmpty() && text != m_filled_address;
         if (in_new_tab) {
             open_shelf_folder_all(folder_id);
+        } else if (is_filtering) {
+            // When picked from a filtered list, exit filtering and reveal the expanded folder on the Shelf.
+            auto folder_id_qstr = qstring_from_ak_string(folder_id);
+            m_collapsed_shelf_folders.remove(folder_id);
+            persist_shelf_state();
+            stop_editing();
+            set_active_pane(Pane::Shelf, false);
+            for (int row = 0; row < m_shelf_rows->count(); ++row) {
+                auto* candidate = m_shelf_rows->item(row);
+                if (static_cast<RowKind>(candidate->data(ROW_KIND_ROLE).toInt()) == RowKind::ShelfFolder
+                    && candidate->data(ROW_SHELF_ID_ROLE).toString() == folder_id_qstr) {
+                    select_row(m_shelf_rows, row);
+                    break;
+                }
+            }
         } else {
             if (m_collapsed_shelf_folders.remove(folder_id)) {
                 // expanded
@@ -4066,13 +4288,16 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
     case RowKind::Bookmark:
         if (auto url = URL::Parser::basic_parse(row_url); url.has_value()) {
             record_overlay_engagement(text, to_underlying(BlujayPickKind::Bookmark), url->serialize());
-            open_shelf_url(*url, in_new_tab);
+            if (m_mode == Mode::CurrentTab && m_is_editing && !in_new_tab)
+                navigate_to(*url, false);
+            else
+                open_shelf_url(*url, in_new_tab);
         }
         return;
     case RowKind::History:
         if (auto url = URL::Parser::basic_parse(row_url); url.has_value()) {
             record_overlay_engagement(text, to_underlying(BlujayPickKind::History), url->serialize());
-            bool open_fresh = in_new_tab || m_mode == Mode::NewTab || m_mode == Mode::Search;
+            bool open_fresh = in_new_tab || m_mode == Mode::NewTab;
             if (open_fresh)
                 open_shelf_url(*url, in_new_tab);
             else
@@ -4081,7 +4306,8 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
         return;
     case RowKind::SearchSuggestion:
         if (auto url = url_for_blujay_search_suggestion(row_url, Application::settings().search_engine_settings().engine); url.has_value()) {
-            record_overlay_engagement(text, to_underlying(BlujayPickKind::SearchSuggestion), row_url);
+            auto pick_kind = item->data(ROW_IS_VERBATIM_SEARCH_ROLE).toBool() ? BlujayPickKind::Go : BlujayPickKind::SearchSuggestion;
+            record_overlay_engagement(text, to_underlying(pick_kind), row_url);
             navigate_to(*url, in_new_tab);
         }
         return;
@@ -4949,36 +5175,46 @@ void BlujayOverlay::schedule_rows_refresh()
 
 void BlujayOverlay::rebuild_rows_keeping_current_item()
 {
-    auto* list = active_list();
+    auto saved_pane = m_active_pane;
+    auto* list = list_for_pane(saved_pane);
     auto* item = list->currentItem();
     auto kind = item ? item->data(ROW_KIND_ROLE) : QVariant {};
     auto url = item ? item->data(ROW_URL_ROLE) : QVariant {};
     auto shelf_id = item ? item->data(ROW_SHELF_ID_ROLE) : QVariant {};
     auto desk_folder_id = item ? item->data(ROW_DESK_FOLDER_ID_ROLE) : QVariant {};
     auto tab_index = item ? item->data(ROW_TAB_INDEX_ROLE) : QVariant {};
+    auto is_verbatim_search = item ? item->data(ROW_IS_VERBATIM_SEARCH_ROLE) : QVariant {};
     rebuild_rows();
     if (!kind.isValid())
         return;
 
-    list = active_list();
+    list = list_for_pane(saved_pane);
+    auto restore = [&](int row) {
+        set_active_pane(saved_pane, false);
+        select_row(list, row);
+    };
     for (int row = 0; row < list->count(); ++row) {
         auto* candidate = list->item(row);
         if (candidate->data(ROW_KIND_ROLE) != kind)
             continue;
+        if (is_verbatim_search.toBool() && candidate->data(ROW_IS_VERBATIM_SEARCH_ROLE).toBool()) {
+            restore(row);
+            return;
+        }
         if (desk_folder_id.isValid() && desk_folder_id.toULongLong() != 0 && candidate->data(ROW_DESK_FOLDER_ID_ROLE) == desk_folder_id) {
-            select_row(list, row);
+            restore(row);
             return;
         }
         if (shelf_id.isValid() && !shelf_id.toString().isEmpty() && candidate->data(ROW_SHELF_ID_ROLE) == shelf_id) {
-            select_row(list, row);
+            restore(row);
             return;
         }
         if (tab_index.isValid() && candidate->data(ROW_TAB_INDEX_ROLE) == tab_index) {
-            select_row(list, row);
+            restore(row);
             return;
         }
         if (url.isValid() && !url.toString().isEmpty() && candidate->data(ROW_URL_ROLE) == url) {
-            select_row(list, row);
+            restore(row);
             return;
         }
     }
@@ -5098,10 +5334,8 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
         start_editing(Mode::CurrentTab, true);
         return;
     case BlujayCommand::NewTabAddress:
-        start_editing(Mode::NewTab, false);
-        return;
     case BlujayCommand::Search:
-        start_editing(Mode::Search, false);
+        start_editing(Mode::NewTab, false);
         return;
     case BlujayCommand::SwitchPane:
         switch_pane();
@@ -5748,8 +5982,6 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         open(Mode::CurrentTab, Focus::Address);
         return true;
     case Action::OpenSearch:
-        open(Mode::Search);
-        return true;
     case Action::OpenNew:
         open(Mode::NewTab);
         return true;

@@ -1,21 +1,23 @@
 # Blujay TODO
 
-Arc features we don't have yet, by effort.
-
 ## Bugs
 
 - [x] **Search suggestions?**: I enabled search suggestions in Ladybird settings, but I don't see them in the Blujay URL bar
 - [x] V (paste) command should open new tab, not replace current tab
+- [ ] "Draft" label never goes away, even after form submission or clear field
+- [ ] After switching back to Blujay with the overlay on, the overlay doesn't respond to keys until I close and re-open the overlay. 
+- [ ] After I close a window, it doesn't go back to a page I was on before that.
 
-## Easy: Ladybird already does the hard part
+## Easy
 
+- [ ] Make tab favicons fill the badge. Why shouldn't we make the visually interesting part bigger?
 - [x] **History in the search**: typing in the overlay matches history after tabs and bookmarks, ranked by Ladybird's own autocomplete
 - [x] **Learn from picks in the overlay**: report the row picked from the overlay to Ladybird's autocomplete service (`record_engagement`), as its address bar does, so history ranking improves from what's chosen in Blujay (the overlay only queries it for now)
 - [x] **Copy URL** (Ctrl+Shift+C): a key that copies the current page's URL, with a brief "Copied" toast
 - [x] **Media in the overlay** (`m`): the list marks tabs that are playing or muted, and `m` mutes or unmutes the selected one
 - [x] **Downloads** (`j`): opens `about:downloads`, as Ctrl+J does in other browsers (a key rather than a button)
 - [x] **Renaming tabs**: give a tab your own title in the overlay list
-- [ ] Remove irrelevant Ladybug settings
+- [ ] Remove irrelevant Ladybird settings
 - [ ] Use SVG from worktree (may need to recreate it from original white background image)
 - [x] "Trails" as a term to better convey the reality of "Tabs" was smart, but after 20 years of using the word "Tab" to describe a...tab, well I think we should completely eliminate the word "trail" and stick with the word "tab" in the UI, and in the code to the extent Ladybird uses that term. Also "trail" adds an incongruent metaphor to our Desk & Shelf analogy.
 
@@ -28,7 +30,7 @@ Arc features we don't have yet, by effort.
 ## Harder or uncertain
 
 - [ ] **Boosts**: your own CSS and JS per site (depends on Ladybird supporting injected styles and scripts)
-- [ ] **Profiles per space**: separate logins per space (Ladybird seems to have only private windows and one profile)
+- [ ] **Profiles per space**: separate logins per space (Ladybird seems to have only private windows and one profile. Maybe we wait for Ladybird to support this.)
 - [ ] **Hide element**
 
 ## Ideas: parked, still thinking
@@ -43,8 +45,12 @@ Arc features we don't have yet, by effort.
 - [ ] Togglable content mode (reader mode, zen mode): small local llm finds the primary content in a webpage and renders it simple and large.
 - [x] Export tabs and folders as markdown
 - [x] Import text/markdown as tabs on desk (paste into URL bar)
-- [ ] All (non-privacy mode) windows have the same desk and shelf tabs? New window is for new window, not new session. We have "tasks" for sessions
-- [ ] Better first suggestion - When typing in the URL bar, I don't want the first suggestion to be "Go to <input>" until it really starts to look like a valid URL.
+- [ ] All (non-privacy mode) windows have the same desk and shelf tabs? New window is for new window, not new session. We have folder "tasks" for sessions
+- [x] Better first suggestion - When typing in the URL bar, I don't want the first suggestion to be "Go to <input>" until it really starts to look like a valid URL.
+- [ ] **Skip Search Result Page ("I'm Feeling Lucky")**: typing a site name you've never visited (e.g. `hacker n`) suggests the direct destination (`Hacker News` — `https://news.ycombinator.com`) so you can jump straight there without going through a search results page.
+- [ ] 'U' for undo (after closing a tab, after...anything else?)
+- [ ] Treat each folder as having its own options: private? self-contained cookies? You don't need private mode if you can have private folders. Isolation.
+- [ ] In tab history navigation, source tab's history is also prepended. If we nav back to the beginning, to the point where this tab was forked from another, there's a "Close tab?" node there that offers one keypress of resistance before closing the tab and returning to the source tab. (what if source tab has been closed?)
 
 ## Free thanks to Hyprland
 

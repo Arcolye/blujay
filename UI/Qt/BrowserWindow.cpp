@@ -1754,7 +1754,7 @@ QString BrowserWindow::tool_tip_for_page_mute_state(Tab& tab) const
 void BrowserWindow::show_all_tabs()
 {
     if (m_blujay_overlay) {
-        m_blujay_overlay->open(BlujayOverlay::Mode::Search);
+        m_blujay_overlay->open(BlujayOverlay::Mode::NewTab);
         return;
     }
     m_tabs_container->show_all_tabs();

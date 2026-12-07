@@ -16,8 +16,8 @@ namespace Ladybird {
 // NB: In `keys`, the keys to press together are separated by spaces.
 static constexpr auto s_command_bindings = to_array<BlujayBinding>({
     { Qt::Key_L, Qt::NoModifier, BlujayCommand::EditAddress, 0, "L"sv, "Edit the address of the selected page"sv },
-    { Qt::Key_T, Qt::NoModifier, BlujayCommand::NewTabAddress, 0, "T"sv, "Open a new tab on the Desk"sv },
-    { Qt::Key_Slash, Qt::NoModifier, BlujayCommand::Search, 0, "/"sv, "Search the Desk, Shelf, and history"sv },
+    { Qt::Key_T, Qt::NoModifier, BlujayCommand::NewTabAddress, 0, "T"sv, "Jump to a tab or Shelf item, or open a new tab"sv },
+    { Qt::Key_Slash, Qt::NoModifier, BlujayCommand::Search, 0, "/"sv, "Same as T: jump to a tab, Shelf item, or open a new tab"sv },
     { Qt::Key_Tab, Qt::NoModifier, BlujayCommand::SwitchPane, 0, "Tab"sv, "Switch focus between Desk and Shelf"sv },
     { Qt::Key_Backtab, Qt::ShiftModifier, BlujayCommand::SwitchPane, 0, {}, {} },
     { Qt::Key_Space, Qt::NoModifier, BlujayCommand::ToggleCollapse, 0, "Space"sv, "Fold or unfold the selected tab or folder"sv },
@@ -118,8 +118,8 @@ static constexpr auto s_page_shortcuts = to_array<ListedShortcut>({
 #if defined(AK_OS_MACOS)
     { "⌘"sv, "Tap Command to open or close the overlay"sv },
     { "⌘ L"sv, "Edit the address of this page"sv },
-    { "⌘ T"sv, "Type an address or search for a new tab"sv },
-    { "⌘ /"sv, "Search open tabs, bookmarks and history"sv },
+    { "⌘ T"sv, "Jump to a tab or Shelf item, or open a new tab"sv },
+    { "⌘ /"sv, "Same as ⌘ T"sv },
     { "⌘ ←"sv, "Back (hold ⌘ to see the history trail; ignored while editing text)"sv },
     { "⌘ →"sv, "Forward (hold ⌘ to see the history trail; ignored while editing text)"sv },
     { "⌘ 1–9"sv, "Go to that tab in the overlay order"sv },
@@ -131,8 +131,8 @@ static constexpr auto s_page_shortcuts = to_array<ListedShortcut>({
 #else
     { "Ctrl"sv, "Tap left Ctrl to open or close the overlay"sv },
     { "Ctrl L"sv, "Edit the address of this page"sv },
-    { "Ctrl T"sv, "Type an address or search for a new tab"sv },
-    { "Ctrl /"sv, "Search open tabs, bookmarks and history"sv },
+    { "Ctrl T"sv, "Jump to a tab or Shelf item, or open a new tab"sv },
+    { "Ctrl /"sv, "Same as Ctrl T"sv },
     { "Ctrl ←"sv, "Back (hold Ctrl to see the history trail; ignored while editing text)"sv },
     { "Ctrl →"sv, "Forward (hold Ctrl to see the history trail; ignored while editing text)"sv },
     { "Ctrl 1–9"sv, "Go to that tab in the overlay order"sv },

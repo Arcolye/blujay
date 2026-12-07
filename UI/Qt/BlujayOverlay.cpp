@@ -1643,7 +1643,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     // NB: The overlay itself has the focus while single keys run commands, so that no key types into the address field.
     //     TabFocus lets it take focus programmatically without clicks on the list or background stealing focus from the
     //     address field while editing.
-    setFocusPolicy(Qt::TabFocus);
+    setFocusPolicy(Qt::StrongFocus);
     hide();
 
     load_shelf_state();
@@ -1941,7 +1941,6 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
 
     // NB: The filter sees every key before the focused widget or a shortcut does, so the page never gets the toggle key.
     qApp->installEventFilter(this);
-    m_window.installEventFilter(this);
 }
 
 BlujayOverlay::~BlujayOverlay()
@@ -5825,27 +5824,46 @@ bool BlujayOverlay::is_dead_space_for_right_click(QPoint const& overlay_pos) con
 
 bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
 {
+    auto type = event->type();
+
     if (object == &m_window) {
-        if (event->type() == QEvent::Resize && isVisible()) {
-            if (m_inline_edit_is_in_place)
-                cancel_inline_edit();
-            setGeometry(m_window.rect());
+        if (type == QEvent::Resize) {
+            if (isVisible()) {
+                if (m_inline_edit_is_in_place)
+                    cancel_inline_edit();
+                setGeometry(m_window.rect());
 #if defined(AK_OS_MACOS)
-            m_appkit_backdrop_blur.follow(*this, m_colors.is_dark);
+                m_appkit_backdrop_blur.follow(*this, m_colors.is_dark);
 #else
-            schedule_backdrop_refresh();
+                schedule_backdrop_refresh();
 #endif
+            }
+            return false;
         }
+        if (type == QEvent::WindowActivate) {
 #if !defined(AK_OS_MACOS)
-        if (event->type() == QEvent::WindowDeactivate || event->type() == QEvent::WindowActivate)
             cancel_ctrl_tap();
 #endif
-        if (event->type() == QEvent::WindowDeactivate && isVisible() && m_mode == Mode::Switcher)
-            close();
-        return false;
+            if (isVisible()) {
+                reclaim_focus();
+                QTimer::singleShot(0, this, [this] {
+                    if (isVisible() && m_window.isActiveWindow())
+                        reclaim_focus();
+                });
+            }
+            return false;
+        }
+        if (type == QEvent::WindowDeactivate) {
+#if !defined(AK_OS_MACOS)
+            cancel_ctrl_tap();
+#endif
+            if (isVisible() && m_mode == Mode::Switcher)
+                close();
+            return false;
+        }
+        // Let key, pointer, and focus events on m_window fall through so the overlay still intercepts them
+        // even if Qt/Wayland leaves focus on the top-level window after switching back to Blujay.
     }
-
-    auto type = event->type();
 
     // Handle Enter/Escape/FocusOut inside the inline folder bar or in-place rename editor cleanly.
     if ((object == m_inline_edit || object == m_in_place_edit) && isVisible() && m_inline_edit_kind != InlineEditKind::None) {
@@ -5962,11 +5980,12 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         action = Action::CopyUrl;
 
     auto is_inline_editing = m_inline_edit_kind != InlineEditKind::None;
-    auto is_command_key = isVisible() && !m_is_editing && !is_inline_editing && m_mode != Mode::Switcher && (widget == this || isAncestorOf(widget));
+    auto is_overlay_target = widget == this || isAncestorOf(widget);
+    auto is_command_key = isVisible() && !m_is_editing && !is_inline_editing && m_mode != Mode::Switcher;
     auto command = is_command_key ? blujay_binding_for(key_event) : Optional<BlujayBinding const&> {};
 
     if (type == QEvent::ShortcutOverride) {
-        if (action != Action::None || command.has_value() || (isVisible() && !is_inline_editing && (widget == this || isAncestorOf(widget)) && is_overlay_key(key_event))) {
+        if (action != Action::None || command.has_value() || (isVisible() && !is_inline_editing && is_overlay_key(key_event))) {
             event->accept();
             return true;
         }
@@ -6001,11 +6020,21 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         break;
     }
 
-    if (!isVisible() || !(widget == this || isAncestorOf(widget)))
+    if (!isVisible())
         return false;
 
-    if (is_inline_editing)
+    if (!is_overlay_target)
+        reclaim_focus();
+
+    if (is_inline_editing) {
+        if (!is_overlay_target) {
+            auto* editor = m_inline_edit_is_in_place ? m_in_place_edit : m_inline_edit;
+            if (editor && editor->hasFocus())
+                QApplication::sendEvent(editor, &key_event);
+            return true;
+        }
         return false;
+    }
 
     if (is_command_key) {
         if (command.has_value()) {
@@ -6014,7 +6043,15 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         }
         return !(modifiers & Qt::ControlModifier);
     }
-    return handle_overlay_key(key_event);
+    if (handle_overlay_key(key_event))
+        return true;
+    // While editing the address bar, if focus had slipped outside the overlay on window re-activation,
+    // forward printable typing into m_location after reclaiming focus so the first key isn't lost.
+    if (!is_overlay_target && m_is_editing && m_location->hasFocus()) {
+        QApplication::sendEvent(m_location, &key_event);
+        return true;
+    }
+    return !is_overlay_target;
 }
 
 }

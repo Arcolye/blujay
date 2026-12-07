@@ -5,7 +5,7 @@
 - [x] **Search suggestions?**: I enabled search suggestions in Ladybird settings, but I don't see them in the Blujay URL bar
 - [x] V (paste) command should open new tab, not replace current tab
 - [ ] "Draft" label never goes away, even after form submission or clear field
-- [ ] After switching back to Blujay with the overlay on, the overlay doesn't respond to keys until I close and re-open the overlay. 
+- [x] After switching back to Blujay with the overlay on, the overlay doesn't respond to keys until I close and re-open the overlay. 
 - [ ] After I close a window, it doesn't go back to a page I was on before that.
 
 ## Easy

@@ -2745,8 +2745,26 @@ bool BlujayOverlay::commit_switcher()
 void BlujayOverlay::note_tab_activated(Tab* tab)
 {
     m_recent_tabs.remove_all_matching([&](auto const& recent) { return !recent || recent == tab; });
-    if (tab)
+    m_activation_history.remove_all_matching([&](auto const& recent) { return !recent || recent == tab; });
+    if (tab) {
         m_recent_tabs.prepend(tab);
+        m_activation_history.prepend(tab);
+    }
+}
+
+Tab* BlujayOverlay::preferred_tab_after_closing(Tab const& closing_tab) const
+{
+    for (auto const& candidate : m_activation_history) {
+        if (candidate && candidate != &closing_tab && m_window.tab_index(candidate) >= 0)
+            return candidate;
+    }
+    if (auto* parent = parent_tab_of(&closing_tab); parent && parent != &closing_tab && m_window.tab_index(parent) >= 0)
+        return parent;
+    for (auto const& candidate : m_recent_tabs) {
+        if (candidate && candidate != &closing_tab && m_window.tab_index(candidate) >= 0)
+            return candidate;
+    }
+    return nullptr;
 }
 
 Vector<Tab*> BlujayOverlay::tabs_by_recency()
@@ -3144,6 +3162,7 @@ void BlujayOverlay::did_close_tab(Tab& tab)
     if (m_task_scope_folder_id.has_value() && !m_tab_tree.has_folder(*m_task_scope_folder_id))
         m_task_scope_folder_id.clear();
     m_recent_tabs.remove_all_matching([&](auto const& recent) { return !recent || recent == &tab; });
+    m_activation_history.remove_all_matching([&](auto const& recent) { return !recent || recent == &tab; });
     if (m_edit_target_tab == &tab)
         m_edit_target_tab = nullptr;
     if (m_inline_edit_tab == &tab)
@@ -3158,6 +3177,7 @@ void BlujayOverlay::did_detach_tab(Tab& tab)
     if (m_task_scope_folder_id.has_value() && !m_tab_tree.has_folder(*m_task_scope_folder_id))
         m_task_scope_folder_id.clear();
     m_recent_tabs.remove_all_matching([&](auto const& recent) { return !recent || recent == &tab; });
+    m_activation_history.remove_all_matching([&](auto const& recent) { return !recent || recent == &tab; });
     if (m_edit_target_tab == &tab)
         m_edit_target_tab = nullptr;
     schedule_persist_tab_tree();
@@ -3168,6 +3188,10 @@ void BlujayOverlay::did_replace_tab(Tab& old_tab, Tab& new_tab)
 {
     m_tab_tree.replace(&old_tab, &new_tab);
     for (auto& recent : m_recent_tabs) {
+        if (recent == &old_tab)
+            recent = &new_tab;
+    }
+    for (auto& recent : m_activation_history) {
         if (recent == &old_tab)
             recent = &new_tab;
     }

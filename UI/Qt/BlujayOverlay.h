@@ -116,6 +116,7 @@ public:
     void did_close_tab(Tab&);
     void did_detach_tab(Tab&);
     void did_replace_tab(Tab& old_tab, Tab& new_tab);
+    Tab* preferred_tab_after_closing(Tab const& closing_tab) const;
     void restore_tab_tree();
     BlujayTabTree const& tab_tree() const { return m_tab_tree; }
     bool is_open() const { return isVisible(); }
@@ -319,8 +320,10 @@ private:
     // Title supplied by a pasted single Markdown link, applied if the user navigates to that URL.
     Optional<URL::URL> m_pending_pasted_url;
     Optional<String> m_pending_pasted_title;
-    // Most recently activated first. Tabs never activated, such as ones opened in the background, are not in it.
+    // Most recently activated first, plus freshly forked background tabs at index 1 for Ctrl+Tab.
     Vector<QPointer<Tab>> m_recent_tabs;
+    // Strictly tabs the user actually visited, most recent first, used to return to the prior page on close.
+    Vector<QPointer<Tab>> m_activation_history;
     BlujayTabTree m_tab_tree;
     // Remembers the parent of recently closed child tabs so Shift+T can put them back under the same parent.
     Vector<ClosedTabParent> m_closed_tab_parents;

@@ -1095,6 +1095,12 @@ void BrowserWindow::move_tab_to_window(int index, BrowserWindow& target_window, 
     cancel_window_close_preflight();
 
     auto* tab = m_tabs_container->tab(index);
+    if (tab == m_current_tab && m_blujay_overlay) {
+        if (auto* next_tab = m_blujay_overlay->preferred_tab_after_closing(*tab); next_tab && next_tab != tab) {
+            m_tabs_container->set_current_tab(next_tab);
+            index = m_tabs_container->index_of(tab);
+        }
+    }
     if (tab->is_loaded())
         tab->view().prepare_for_window_move();
     uninitialize_tab(tab);
@@ -1266,6 +1272,12 @@ bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for
     }
 
     auto* tab = m_tabs_container->tab(index);
+    if (tab == m_current_tab && m_blujay_overlay) {
+        if (auto* next_tab = m_blujay_overlay->preferred_tab_after_closing(*tab); next_tab && next_tab != tab) {
+            m_tabs_container->set_current_tab(next_tab);
+            index = m_tabs_container->index_of(tab);
+        }
+    }
     m_tabs_container->remove_tab(index);
     if (m_blujay_overlay)
         m_blujay_overlay->did_close_tab(*tab);

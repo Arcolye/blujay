@@ -3574,11 +3574,6 @@ void ViewImplementation::did_change_background_color(Badge<WebContentPage>, Gfx:
     set_page_background_color(color);
 }
 
-void ViewImplementation::did_change_had_user_edits(Badge<WebContentPage>)
-{
-    did_change_state();
-}
-
 void ViewImplementation::set_page_background_color_to_system_canvas(bool dark)
 {
     auto color_scheme = dark ? Web::CSS::PreferredColorScheme::Dark : Web::CSS::PreferredColorScheme::Light;

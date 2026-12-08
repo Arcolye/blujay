@@ -211,7 +211,6 @@ public:
         }
         VERIFY_NOT_REACHED();
     }
-    bool had_user_edits() const { return m_state.had_user_edits; }
     Gfx::Color page_background_color() const { return m_state.page_background_color; }
     WebView::PageBackingStores const& backing_stores() const { return m_backing_stores; }
     void take_and_save_screenshot(ScreenshotType screenshot_type) { HubConnection::the().async_view_take_and_save_screenshot(view_id(), move(screenshot_type)); }

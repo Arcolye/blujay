@@ -83,7 +83,6 @@ static constexpr int ROW_IS_CURRENT_ROLE = Qt::UserRole + 9;
 static constexpr int ROW_AUDIO_ROLE = Qt::UserRole + 10;
 static constexpr int ROW_IS_EMPTY_STATE_ROLE = Qt::UserRole + 11;
 static constexpr int ROW_IS_FADED_ROLE = Qt::UserRole + 12;
-static constexpr int ROW_HAS_USER_EDITS_ROLE = Qt::UserRole + 13;
 static constexpr int ROW_MIC_ACTIVE_ROLE = Qt::UserRole + 14;
 static constexpr int ROW_DESCENDANT_COUNT_ROLE = Qt::UserRole + 15;
 static constexpr int ROW_IS_COLLAPSED_ROLE = Qt::UserRole + 16;
@@ -903,7 +902,6 @@ private:
         bool const is_hovered = (option.state & QStyle::State_MouseOver) != 0;
         bool const is_current = index.data(ROW_IS_CURRENT_ROLE).toBool();
         bool const is_faded = index.data(ROW_IS_FADED_ROLE).toBool();
-        bool const has_user_edits = index.data(ROW_HAS_USER_EDITS_ROLE).toBool();
         bool const mic_active = index.data(ROW_MIC_ACTIVE_ROLE).toBool();
         bool const is_collapsed = index.data(ROW_IS_COLLAPSED_ROLE).toBool();
         bool const is_live_on_desk = index.data(ROW_IS_LIVE_ON_DESK_ROLE).toBool();
@@ -1099,7 +1097,7 @@ private:
             draw_pill(label, bg, fg, Qt::transparent, 20.0, 9.5);
         }
 
-        // Audio / Mic / Draft live badges on the Desk.
+        // Audio / Mic live badges on the Desk.
         if (audio_state == AUDIO_STATE_PLAYING) {
             auto bg = has_solid_selection ? with_alpha(m_colors.selection_text, 0.18) : with_alpha(m_colors.accent, 0.18);
             auto fg = has_solid_selection ? m_colors.selection_text : m_colors.accent;
@@ -1114,13 +1112,6 @@ private:
             auto bg = has_solid_selection ? with_alpha(m_colors.selection_text, 0.18) : with_alpha(mic_color, 0.18);
             auto fg = has_solid_selection ? m_colors.selection_text : mic_color;
             draw_pill(QStringLiteral("● Mic"), bg, fg, Qt::transparent, 0.0, 9.5);
-        }
-
-        if (has_user_edits) {
-            QColor draft_color = m_colors.is_dark ? QColor(242, 184, 92) : QColor(186, 118, 16);
-            auto bg = has_solid_selection ? with_alpha(m_colors.selection_text, 0.18) : with_alpha(draft_color, 0.16);
-            auto fg = has_solid_selection ? m_colors.selection_text : draft_color;
-            draw_pill(QStringLiteral("✎ Draft"), bg, fg, Qt::transparent, 0.0, 9.5);
         }
 
         if (depth > MAX_VISUAL_TREE_DEPTH) {
@@ -3595,7 +3586,6 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         bool contains_current = false;
         int audio_state = AUDIO_STATE_NONE;
         bool mic_active = false;
-        bool has_user_edits = false;
 
         for (auto* raw_tab : folder_tabs) {
             auto* tab = static_cast<Tab*>(raw_tab);
@@ -3605,7 +3595,6 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
             connect(tab, &Tab::favicon_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
             connect(tab, &Tab::audio_state_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
             connect(tab, &Tab::microphone_in_use_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
-            connect(tab, &Tab::user_edits_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
             connect(tab, &Tab::loaded, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
 
             if (tab == m_tab_under_overlay)
@@ -3618,8 +3607,6 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
                     audio_state = AUDIO_STATE_MUTED;
                 if (tab->view().tab_indicator_visible(WebView::TabIndicator::UsingMicrophone))
                     mic_active = true;
-                if (tab->view().had_user_edits())
-                    has_user_edits = true;
             }
         }
 
@@ -3637,7 +3624,6 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         item->setData(ROW_IS_FADED_ROLE, !any_loaded);
         item->setData(ROW_AUDIO_ROLE, is_collapsed ? audio_state : AUDIO_STATE_NONE);
         item->setData(ROW_MIC_ACTIVE_ROLE, is_collapsed && mic_active);
-        item->setData(ROW_HAS_USER_EDITS_ROLE, is_collapsed && has_user_edits);
         return m_desk_rows->count() - 1;
     };
 
@@ -3647,7 +3633,6 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         connect(tab, &Tab::favicon_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
         connect(tab, &Tab::audio_state_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
         connect(tab, &Tab::microphone_in_use_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
-        connect(tab, &Tab::user_edits_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
         connect(tab, &Tab::loaded, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
 
         auto i = m_window.tab_index(tab);
@@ -3659,14 +3644,12 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
 
         int audio_state = AUDIO_STATE_NONE;
         bool mic_active = false;
-        bool has_user_edits = false;
         if (tab->is_loaded()) {
             if (tab->view().page_mute_state() == Web::HTML::MuteState::Muted)
                 audio_state = AUDIO_STATE_MUTED;
             else if (tab->view().tab_indicator_visible(WebView::TabIndicator::PlayingAudio))
                 audio_state = AUDIO_STATE_PLAYING;
             mic_active = tab->view().tab_indicator_visible(WebView::TabIndicator::UsingMicrophone);
-            has_user_edits = tab->view().had_user_edits();
         }
 
         int number = (shows_numbers && ++tab_number <= 9) ? tab_number : 0;
@@ -3685,7 +3668,6 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         item->setData(ROW_IS_FADED_ROLE, !tab->is_loaded());
         item->setData(ROW_AUDIO_ROLE, audio_state);
         item->setData(ROW_MIC_ACTIVE_ROLE, mic_active);
-        item->setData(ROW_HAS_USER_EDITS_ROLE, has_user_edits);
         item->setData(ROW_DESCENDANT_COUNT_ROLE, shows_tree ? static_cast<int>(entry.descendant_count) : 0);
         item->setData(ROW_IS_COLLAPSED_ROLE, shows_tree && entry.is_collapsed);
         return m_desk_rows->count() - 1;

@@ -10,7 +10,7 @@
 
 ## Easy
 
-- [ ] Make tab favicons fill the badge. Why shouldn't we make the visually interesting part bigger?
+- [x] Make tab favicons fill the badge. Why shouldn't we make the visually interesting part bigger?
 - [x] **History in the search**: typing in the overlay matches history after tabs and bookmarks, ranked by Ladybird's own autocomplete
 - [x] **Learn from picks in the overlay**: report the row picked from the overlay to Ladybird's autocomplete service (`record_engagement`), as its address bar does, so history ranking improves from what's chosen in Blujay (the overlay only queries it for now)
 - [x] **Copy URL** (Ctrl+Shift+C): a key that copies the current page's URL, with a brief "Copied" toast
@@ -37,11 +37,10 @@
 
 - [x] **Nested tabs**: tabs opened from links become children of the tab they came from, indented in the overlay list; Ctrl+T tabs are top-level. Benefits, challenges and open questions in [ideas/nested-tabs.md](ideas/nested-tabs.md)
 - [x] Get rid of "Hold"? If you want something to stay for a few days to a week, it can stay on the desk. Otherwise move it to the shelf. That's what a shelf is for. Then remove it.
-- [ ] **Desk top-level item limit**: cap the number of top-level items on the Desk so older items naturally fade out as newer tabs push them out of relevance
-- [ ] Position the "forked" pill where where the link (if any) was clicked, not center top.
+- [ ] **Desk top-level item limit**: cap the number of top-level items on the Desk so older items naturally fade out as newer tabs push them out of relevance (100?)
+- [x] Position the "forked" pill where where the link (if any) was clicked, not center top.
 - [ ] Similarly, indicate within the page or the cursor styling on hover when an ordinary left-click will open a new page
-- [ ] Should navving back from a new tab close the tab (so you're back on the original page)?
-- [ ] Need more mouse controls on the overlay: right click context menus, new tab, ...
+- [x] Need more mouse controls on the overlay: right click context menus, new tab, ...
 - [ ] Togglable content mode (reader mode, zen mode): small local llm finds the primary content in a webpage and renders it simple and large.
 - [x] Export tabs and folders as markdown
 - [x] Import text/markdown as tabs on desk (paste into URL bar)
@@ -51,6 +50,7 @@
 - [ ] 'U' for undo (after closing a tab, after...anything else?)
 - [ ] Treat each folder as having its own options: private? self-contained cookies? You don't need private mode if you can have private folders. Isolation.
 - [ ] In tab history navigation, source tab's history is also prepended. If we nav back to the beginning, to the point where this tab was forked from another, there's a "Close tab?" node there that offers one keypress of resistance before closing the tab and returning to the source tab. (what if source tab has been closed?)
+- [ ] Should navving back from a new tab close the tab (so you're back on the original page)?
 
 ## Free thanks to Hyprland
 

@@ -34,6 +34,7 @@
 
 #include <LibWebCommon/Page/QueuedInputEvent.h>
 #include <QCursor>
+#include <QElapsedTimer>
 #include <QImage>
 #include <QPixmap>
 #include <QPointer>
@@ -126,6 +127,8 @@ public:
     // itself. Returns false where it cannot, and Qt has to show the image some other way.
     bool show_image_over_page(QImage const&, QPoint position);
     void hide_image_over_page();
+    // Returns the logical view position of a recent mouse click or context-menu open, if any.
+    Optional<QPoint> recent_click_position(qint64 max_age_ms = 1500) const;
 
     virtual void paintEvent(QPaintEvent*) override;
     virtual void resizeEvent(QResizeEvent*) override;
@@ -333,6 +336,9 @@ private:
 
     u64 m_last_click_timestamp { 0 };
     QPointF m_last_click_position;
+    QElapsedTimer m_last_click_timer;
+    QElapsedTimer m_last_context_menu_timer;
+    QPoint m_last_context_menu_position;
     int m_click_count { 0 };
 
     QPointer<SelectDropdown> m_select_dropdown;

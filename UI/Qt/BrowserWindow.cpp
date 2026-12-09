@@ -1211,7 +1211,7 @@ void BrowserWindow::initialize_tab_view(Tab* tab)
             if (parent_tab)
                 m_blujay_overlay->did_open_child_tab(new_tab, *parent_tab);
             if (activate_tab == Web::HTML::ActivateTab::No)
-                m_blujay_overlay->did_open_background_tab(new_tab);
+                m_blujay_overlay->did_open_background_tab(new_tab, parent_tab.data());
         }
     };
 }

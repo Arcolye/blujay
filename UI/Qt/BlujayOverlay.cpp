@@ -273,6 +273,7 @@ public:
     Function<void()> on_back_clicked;
     Function<void()> on_scope_clicked;
     Function<void()> on_action_clicked;
+    Function<void(QPoint)> on_context_menu;
 
     void set_active(bool active)
     {
@@ -382,6 +383,16 @@ protected:
             }
         }
         QWidget::mousePressEvent(event);
+    }
+
+    virtual void contextMenuEvent(QContextMenuEvent* event) override
+    {
+        if (on_context_menu) {
+            on_context_menu(event->globalPos());
+            event->accept();
+            return;
+        }
+        QWidget::contextMenuEvent(event);
     }
 
     virtual void paintEvent(QPaintEvent*) override
@@ -772,7 +783,23 @@ public:
     void set_active_pane(bool active) { m_is_active_pane = active; }
     void set_filtering(bool filtering) { m_is_filtering = filtering; }
     void set_editing_row(int row) { m_editing_row = row; }
+    void set_show_hover_close(bool show) { m_show_hover_close = show; }
+    void set_hovered_pos(QPoint pos) { m_hovered_pos = pos; }
     int left_gutter() const { return m_left_gutter; }
+
+    bool row_has_hover_close(QModelIndex const& index) const
+    {
+        return m_show_hover_close && index.data(ROW_KIND_ROLE).toInt() == 1 && index.row() != m_editing_row;
+    }
+
+    QRect close_button_rect_for(QRect const& item_rect) const
+    {
+        int pill_right = item_rect.right() - 4;
+        constexpr int button_size = 22;
+        int x = pill_right - 8 - button_size;
+        int y = item_rect.top() + (item_rect.height() - button_size) / 2;
+        return QRect(x, y, button_size, button_size);
+    }
 
     static bool row_has_chevron(QModelIndex const& index)
     {
@@ -1005,6 +1032,7 @@ private:
 
         // Icon badge container.
         constexpr qreal badge_size = 24.0;
+        constexpr qreal badge_radius = 6.5;
         QRectF badge_rect(cursor_x, pill.center().y() - badge_size / 2.0, badge_size, badge_size);
         bool is_folder_row = row_kind == 4 || row_kind == 5;
         auto badge_bg = has_solid_selection
@@ -1014,15 +1042,34 @@ private:
                     : with_alpha(m_colors.text, m_colors.is_dark ? (is_selected ? 0.10 : 0.07) : (is_selected ? 0.06 : 0.05)));
         painter.setPen(Qt::NoPen);
         painter.setBrush(badge_bg);
-        painter.drawRoundedRect(badge_rect, 6.5, 6.5);
+        painter.drawRoundedRect(badge_rect, badge_radius, badge_radius);
 
         painter.save();
         if (is_faded && !is_selected)
             painter.setOpacity(0.54);
         auto icon = index.data(Qt::DecorationRole).value<QIcon>();
         if (!icon.isNull() && !is_folder_row) {
-            QRect icon_target(qRound(badge_rect.center().x() - 7.5), qRound(badge_rect.center().y() - 7.5), 15, 15);
-            icon.paint(&painter, icon_target, Qt::AlignCenter, has_solid_selection ? QIcon::Selected : QIcon::Normal);
+            QPainterPath badge_clip;
+            badge_clip.addRoundedRect(badge_rect, badge_radius, badge_radius);
+            painter.setClipPath(badge_clip);
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            auto dpr = painter.device() ? painter.device()->devicePixelRatioF() : 1.0;
+            auto pixmap = icon.pixmap(QSize(qRound(badge_size), qRound(badge_size)), dpr, QIcon::Normal);
+            if (!pixmap.isNull()) {
+                auto target = badge_rect;
+                auto pw = static_cast<qreal>(pixmap.width());
+                auto ph = static_cast<qreal>(pixmap.height());
+                if (pw > 0.0 && ph > 0.0 && std::abs(pw - ph) > 0.5) {
+                    auto scale = min(badge_rect.width() / pw, badge_rect.height() / ph);
+                    QSizeF fitted(pw * scale, ph * scale);
+                    target = QRectF(
+                        badge_rect.center().x() - fitted.width() / 2.0,
+                        badge_rect.center().y() - fitted.height() / 2.0,
+                        fitted.width(),
+                        fitted.height());
+                }
+                painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()));
+            }
         } else {
             bool is_verbatim_search = index.data(ROW_IS_VERBATIM_SEARCH_ROLE).toBool();
             auto glyph_color = has_solid_selection
@@ -1038,6 +1085,27 @@ private:
 
         // Right-aligned accessories (laid out right-to-left so text elides cleanly before touching them).
         qreal right_edge = pill.right() - 10.0;
+
+        // Subtle close (×) button revealed on hover for Desk tab rows.
+        if (is_hovered && row_has_hover_close(index)) {
+            auto close_rect = QRectF(close_button_rect_for(option.rect));
+            bool close_hovered = m_hovered_pos.x() >= 0 && close_rect.contains(m_hovered_pos);
+            if (close_hovered) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(has_solid_selection
+                        ? with_alpha(m_colors.selection_text, 0.24)
+                        : with_alpha(m_colors.text, m_colors.is_dark ? 0.16 : 0.12));
+                painter.drawRoundedRect(close_rect, 6.0, 6.0);
+            }
+            auto x_color = has_solid_selection
+                ? (close_hovered ? m_colors.selection_text : with_alpha(m_colors.selection_text, 0.78))
+                : (close_hovered ? m_colors.text : secondary_color);
+            auto c = close_rect.center();
+            painter.setPen(QPen(x_color, 1.45, Qt::SolidLine, Qt::RoundCap));
+            painter.drawLine(QPointF(c.x() - 3.5, c.y() - 3.5), QPointF(c.x() + 3.5, c.y() + 3.5));
+            painter.drawLine(QPointF(c.x() + 3.5, c.y() - 3.5), QPointF(c.x() - 3.5, c.y() + 3.5));
+            right_edge = close_rect.left() - 6.0;
+        }
 
         auto draw_pill = [&](QString const& text, QColor const& bg, QColor const& fg, QColor const& border = Qt::transparent, qreal min_w = 0.0, qreal radius = 6.0) {
             QFont pill_font = option.font;
@@ -1161,6 +1229,8 @@ private:
     int m_editing_row { -1 };
     bool m_is_active_pane { true };
     bool m_is_filtering { false };
+    bool m_show_hover_close { false };
+    QPoint m_hovered_pos { -1, -1 };
     BlujayOverlayColors m_colors;
 };
 
@@ -1186,7 +1256,7 @@ public:
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
         setTextElideMode(Qt::ElideRight);
-        setIconSize({ 16, 16 });
+        setIconSize({ 24, 24 });
         setDragEnabled(true);
         setAcceptDrops(true);
         setDropIndicatorShown(false);
@@ -1217,6 +1287,8 @@ public:
     Function<void(QListWidgetItem&, QPoint)> on_item_clicked;
     Function<void(QListWidgetItem&)> on_item_double_clicked;
     Function<void(QListWidgetItem&)> on_item_middle_clicked;
+    Function<void(QListWidgetItem&, QPoint)> on_item_context_menu;
+    Function<void(QPoint)> on_hover_moved;
     Function<void()> on_empty_clicked;
     Function<void(int dragged_tab_index, QListWidgetItem* target, DropZone)> on_desk_drop;
     Function<void(BlujayTabTree::DeskFolderId dragged_folder_id, QListWidgetItem* target, DropZone)> on_desk_folder_drop;
@@ -1259,6 +1331,31 @@ protected:
             }
         }
         QListWidget::mouseReleaseEvent(event);
+    }
+
+    virtual void mouseMoveEvent(QMouseEvent* event) override
+    {
+        if (on_hover_moved)
+            on_hover_moved(event->position().toPoint());
+        QListWidget::mouseMoveEvent(event);
+    }
+
+    virtual void leaveEvent(QEvent* event) override
+    {
+        if (on_hover_moved)
+            on_hover_moved({ -1, -1 });
+        QListWidget::leaveEvent(event);
+    }
+
+    virtual void contextMenuEvent(QContextMenuEvent* event) override
+    {
+        auto* item = itemAt(event->pos());
+        if (item && (item->flags() & Qt::ItemIsSelectable) && on_item_context_menu) {
+            on_item_context_menu(*item, event->globalPos());
+            event->accept();
+            return;
+        }
+        QListWidget::contextMenuEvent(event);
     }
 
     virtual void mouseDoubleClickEvent(QMouseEvent* event) override
@@ -1698,6 +1795,11 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_location->installEventFilter(this);
     top_row->addWidget(m_location, 1);
 
+    m_new_tab_button = make_button(top_inner, QStringLiteral("+"), tr("New tab (T)"));
+    m_new_tab_button->setObjectName("BlujayNavButton");
+    m_new_tab_button->setFixedSize(36, 36);
+    top_row->addWidget(m_new_tab_button);
+
     layout->addWidget(m_top_band);
 
     m_top_divider = new QWidget(this);
@@ -1737,11 +1839,13 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
         set_active_pane(Pane::Desk, false);
         start_editing(Mode::NewTab, false);
     };
+    m_desk_header->on_context_menu = [this](QPoint global_pos) { show_header_context_menu(Pane::Desk, global_pos); };
     desk_layout->addWidget(m_desk_header);
 
     m_desk_rows = new BlujayOverlayList(Pane::Desk, m_desk_column);
     m_desk_rows->setObjectName("BlujayRows");
     m_desk_delegate = new OverlayRowDelegate(LEFT_NUMBER_GUTTER_PX, m_desk_rows);
+    m_desk_delegate->set_show_hover_close(true);
     m_desk_rows->setItemDelegate(m_desk_delegate);
     desk_layout->addWidget(m_desk_rows, 1);
 
@@ -1766,6 +1870,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
         m_inline_edit_parent_folder_id = current_shelf_target_folder_id();
         start_inline_edit(InlineEditKind::NewShelfFolder, tr("New folder:"), {});
     };
+    m_shelf_header->on_context_menu = [this](QPoint global_pos) { show_header_context_menu(Pane::Shelf, global_pos); };
     shelf_layout->addWidget(m_shelf_header);
 
     // Inline editor bar for creating Shelf folders or renaming Shelf items / Desk tasks.
@@ -1808,10 +1913,11 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     bottom_row->setSpacing(6);
     m_hint = new KeycapHintBar(bottom_inner);
     bottom_row->addWidget(m_hint, 1);
-    auto* history_button = make_button(bottom_inner, tr("History"), tr("about:history"));
+    auto* history_button = make_button(bottom_inner, tr("History"), tr("about:history (H)"));
+    auto* downloads_button = make_button(bottom_inner, tr("Downloads"), tr("about:downloads (J)"));
     auto* bookmarks_button = make_button(bottom_inner, tr("Library"), tr("about:bookmarks"));
-    auto* settings_button = make_button(bottom_inner, tr("Settings"), tr("about:settings"));
-    for (auto* button : { history_button, bookmarks_button, settings_button }) {
+    auto* settings_button = make_button(bottom_inner, tr("Settings"), tr("about:settings (,)"));
+    for (auto* button : { history_button, downloads_button, bookmarks_button, settings_button }) {
         button->setObjectName("BlujayFooterButton");
         bottom_row->addWidget(button);
     }
@@ -1841,7 +1947,12 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
             tab->view().reload();
         close();
     });
+    connect(m_new_tab_button, &QToolButton::clicked, this, [this] {
+        set_active_pane(Pane::Desk, false);
+        start_editing(Mode::NewTab, false);
+    });
     connect(history_button, &QToolButton::clicked, this, [this] { open_page("about:history"sv); });
+    connect(downloads_button, &QToolButton::clicked, this, [this] { open_page("about:downloads"sv); });
     connect(bookmarks_button, &QToolButton::clicked, this, [this] { open_page("about:bookmarks"sv); });
     connect(settings_button, &QToolButton::clicked, this, [this] { open_page("about:settings"sv); });
 
@@ -1865,6 +1976,11 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_desk_rows->on_item_clicked = [this](QListWidgetItem& item, QPoint pos) { handle_item_clicked(Pane::Desk, item, pos); };
     m_desk_rows->on_item_double_clicked = [this](QListWidgetItem& item) { handle_item_double_clicked(Pane::Desk, item); };
     m_desk_rows->on_item_middle_clicked = [this](QListWidgetItem& item) { handle_middle_click(Pane::Desk, item); };
+    m_desk_rows->on_item_context_menu = [this](QListWidgetItem& item, QPoint global_pos) { show_row_context_menu(Pane::Desk, item, global_pos); };
+    m_desk_rows->on_hover_moved = [this](QPoint pos) {
+        m_desk_delegate->set_hovered_pos(pos);
+        m_desk_rows->viewport()->update();
+    };
     m_desk_rows->on_desk_drop = [this](int tab_index, QListWidgetItem* target, BlujayOverlayList::DropZone zone) {
         handle_desk_drop_on_desk(tab_index, target, static_cast<DropPlacement>(zone));
     };
@@ -1878,6 +1994,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_shelf_rows->on_item_clicked = [this](QListWidgetItem& item, QPoint pos) { handle_item_clicked(Pane::Shelf, item, pos); };
     m_shelf_rows->on_item_double_clicked = [this](QListWidgetItem& item) { handle_item_double_clicked(Pane::Shelf, item); };
     m_shelf_rows->on_item_middle_clicked = [this](QListWidgetItem& item) { handle_middle_click(Pane::Shelf, item); };
+    m_shelf_rows->on_item_context_menu = [this](QListWidgetItem& item, QPoint global_pos) { show_row_context_menu(Pane::Shelf, item, global_pos); };
     m_shelf_rows->on_desk_drop = [this](int tab_index, QListWidgetItem* target, BlujayOverlayList::DropZone zone) {
         handle_desk_drop_on_shelf(tab_index, target, static_cast<DropPlacement>(zone));
     };
@@ -1983,6 +2100,7 @@ void BlujayOverlay::switch_pane()
 void BlujayOverlay::update_pane_headers()
 {
     bool is_switcher = m_mode == Mode::Switcher;
+    m_desk_delegate->set_show_hover_close(!is_switcher);
     m_desk_header->setVisible(!is_switcher);
     m_shelf_column->setVisible(!is_switcher);
     m_center_divider->setVisible(!is_switcher);
@@ -2828,6 +2946,8 @@ void BlujayOverlay::close()
 {
     if (!isVisible())
         return;
+    if (m_context_menu)
+        m_context_menu->close();
     cancel_inline_edit();
     clear_pending_pasted_link();
     m_autocomplete->cancel_pending_query();
@@ -3104,11 +3224,14 @@ void BlujayOverlay::did_create_tab(Tab& tab)
     }
 }
 
-void BlujayOverlay::did_open_background_tab(Tab& tab)
+void BlujayOverlay::did_open_background_tab(Tab& tab, Tab* source_tab)
 {
     m_recent_tabs.remove_all_matching([&](auto const& recent) { return !recent || recent == &tab; });
     m_recent_tabs.insert(min(static_cast<size_t>(1), m_recent_tabs.size()), QPointer<Tab> { &tab });
-    show_toast(tr("Forked ↴"));
+    Optional<QPoint> anchor;
+    if (source_tab && source_tab == m_window.current_tab() && source_tab->is_loaded())
+        anchor = source_tab->view().recent_click_position();
+    show_toast(tr("Forked ↴"), anchor);
 }
 
 void BlujayOverlay::did_open_child_tab(Tab& child, Tab& parent)
@@ -3382,7 +3505,33 @@ QString BlujayOverlay::parent_prefix_for(Tab const* tab) const
     return prefix + QStringLiteral(" › ");
 }
 
-void BlujayOverlay::show_toast(QString const& message)
+QPoint BlujayOverlay::toast_position_for_viewport(QSize const& viewport_size, QSize const& toast_size, Optional<QPoint> anchor)
+{
+    static constexpr int edge_margin = 12;
+    static constexpr int default_top_margin = 24;
+    static constexpr int anchor_above_gap = 14;
+    static constexpr int anchor_below_gap = 20;
+
+    if (!anchor.has_value()) {
+        int x = clamp((viewport_size.width() - toast_size.width()) / 2, 0, max(0, viewport_size.width() - toast_size.width()));
+        int y = min(default_top_margin, max(0, viewport_size.height() - toast_size.height()));
+        return { x, y };
+    }
+
+    int min_x = min(edge_margin, max(0, viewport_size.width() - toast_size.width()));
+    int max_x = max(min_x, viewport_size.width() - toast_size.width() - edge_margin);
+    int min_y = min(edge_margin, max(0, viewport_size.height() - toast_size.height()));
+    int max_y = max(min_y, viewport_size.height() - toast_size.height() - edge_margin);
+
+    int x = clamp(anchor->x() - toast_size.width() / 2, min_x, max_x);
+    int y = anchor->y() - toast_size.height() - anchor_above_gap;
+    if (y < min_y)
+        y = anchor->y() + anchor_below_gap;
+    y = clamp(y, min_y, max_y);
+    return { x, y };
+}
+
+void BlujayOverlay::show_toast(QString const& message, Optional<QPoint> anchor)
 {
     if (auto* trail = m_window.blujay_history_trail())
         trail->hide();
@@ -3423,7 +3572,7 @@ void BlujayOverlay::show_toast(QString const& message)
     static constexpr int horizontal_padding = 18;
     static constexpr int vertical_padding = 8;
     QSize size { metrics.horizontalAdvance(text) + 2 * horizontal_padding, metrics.height() + 2 * vertical_padding };
-    QPoint position { (view.width() - size.width()) / 2, 24 };
+    auto position = toast_position_for_viewport(view.size(), size, anchor);
 
     auto device_pixel_ratio = view.devicePixelRatioF();
     QImage image(size * device_pixel_ratio, QImage::Format_ARGB32_Premultiplied);
@@ -3452,7 +3601,8 @@ void BlujayOverlay::show_toast(QString const& message)
     } else {
         m_toast_label->setText(text);
         m_toast_label->adjustSize();
-        m_toast_label->move(view.mapTo(&m_window, position));
+        auto fallback_position = toast_position_for_viewport(view.size(), m_toast_label->size(), anchor);
+        m_toast_label->move(view.mapTo(&m_window, fallback_position));
         view.add_floating_surface(*m_toast_label);
         m_toast_label->show();
         m_toast_label->raise();
@@ -3489,6 +3639,8 @@ void BlujayOverlay::update_navigation_buttons()
     m_back_button->setEnabled(has_page && tab->view().can_navigate_back());
     m_forward_button->setEnabled(has_page && tab->view().can_navigate_forward());
     m_reload_button->setEnabled(has_page);
+    if (m_new_tab_button)
+        m_new_tab_button->setVisible(m_mode != Mode::Switcher);
 }
 
 static bool matches(QString const& needle, QString const& title, QString const& url)
@@ -4325,13 +4477,22 @@ void BlujayOverlay::handle_item_clicked(Pane pane, QListWidgetItem& item, QPoint
         commit_inline_edit();
         return;
     }
-    set_active_pane(pane, false);
+
     auto* list = list_for_pane(pane);
+    auto index = list->indexFromItem(&item);
+    if (pane == Pane::Desk && m_desk_delegate->row_has_hover_close(index)) {
+        auto close_rect = m_desk_delegate->close_button_rect_for(list->visualItemRect(&item));
+        if (close_rect.contains(click_pos)) {
+            close_tab(m_window.tab_at(item.data(ROW_TAB_INDEX_ROLE).toInt()));
+            return;
+        }
+    }
+
+    set_active_pane(pane, false);
     list->setCurrentItem(&item);
     sync_location_to_selection();
 
     auto* delegate = pane == Pane::Desk ? m_desk_delegate : m_shelf_delegate;
-    auto index = list->indexFromItem(&item);
     if (OverlayRowDelegate::row_has_chevron(index)) {
         auto chevron_rect = delegate->chevron_rect_for(list->visualItemRect(&item), item.data(ROW_DEPTH_ROLE).toInt());
         if (chevron_rect.contains(click_pos)) {
@@ -4365,6 +4526,293 @@ void BlujayOverlay::handle_middle_click(Pane pane, QListWidgetItem& item)
     }
     list_for_pane(pane)->setCurrentItem(&item);
     activate_selected_row(true);
+}
+
+QMenu* BlujayOverlay::create_overlay_menu()
+{
+    if (m_context_menu)
+        m_context_menu->close();
+
+    auto* menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+
+    auto menu_bg = m_colors.field_background.isValid() ? m_colors.field_background : palette().color(QPalette::Base);
+    menu_bg.setAlpha(248);
+    auto menu_border = with_alpha(m_colors.field_border.isValid() ? m_colors.field_border : palette().color(QPalette::Mid), 0.85);
+    auto item_hover = m_colors.selection.isValid() ? m_colors.selection : palette().color(QPalette::Highlight);
+    auto item_hover_text = m_colors.selection_text.isValid() ? m_colors.selection_text : palette().color(QPalette::HighlightedText);
+    auto separator_color = with_alpha(m_colors.guide.isValid() ? m_colors.guide : palette().color(QPalette::Mid), 0.30);
+
+    menu->setStyleSheet(QStringLiteral(R"(
+        QMenu {
+            background: %1;
+            color: %2;
+            border: 1px solid %3;
+            border-radius: 10px;
+            padding: 5px;
+            font-size: 13px;
+        }
+        QMenu::item {
+            padding: 6px 14px;
+            border-radius: 6px;
+        }
+        QMenu::item:selected {
+            background: %4;
+            color: %5;
+        }
+        QMenu::item:disabled {
+            color: %6;
+        }
+        QMenu::separator {
+            height: 1px;
+            background: %7;
+            margin: 5px 8px;
+        }
+    )")
+                            .arg(qss_color(menu_bg), qss_color(m_colors.text), qss_color(menu_border),
+                                qss_color(item_hover), qss_color(item_hover_text), qss_color(m_colors.muted_text),
+                                qss_color(separator_color)));
+
+    connect(menu, &QMenu::aboutToHide, this, [this] {
+        QTimer::singleShot(0, this, [this] {
+            if (isVisible() && m_inline_edit_kind == InlineEditKind::None)
+                reclaim_focus();
+        });
+    });
+
+    m_context_menu = menu;
+    return menu;
+}
+
+void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoint global_pos)
+{
+    if (m_mode == Mode::Switcher)
+        return;
+    if (m_inline_edit_kind != InlineEditKind::None)
+        commit_inline_edit();
+
+    set_active_pane(pane, false);
+    auto* list = list_for_pane(pane);
+    list->setCurrentItem(&item);
+    sync_location_to_selection();
+
+    auto kind = static_cast<RowKind>(item.data(ROW_KIND_ROLE).toInt());
+    auto* menu = create_overlay_menu();
+
+    switch (kind) {
+    case RowKind::OpenTab: {
+        auto* tab = m_window.tab_at(item.data(ROW_TAB_INDEX_ROLE).toInt());
+        if (!tab) {
+            menu->deleteLater();
+            return;
+        }
+        bool has_children = nested_tabs_enabled() && m_tab_tree.has_children(tab);
+        bool is_collapsed = item.data(ROW_IS_COLLAPSED_ROLE).toBool();
+
+        if (tab->is_loaded()) {
+            connect(menu->addAction(tr("Reload")), &QAction::triggered, this, [this] { reload_selected_tab(false); });
+            connect(menu->addAction(tr("Hard Reload")), &QAction::triggered, this, [this] { reload_selected_tab(true); });
+        }
+        connect(menu->addAction(tr("Edit Address")), &QAction::triggered, this, [this] { start_editing(Mode::CurrentTab, true); });
+        connect(menu->addAction(tr("Rename Tab…")), &QAction::triggered, this, [this] { rename_selected_item(); });
+
+        if (!m_task_scope_folder_id.has_value()) {
+            connect(menu->addAction(has_children ? tr("Step Into Branch") : tr("Move Into Desk Folder")), &QAction::triggered, this, [this] {
+                step_into_selected_task();
+            });
+        }
+        if (has_children) {
+            connect(menu->addAction(is_collapsed ? tr("Expand Children") : tr("Collapse Children")), &QAction::triggered, this, [this] {
+                toggle_collapse_selected();
+            });
+        }
+
+        menu->addSeparator();
+        connect(menu->addAction(tr("Save to Shelf")), &QAction::triggered, this, [this] { save_selected_to_shelf(false); });
+        if (has_children)
+            connect(menu->addAction(tr("Save Branch as Shelf Folder")), &QAction::triggered, this, [this] { save_selected_to_shelf(true); });
+        if (tab->is_loaded()) {
+            bool is_muted = tab->view().page_mute_state() == Web::HTML::MuteState::Muted;
+            connect(menu->addAction(is_muted ? tr("Unmute Tab") : tr("Mute Tab")), &QAction::triggered, this, [this] {
+                toggle_mute_selected_tab();
+            });
+        }
+        connect(menu->addAction(tr("Copy URL")), &QAction::triggered, this, [this] { copy_selected_url(); });
+        connect(menu->addAction(tr("Copy as Markdown")), &QAction::triggered, this, [this] { copy_selected_as_markdown(); });
+
+        menu->addSeparator();
+        connect(menu->addAction(tr("Close Tab")), &QAction::triggered, this, [this] { close_selected_tab(); });
+        if (has_children)
+            connect(menu->addAction(tr("Close Tab & Children")), &QAction::triggered, this, [this] { close_selected_branch(); });
+        break;
+    }
+    case RowKind::DeskFolder: {
+        bool is_collapsed = item.data(ROW_IS_COLLAPSED_ROLE).toBool();
+        connect(menu->addAction(tr("Step Into Folder")), &QAction::triggered, this, [this] { step_into_selected_task(); });
+        connect(menu->addAction(is_collapsed ? tr("Expand Folder") : tr("Collapse Folder")), &QAction::triggered, this, [this] {
+            toggle_collapse_selected();
+        });
+        connect(menu->addAction(tr("Rename Folder…")), &QAction::triggered, this, [this] { rename_selected_item(); });
+        menu->addSeparator();
+        connect(menu->addAction(tr("Save Folder to Shelf")), &QAction::triggered, this, [this] { save_selected_to_shelf(false); });
+        connect(menu->addAction(tr("Copy as Markdown")), &QAction::triggered, this, [this] { copy_selected_as_markdown(); });
+        menu->addSeparator();
+        connect(menu->addAction(tr("Unwrap Folder (Keep Tabs)")), &QAction::triggered, this, [this] { close_selected_tab(); });
+        connect(menu->addAction(tr("Close All Tabs in Folder")), &QAction::triggered, this, [this] { close_selected_branch(); });
+        break;
+    }
+    case RowKind::Bookmark: {
+        connect(menu->addAction(tr("Open")), &QAction::triggered, this, [this] { activate_selected_row(false); });
+        connect(menu->addAction(tr("Open in New Tab")), &QAction::triggered, this, [this] { activate_selected_row(true); });
+        connect(menu->addAction(tr("Rename…")), &QAction::triggered, this, [this] { rename_selected_item(); });
+        menu->addSeparator();
+        connect(menu->addAction(tr("Copy URL")), &QAction::triggered, this, [this] { copy_selected_url(); });
+        connect(menu->addAction(tr("Copy as Markdown")), &QAction::triggered, this, [this] { copy_selected_as_markdown(); });
+        menu->addSeparator();
+        connect(menu->addAction(tr("Remove from Shelf")), &QAction::triggered, this, [this] { close_selected_tab(); });
+        break;
+    }
+    case RowKind::ShelfFolder: {
+        auto folder_id = ak_string_from_qstring(item.data(ROW_SHELF_ID_ROLE).toString());
+        bool is_collapsed = item.data(ROW_IS_COLLAPSED_ROLE).toBool();
+        connect(menu->addAction(tr("Open All Tabs")), &QAction::triggered, this, [this, folder_id] {
+            open_shelf_folder_all(folder_id);
+        });
+        connect(menu->addAction(is_collapsed ? tr("Expand Folder") : tr("Collapse Folder")), &QAction::triggered, this, [this] {
+            toggle_collapse_selected();
+        });
+        connect(menu->addAction(tr("New Subfolder…")), &QAction::triggered, this, [this, folder_id] {
+            m_inline_edit_parent_folder_id = folder_id;
+            start_inline_edit(InlineEditKind::NewShelfFolder, tr("New folder:"), {});
+        });
+        connect(menu->addAction(tr("Rename Folder…")), &QAction::triggered, this, [this] { rename_selected_item(); });
+        menu->addSeparator();
+        connect(menu->addAction(tr("Copy as Markdown")), &QAction::triggered, this, [this] { copy_selected_as_markdown(); });
+        menu->addSeparator();
+        connect(menu->addAction(tr("Remove Folder")), &QAction::triggered, this, [this] { close_selected_tab(); });
+        break;
+    }
+    case RowKind::History:
+    case RowKind::SearchSuggestion:
+    case RowKind::Go: {
+        connect(menu->addAction(tr("Open")), &QAction::triggered, this, [this] { activate_selected_row(false); });
+        connect(menu->addAction(tr("Open in New Tab")), &QAction::triggered, this, [this] { activate_selected_row(true); });
+        if (kind == RowKind::History) {
+            menu->addSeparator();
+            connect(menu->addAction(tr("Copy URL")), &QAction::triggered, this, [this] { copy_selected_url(); });
+        }
+        break;
+    }
+    }
+
+    if (menu->isEmpty()) {
+        menu->deleteLater();
+        return;
+    }
+    menu->popup(global_pos);
+}
+
+void BlujayOverlay::show_header_context_menu(Pane pane, QPoint global_pos)
+{
+    if (m_mode == Mode::Switcher)
+        return;
+    if (m_inline_edit_kind != InlineEditKind::None)
+        commit_inline_edit();
+
+    set_active_pane(pane, false);
+    auto* menu = create_overlay_menu();
+
+    if (pane == Pane::Desk) {
+        connect(menu->addAction(tr("New Tab")), &QAction::triggered, this, [this] {
+            set_active_pane(Pane::Desk, false);
+            start_editing(Mode::NewTab, false);
+        });
+        auto* reopen_action = menu->addAction(tr("Reopen Closed Tab"));
+        reopen_action->setEnabled(m_window.session().has_closed_units());
+        connect(reopen_action, &QAction::triggered, this, [this] {
+            close();
+            Application::the().reopen_recently_closed_tab(&m_window);
+        });
+        connect(menu->addAction(tr("Paste URL / Import Markdown")), &QAction::triggered, this, [this] {
+            paste_into_address();
+        });
+        if (m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id)) {
+            menu->addSeparator();
+            connect(menu->addAction(tr("Step Out to Desk")), &QAction::triggered, this, [this] { step_out_of_task(); });
+            connect(menu->addAction(tr("Rename Folder…")), &QAction::triggered, this, [this] {
+                if (m_desk_header && m_desk_header->on_scope_clicked)
+                    m_desk_header->on_scope_clicked();
+            });
+        }
+        menu->addSeparator();
+        connect(menu->addAction(tr("Export All as Markdown")), &QAction::triggered, this, [this] { export_markdown_to_clipboard(); });
+        connect(menu->addAction(tr("Save Markdown to File…")), &QAction::triggered, this, [this] { save_markdown_to_file(); });
+        menu->addSeparator();
+        connect(menu->addAction(tr("New Window")), &QAction::triggered, this, [this] {
+            close();
+            Application::the().open_new_window(WebView::IsPrivate::No);
+        });
+        connect(menu->addAction(tr("New Private Window")), &QAction::triggered, this, [this] {
+            close();
+            Application::the().open_new_window(WebView::IsPrivate::Yes);
+        });
+    } else {
+        connect(menu->addAction(tr("New Folder…")), &QAction::triggered, this, [this] {
+            m_inline_edit_parent_folder_id = current_shelf_target_folder_id();
+            start_inline_edit(InlineEditKind::NewShelfFolder, tr("New folder:"), {});
+        });
+        menu->addSeparator();
+        connect(menu->addAction(tr("Export All as Markdown")), &QAction::triggered, this, [this] { export_markdown_to_clipboard(); });
+        connect(menu->addAction(tr("Save Markdown to File…")), &QAction::triggered, this, [this] { save_markdown_to_file(); });
+        menu->addSeparator();
+        connect(menu->addAction(tr("Open Bookmarks Library")), &QAction::triggered, this, [this] { open_page("about:bookmarks"sv); });
+    }
+
+    menu->popup(global_pos);
+}
+
+void BlujayOverlay::rename_selected_item()
+{
+    if (m_active_pane == Pane::Shelf) {
+        if (auto* item = m_shelf_rows->currentItem(); item && (item->flags() & Qt::ItemIsSelectable)) {
+            auto id = item->data(ROW_SHELF_ID_ROLE).toString();
+            if (!id.isEmpty()) {
+                m_inline_edit_shelf_id = id;
+                start_in_place_rename_for_current_row(InlineEditKind::RenameShelfItem, item->data(ROW_TITLE_ROLE).toString());
+            }
+        }
+    } else if (auto folder_id = selected_desk_folder_id(); folder_id.has_value()) {
+        m_inline_edit_desk_folder_id = *folder_id;
+        start_in_place_rename_for_current_row(InlineEditKind::RenameDeskFolder, display_title_for_desk_folder(*folder_id));
+    } else if (auto* target = selected_tab()) {
+        m_inline_edit_tab = target;
+        start_in_place_rename_for_current_row(InlineEditKind::RenameDeskTask, display_title_for_tab(target));
+    }
+}
+
+void BlujayOverlay::reload_selected_tab(bool bypass_cache)
+{
+    if (auto* target = selected_tab()) {
+        auto is_current_tab = target == m_window.current_tab();
+        if (is_current_tab)
+            close();
+        if (target->is_loaded()) {
+            target->view().reload(bypass_cache ? WebView::BypassCache::Yes : WebView::BypassCache::No);
+            if (!is_current_tab)
+                show_toast(tr("Reloading…"));
+        }
+    }
+}
+
+void BlujayOverlay::toggle_mute_selected_tab()
+{
+    if (auto* selected = selected_tab(); selected && selected->is_loaded()) {
+        selected->view().toggle_page_mute_state();
+        QTimer::singleShot(150, this, [this] {
+            if (isVisible())
+                rebuild_rows_keeping_selection();
+        });
+    }
 }
 
 void BlujayOverlay::open_shelf_url(URL::URL const& url, bool force_new_tab)
@@ -5365,21 +5813,7 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
         start_inline_edit(InlineEditKind::NewShelfFolder, tr("New folder:"), {});
         return;
     case BlujayCommand::RenameItem:
-        if (m_active_pane == Pane::Shelf) {
-            if (auto* item = m_shelf_rows->currentItem(); item && (item->flags() & Qt::ItemIsSelectable)) {
-                auto id = item->data(ROW_SHELF_ID_ROLE).toString();
-                if (!id.isEmpty()) {
-                    m_inline_edit_shelf_id = id;
-                    start_in_place_rename_for_current_row(InlineEditKind::RenameShelfItem, item->data(ROW_TITLE_ROLE).toString());
-                }
-            }
-        } else if (auto folder_id = selected_desk_folder_id(); folder_id.has_value()) {
-            m_inline_edit_desk_folder_id = *folder_id;
-            start_in_place_rename_for_current_row(InlineEditKind::RenameDeskFolder, display_title_for_desk_folder(*folder_id));
-        } else if (auto* target = selected_tab()) {
-            m_inline_edit_tab = target;
-            start_in_place_rename_for_current_row(InlineEditKind::RenameDeskTask, display_title_for_tab(target));
-        }
+        rename_selected_item();
         return;
     case BlujayCommand::CloseTab:
         close_selected_tab();
@@ -5393,17 +5827,7 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
         return;
     case BlujayCommand::Reload:
     case BlujayCommand::HardReload:
-        if (auto* target = selected_tab()) {
-            auto bypass_cache = binding.command == BlujayCommand::HardReload ? WebView::BypassCache::Yes : WebView::BypassCache::No;
-            auto is_current_tab = target == m_window.current_tab();
-            if (is_current_tab)
-                close();
-            if (target->is_loaded()) {
-                target->view().reload(bypass_cache);
-                if (!is_current_tab)
-                    show_toast(tr("Reloading…"));
-            }
-        }
+        reload_selected_tab(binding.command == BlujayCommand::HardReload);
         return;
     case BlujayCommand::CopyUrl:
         copy_selected_url();
@@ -5481,13 +5905,7 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
         go_to_tab_number(binding.argument);
         return;
     case BlujayCommand::ToggleMute:
-        if (auto* selected = selected_tab(); selected && selected->is_loaded()) {
-            selected->view().toggle_page_mute_state();
-            QTimer::singleShot(150, this, [this] {
-                if (isVisible())
-                    rebuild_rows_keeping_selection();
-            });
-        }
+        toggle_mute_selected_tab();
         return;
     case BlujayCommand::ShowShortcuts:
         open_page("about:shortcuts"sv);

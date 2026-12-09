@@ -34,6 +34,7 @@ class QKeyEvent;
 class QLabel;
 class QLineEdit;
 class QListWidgetItem;
+class QMenu;
 #if defined(AK_OS_MACOS)
 class QMouseEvent;
 #endif
@@ -109,7 +110,7 @@ public:
     void close_selected_branch();
     // A link opened in a new tab behind the current one, as with a middle click or Ctrl+click.
     void did_create_tab(Tab&);
-    void did_open_background_tab(Tab&);
+    void did_open_background_tab(Tab&, Tab* source_tab = nullptr);
     void did_open_child_tab(Tab& child, Tab& parent);
     void did_duplicate_tab(Tab& duplicate, Tab& source);
     void did_reopen_tab(Tab&, URL::URL const&);
@@ -128,6 +129,8 @@ public:
     static bool should_open_for_context_menu(WebView::ContextMenuRequest const&, Qt::CursorShape = Qt::ArrowCursor);
     // Applies a clamped 3-pass separable box blur in place to an RGB32 backdrop image.
     static void blur_backdrop_image(QImage&, int radius);
+    // Computes the viewport-relative position for a page toast pill, anchored near a link click when available.
+    static QPoint toast_position_for_viewport(QSize const& viewport_size, QSize const& toast_size, Optional<QPoint> anchor = {});
 
 protected:
     virtual bool eventFilter(QObject*, QEvent*) override;
@@ -224,6 +227,12 @@ private:
     void handle_item_clicked(Pane, QListWidgetItem&, QPoint click_pos);
     void handle_item_double_clicked(Pane, QListWidgetItem&);
     void handle_middle_click(Pane, QListWidgetItem&);
+    void show_row_context_menu(Pane, QListWidgetItem&, QPoint global_pos);
+    void show_header_context_menu(Pane, QPoint global_pos);
+    QMenu* create_overlay_menu();
+    void rename_selected_item();
+    void reload_selected_tab(bool bypass_cache);
+    void toggle_mute_selected_tab();
     bool is_dead_space_for_right_click(QPoint const& overlay_pos) const;
     void navigate_to(URL::URL const&, bool in_new_tab);
     void open_shelf_url(URL::URL const&, bool force_new_tab);
@@ -282,7 +291,7 @@ private:
     void record_overlay_engagement(QString const& typed_input, u8 pick_kind, StringView destination);
     // Rebuilds the lists once the current turn of the event loop is done, however many tabs changed their titles.
     void schedule_rows_refresh();
-    void show_toast(QString const&);
+    void show_toast(QString const&, Optional<QPoint> anchor = {});
     void hide_toast();
     // Follows the window to whichever tab is current now, after a tab closed or another became current.
     void refresh_after_tab_change();
@@ -356,6 +365,8 @@ private:
     QToolButton* m_back_button { nullptr };
     QToolButton* m_forward_button { nullptr };
     QToolButton* m_reload_button { nullptr };
+    QToolButton* m_new_tab_button { nullptr };
+    QPointer<QMenu> m_context_menu;
     NativeTextEditingLineEdit* m_location { nullptr };
     BlujayOverlayList* m_desk_rows { nullptr };
     BlujayOverlayList* m_shelf_rows { nullptr };

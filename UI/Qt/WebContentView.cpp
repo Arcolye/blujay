@@ -787,6 +787,11 @@ static bool is_browser_reserved_shortcut(QKeyEvent const& event, QWidget const& 
 
 void WebContentView::keyPressEvent(QKeyEvent* event)
 {
+    if (!first_is_one_of(event->key(), Qt::Key_Control, Qt::Key_Shift, Qt::Key_Alt, Qt::Key_Meta, Qt::Key_AltGr)) {
+        m_last_click_timer.invalidate();
+        m_last_context_menu_timer.invalidate();
+    }
+
     // NB: Escape is the default unlock gesture of a locked pointer, which the view takes ahead of the shortcuts below.
     if (pointer_is_locked() && event->key() == Qt::Key_Escape) {
         enqueue_native_event(Web::KeyEvent::Type::KeyDown, *event);
@@ -1140,6 +1145,8 @@ void WebContentView::mousePressEvent(QMouseEvent* event)
     }
     m_last_click_timestamp = event->timestamp();
     m_last_click_position = position;
+    m_last_click_timer.restart();
+    m_last_context_menu_timer.invalidate();
 
     enqueue_native_event(Web::MouseEvent::Type::MouseDown, *event);
 }
@@ -1157,7 +1164,27 @@ void WebContentView::mouseReleaseEvent(QMouseEvent* event)
         return;
     }
 
+    if (!pointer_is_locked()) {
+        m_last_click_position = event->position();
+        m_last_click_timer.restart();
+    }
+
     enqueue_native_event(Web::MouseEvent::Type::MouseUp, *event);
+}
+
+Optional<QPoint> WebContentView::recent_click_position(qint64 max_age_ms) const
+{
+    if ((m_context_menu && m_context_menu->isVisible())
+        || (m_last_context_menu_timer.isValid() && m_last_context_menu_timer.elapsed() <= max_age_ms)) {
+        if (rect().contains(m_last_context_menu_position))
+            return m_last_context_menu_position;
+    }
+    if (m_last_click_timer.isValid() && m_last_click_timer.elapsed() <= max_age_ms) {
+        auto point = m_last_click_position.toPoint();
+        if (rect().contains(point))
+            return point;
+    }
+    return {};
 }
 
 void WebContentView::wheelEvent(QWheelEvent* event)
@@ -2796,7 +2823,14 @@ void WebContentView::did_request_context_menu(WebView::ContextMenuRequest const&
     if (on_request_context_menu && on_request_context_menu(request))
         return;
 
+    auto logical_position = (QPointF { static_cast<qreal>(request.widget_position.x()), static_cast<qreal>(request.widget_position.y()) } / device_pixel_ratio()).toPoint();
+    m_last_context_menu_position = logical_position;
+    m_last_context_menu_timer.restart();
+
     auto& menu = create_context_menu(*this, request);
+    QObject::connect(&menu, &QMenu::aboutToHide, this, [this] {
+        m_last_context_menu_timer.restart();
+    });
     execute_context_menu_later(m_context_menu, menu, map_point_to_global_position(request.widget_position));
 }
 

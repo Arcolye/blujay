@@ -2357,7 +2357,7 @@ void Application::open_view_in_new_tab(u64 view_id, Optional<u64> source_view_id
             if (parent_tab)
                 overlay->did_open_child_tab(tab, *parent_tab);
             if (activate_tab == Web::HTML::ActivateTab::No)
-                overlay->did_open_background_tab(tab);
+                overlay->did_open_background_tab(tab, parent_tab);
         }
     } else {
         new_window({}, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private, view_id);
@@ -2378,7 +2378,7 @@ void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTa
         if (parent_tab)
             overlay->did_open_child_tab(tab, *parent_tab);
         if (activate_tab == Web::HTML::ActivateTab::No)
-            overlay->did_open_background_tab(tab);
+            overlay->did_open_background_tab(tab, parent_tab);
     }
 }
 
@@ -2432,7 +2432,7 @@ void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescri
             if (parent_tab)
                 overlay->did_open_child_tab(tab, *parent_tab);
             // Blujay: With no tab strip, a tab opened in the background would go unnoticed.
-            overlay->did_open_background_tab(tab);
+            overlay->did_open_background_tab(tab, parent_tab);
         }
         background_tab_loader().enqueue(tab);
         return;
@@ -2445,7 +2445,7 @@ void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescri
             overlay->did_open_child_tab(tab, *parent_tab);
         // Blujay: With no tab strip, a tab opened in the background would go unnoticed.
         if (activate_tab == Web::HTML::ActivateTab::No)
-            overlay->did_open_background_tab(tab);
+            overlay->did_open_background_tab(tab, parent_tab);
     }
 }
 

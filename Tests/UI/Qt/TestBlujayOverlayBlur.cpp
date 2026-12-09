@@ -129,3 +129,29 @@ TEST_CASE(context_menu_opens_overlay_only_for_page_dead_space)
     linked_image_request.link_navigation = make_link_navigation();
     EXPECT(!BlujayOverlay::should_open_for_context_menu(linked_image_request, Qt::ArrowCursor));
 }
+
+TEST_CASE(toast_position_anchors_near_click_and_clamps_to_viewport)
+{
+    QSize const viewport(1200, 800);
+    QSize const toast(100, 32);
+
+    // Without an anchor, falls back to top-center.
+    EXPECT_EQ(BlujayOverlay::toast_position_for_viewport(viewport, toast), QPoint(550, 24));
+
+    // Mid-viewport click places the pill centered horizontally and just above the link.
+    EXPECT_EQ(BlujayOverlay::toast_position_for_viewport(viewport, toast, QPoint(400, 300)), QPoint(350, 254));
+
+    // Click near the top edge flips cleanly below the cursor instead of clipping off-screen.
+    EXPECT_EQ(BlujayOverlay::toast_position_for_viewport(viewport, toast, QPoint(400, 20)), QPoint(350, 40));
+
+    // Clicks near left and right edges stay clamped within the viewport margin.
+    EXPECT_EQ(BlujayOverlay::toast_position_for_viewport(viewport, toast, QPoint(10, 300)), QPoint(12, 254));
+    EXPECT_EQ(BlujayOverlay::toast_position_for_viewport(viewport, toast, QPoint(1195, 300)), QPoint(1088, 254));
+
+    // Click near the bottom edge remains safely inside the bottom margin.
+    EXPECT_EQ(BlujayOverlay::toast_position_for_viewport(viewport, toast, QPoint(400, 795)), QPoint(350, 749));
+
+    // Tiny viewport does not underflow or invert clamping bounds.
+    auto tiny_pos = BlujayOverlay::toast_position_for_viewport(QSize(60, 20), toast, QPoint(30, 10));
+    EXPECT_EQ(tiny_pos, QPoint(0, 0));
+}

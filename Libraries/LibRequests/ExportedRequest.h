@@ -19,8 +19,8 @@
 
 namespace Requests {
 
-// A response moving between RequestServers. The body socket streams the body; the status socket receives the final
-// transfer outcome. Closing the status socket tells the exporter that nobody is waiting for the response.
+// A response moving between RequestServers. The body pipe streams the body; the status pipe receives the final
+// transfer outcome. Closing the status pipe tells the exporter that nobody is waiting for the response.
 struct ExportedRequest {
     Optional<HTTP::NetworkIsolationKey> network_isolation_key;
     URL::URL url;
@@ -31,6 +31,9 @@ struct ExportedRequest {
     Optional<u32> status_code;
     Optional<String> reason_phrase;
     Vector<HTTP::Header> response_headers;
+
+    // The exporter could only reach the server through a certificate exception, so the response must not be cached.
+    bool may_rely_on_certificate_exception { false };
 
     IPC::File body;
     IPC::File status;

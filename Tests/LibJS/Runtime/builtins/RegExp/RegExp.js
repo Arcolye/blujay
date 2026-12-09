@@ -178,6 +178,27 @@ test("adjacent bounded repeated simple loops fail without exhausting backtrackin
     expect(new RegExp(regex.source, "g").exec("aaaaay")).toBeNull();
 });
 
+test("overlapping v-mode class alternatives fail without exhausting backtracking", () => {
+    const subject = "x".repeat(40);
+
+    expect((subject + "a").match(/^([[^a][^b]])*$/v)).toEqual([subject + "a", "a"]);
+    expect((subject + "z").match(/([[^a][^b]])*[c]*z/v)).toEqual([subject + "z", "x"]);
+    expect(subject.match(/([[^a-b][^a-b]])*(?<=\n)/gv)).toBeNull();
+    expect(("1".repeat(40) + "!").match(/^[\q{1|2}\d]*$/v)).toBeNull();
+    expect("xyz".match(/(?<=^[[^a][^b]]+)z/v)).toEqual(["z"]);
+    expect("abcabcd".match(/[\q{abc|ab|a}]+d/v)).toEqual(["abcabcd"]);
+    expect("aBcD".match(/^[\q{ab|AB}[c-d]]+$/iv)).toEqual(["aBcD"]);
+});
+
+test("patterns that need tens of millions of backtracking steps still finish", () => {
+    const subject =
+        "\u{1F642}aaaaaaaaBBBaaaaaaaaapbx\u{1F642}\u{1F642}abc\u{1F642}\u{1F642}\u{1F642}\u{1F642}aaaaaaaaaa";
+    expect(subject.match(/(.+[A-Z])(.*)*x/gv)).toEqual(["\u{1F642}aaaaaaaaBBBaaaaaaaaapbx"]);
+
+    const words = "a".repeat(57) + " bbbbbaaaaabbbbbaaaaaaaaaaaa";
+    expect(words.match(/(\S{1,3}){2,}\s(.{2,}?)/gv)).toEqual(["a".repeat(57) + " bb"]);
+});
+
 test("negated unicode property lookbehind keeps backward direction", () => {
     expect("a2".match(/(?<=[^\p{Emoji}])2/v)).toEqual(["2"]);
     expect("{2".match(/(?<=[^\p{Emoji}])2/v)).toEqual(["2"]);
@@ -965,13 +986,13 @@ test("string properties allowed as set operation operands in negated /v mode cla
 test("deeply nested patterns throw instead of overflowing the stack", () => {
     const message = "RegExp compile error: pattern is nested too deeply";
     expect(() => {
-        RegExp("(".repeat(100_000) + ")".repeat(100_000));
+        RegExp("(".repeat(1_000_000) + ")".repeat(1_000_000));
     }).toThrowWithMessage(SyntaxError, message);
     expect(() => {
-        RegExp("(?:".repeat(100_000) + ")".repeat(100_000));
+        RegExp("(?:".repeat(1_000_000) + ")".repeat(1_000_000));
     }).toThrowWithMessage(SyntaxError, message);
     expect(() => {
-        RegExp("[".repeat(100_000) + "]".repeat(100_000), "v");
+        RegExp("[".repeat(1_000_000) + "]".repeat(1_000_000), "v");
     }).toThrowWithMessage(SyntaxError, message);
 });
 
@@ -986,7 +1007,7 @@ test("the most deeply nested pattern that compiles also runs", () => {
     ]) {
         let deepest;
         let low = 1;
-        let high = 100_000;
+        let high = 1_000_000;
         while (low + 1 < high) {
             const middle = Math.floor((low + high) / 2);
             try {

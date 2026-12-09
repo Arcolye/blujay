@@ -29,6 +29,8 @@ struct VideoDecodeFacts {
 struct GpuFacts {
     u32 vendor_id { 0 };
     u32 device_id { 0 };
+    // VkPhysicalDeviceType, which tells hardware GPUs apart from CPU software rasterizers such as llvmpipe.
+    u32 device_type { 0 };
     String device_name;
     // VkDriverId, which tells apart drivers for the same vendor's hardware.
     u32 driver_id { 0 };
@@ -51,23 +53,74 @@ struct GpuFacts {
     bool operator==(GpuFacts const&) const = default;
 };
 
+// Versions are packed like FFmpeg's AV_VERSION_INT, so that they compare as numbers.
+constexpr u32 packed_version(u32 major, u32 minor, u32 micro) { return major << 16 | minor << 8 | micro; }
+
 struct FFmpegFacts {
-    // The libraries' versions are packed like FFmpeg's AV_VERSION_INT.
-    static constexpr u32 version(u32 major, u32 minor, u32 micro) { return major << 16 | minor << 8 | micro; }
+    static constexpr u32 version(u32 major, u32 minor, u32 micro) { return packed_version(major, minor, micro); }
 
     u32 avcodec_version { 0 };
     u32 avutil_version { 0 };
-    // Whether the library lays out the structs the decoders reach into the way the bundled one does.
-    bool shares_bundled_struct_layouts { false };
+    // Whether this build has a Vulkan decoder compiled against headers that match the library's version.
+    bool has_vulkan_decoder_for_its_version { false };
+    // The same for the VA-API decoder.
+    bool has_vaapi_decoder_for_its_version { false };
+
+    String avcodec_version_string() const;
 
     bool operator==(FFmpegFacts const&) const = default;
+};
+
+// The OpenSSL that Ladybird links, and the one that curl uses. RequestServer configures curl's SSL_CTX through its own
+// OpenSSL, which is only sound when the two are the same library: a system curl can load another one, for instance once
+// the system has moved on to a newer OpenSSL than the one Ladybird was built against.
+struct OpenSSLFacts {
+    // As major.minor.patch, which is how curl names the OpenSSL it uses.
+    String linked_version;
+    // Empty when curl uses another TLS library.
+    Optional<String> curl_version;
+
+    bool operator==(OpenSSLFacts const&) const = default;
+
+    bool curl_uses_another_openssl() const { return curl_version.has_value() && *curl_version != linked_version; }
+
+    // Picks the OpenSSL version out of curl_version_info()'s ssl_version, which names the TLS library curl uses first, as
+    // in "OpenSSL/3.5.1" or "OpenSSL/3.5.1 (GnuTLS/3.8.9)". Empty when that library is not OpenSSL.
+    static Optional<StringView> openssl_version_from_curl_ssl_version(StringView);
+};
+
+// Which 4:2:0 bit depths the VA-API driver decodes one codec's most common profile into.
+struct VAAPIDecodeFacts {
+    bool decodes_8_bit { false };
+    bool decodes_10_bit { false };
+
+    bool supported() const { return decodes_8_bit || decodes_10_bit; }
+
+    bool operator==(VAAPIDecodeFacts const&) const = default;
+};
+
+// The VA-API driver for the GPU that presents.
+struct VAAPIFacts {
+    String vendor;
+    VAAPIDecodeFacts h264;
+    VAAPIDecodeFacts h265;
+    VAAPIDecodeFacts vp9;
+    VAAPIDecodeFacts av1;
+
+    bool operator==(VAAPIFacts const&) const = default;
+
+    // The version of Mesa a Gallium driver names in its vendor string, as in "Mesa Gallium driver 24.2.3-arch1.1 for
+    // AMD Radeon RX 6800 (radeonsi, ...)". Empty for other drivers.
+    Optional<u32> mesa_version() const;
 };
 
 // Everything the blocklist decides from, collected by the system probe.
 struct SystemFacts {
     Optional<GpuFacts> gpu;
+    Optional<VAAPIFacts> vaapi;
     Optional<FFmpegFacts> bundled_ffmpeg;
     Optional<FFmpegFacts> system_ffmpeg;
+    Optional<OpenSSLFacts> openssl;
     // Set instead of the facts when the probe crashed, hung or reported something unreadable. Never serialized.
     Optional<String> probe_failure;
 

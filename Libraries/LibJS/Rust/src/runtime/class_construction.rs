@@ -7,8 +7,8 @@
 use core::cell::Cell;
 
 use ak::{ScopeGuard, Utf16FlyString};
+use libgc_api::Trace;
 use libjs_abi::ClassElementKind;
-use libjs_runtime_macros::Trace;
 
 use crate::bytecode::class_blueprint::{ClassBlueprint, ClassElementDescriptor};
 use crate::bytecode::executable::Executable;
@@ -50,22 +50,20 @@ fn update_function_name(vm: &Vm, value: Value, name: &ClassElementName, prefix: 
 fn resolve_element_key(
     vm: &Vm,
     descriptor: &ClassElementDescriptor,
-    property_key: Value,
+    computed_keys: &mut core::slice::Iter<'_, Value>,
 ) -> ThrowCompletionOr<ClassElementName> {
-    if descriptor.is_private {
-        let private_environment = running_execution_context(vm)
-            .private_environment()
-            .expect("a class with private elements has a private environment");
-        return Ok(ClassElementName::PrivateName(
-            private_environment.resolve_private_identifier(
-                descriptor
-                    .private_identifier
-                    .as_ref()
-                    .expect("a private element has a private identifier"),
-            ),
-        ));
+    if let Some(identifier) = &descriptor.identifier {
+        if descriptor.is_private {
+            let private_environment = running_execution_context(vm)
+                .private_environment()
+                .expect("a class with private elements has a private environment");
+            return Ok(ClassElementName::PrivateName(
+                private_environment.resolve_private_identifier(identifier),
+            ));
+        }
+        return Ok(ClassElementName::PropertyKey(PropertyKey::from(identifier.clone())));
     }
-
+    let property_key = *computed_keys.next().expect("each computed element has a key");
     assert!(!property_key.is_empty());
 
     let mut property_key = property_key;
@@ -174,6 +172,14 @@ pub fn construct_class(
         running_execution_context(vm).private_environment(),
     );
 
+    if let Some(source_code) = &blueprint.source_code {
+        class_constructor.set_source_text_range(
+            source_code,
+            blueprint.source_text_offset,
+            blueprint.source_text_length,
+        );
+    }
+
     class_constructor.set_inferred_name(vm, class_name, None);
     class_constructor.set_home_object_of_class_constructor(prototype);
     class_constructor.define_direct_property(
@@ -200,7 +206,8 @@ pub fn construct_class(
     let instance_fields: MarkedVec<ClassFieldDefinition> = MarkedVec::new(vm);
     let static_elements: MarkedVec<StaticElement> = MarkedVec::new(vm);
 
-    for (element_index, descriptor) in blueprint.elements.iter().enumerate() {
+    let mut computed_keys = element_keys.iter();
+    for descriptor in &blueprint.elements {
         let home_object: Gc<Object> = if descriptor.is_static {
             class_constructor.upcast()
         } else {
@@ -209,7 +216,7 @@ pub fn construct_class(
 
         match descriptor.kind {
             ClassElementKind::Method | ClassElementKind::Getter | ClassElementKind::Setter => {
-                let element_name = resolve_element_key(vm, descriptor, element_keys[element_index])?;
+                let element_name = resolve_element_key(vm, descriptor, &mut computed_keys)?;
 
                 let shared_data = executable.shared_function_data(
                     descriptor
@@ -223,7 +230,6 @@ pub fn construct_class(
                     vm.lexical_environment(),
                     running_execution_context(vm).private_environment(),
                     home_object,
-                    realm.function_prototype(),
                 );
 
                 let method_value = Value::from_object(method_function);
@@ -316,10 +322,10 @@ pub fn construct_class(
                                 assert!(existing.kind == PrivateElementKind::Accessor);
                                 assert!(private_element.kind == PrivateElementKind::Accessor);
                                 let accessor = private_element.value.as_accessor();
-                                if accessor.getter().is_none() {
-                                    existing.value.as_accessor().set_setter(accessor.setter());
+                                if accessor.getter(vm).is_none() {
+                                    existing.value.as_accessor().set_setter(accessor.setter(vm));
                                 } else {
-                                    existing.value.as_accessor().set_getter(accessor.getter());
+                                    existing.value.as_accessor().set_getter(accessor.getter(vm));
                                 }
                                 added_to_existing = true;
                             }
@@ -333,7 +339,7 @@ pub fn construct_class(
             }
 
             ClassElementKind::Field => {
-                let element_name = resolve_element_key(vm, descriptor, element_keys[element_index])?;
+                let element_name = resolve_element_key(vm, descriptor, &mut computed_keys)?;
 
                 let mut initializer = ClassFieldInitializer::Empty;
                 if descriptor.has_initializer {
@@ -357,7 +363,6 @@ pub fn construct_class(
                             vm.lexical_environment(),
                             running_execution_context(vm).private_environment(),
                             home_object,
-                            realm.function_prototype(),
                         );
                         if has_computed_name {
                             let ClassElementName::PropertyKey(key) = &element_name else {
@@ -397,7 +402,6 @@ pub fn construct_class(
                     vm.lexical_environment(),
                     running_execution_context(vm).private_environment(),
                     home_object,
-                    realm.function_prototype(),
                 );
                 static_elements.push(StaticElement::Block(body_function));
             }
@@ -445,14 +449,6 @@ pub fn construct_class(
                 )?;
             }
         }
-    }
-
-    if let Some(source_code) = &blueprint.source_code {
-        class_constructor.set_source_text_range(
-            source_code,
-            blueprint.source_text_offset,
-            blueprint.source_text_length,
-        );
     }
 
     Ok(class_constructor)

@@ -60,10 +60,6 @@ pub(crate) struct LayoutTreeUpdateMarks {
     /// build finds the child lists it plans again from, without walking down to them. A node whose mark was retired
     /// and set again is in it again, and one whose mark was retired since is in it still.
     dirty: Vec<StyleNodeID>,
-    /// The boxes removed nodes left in the child lists of boxes that stay, since the build took them last: for each
-    /// removal, the row of each entry of such a list that the removed nodes had. Their identities are retired once they
-    /// leave the document, so these rows are what names the entries a list lost.
-    removed_entries: Vec<NodeSlotId>,
 }
 
 impl LayoutTreeUpdateMarks {
@@ -189,16 +185,6 @@ impl LayoutTreeUpdateMarks {
         }
     }
 
-    /// Notes `row`, the box of an entry of a list whose box stays, as the box of a node that left the document.
-    pub(crate) fn note_removed_entry(&mut self, row: NodeSlotId) {
-        self.removed_entries.push(row);
-    }
-
-    /// Takes the rows noted with [`Self::note_removed_entry`] since they were taken last.
-    pub(crate) fn take_removed_entries(&mut self) -> Vec<NodeSlotId> {
-        std::mem::take(&mut self.removed_entries)
-    }
-
     /// Retire the marks the node holds: the build has just answered them, or
     /// the identity has been handed to another node.
     pub(crate) fn clear(&mut self, node: StyleNodeID) {
@@ -211,7 +197,6 @@ impl LayoutTreeUpdateMarks {
         fold_column(&mut self.elements, other.elements);
         fold_column(&mut self.text, other.text);
         self.dirty.extend(other.dirty);
-        self.removed_entries.extend(other.removed_entries);
     }
 }
 
@@ -410,6 +395,11 @@ impl LayoutNodeArena {
         if row.is_invalid() {
             return;
         }
+        if builds_box_again {
+            self.note_row_marked_for_layout_itself(row);
+        } else {
+            self.note_layout_change_pending_in_row(row);
+        }
         // NB: A box whose style the arena derived from its element's takes no other record while the build keeps it, so
         //     a change of its pseudo-elements, which may come with one of its own style, builds it again.
         if mark.reuse_reason
@@ -479,7 +469,18 @@ impl LayoutNodeArena {
             let new_element = engine
                 .published_style_view(node, None)
                 .filter(|style| !style.display().is_none());
-            let mut change = change_of(style_of_row(row), new_element);
+            let old_element = style_of_row(row);
+            let mut change = change_of(old_element, new_element);
+            // NB: Style containment scopes the counters that the descendants increment and set, so turning it on or off
+            //     moves them where a descendant increments or sets one.
+            if change != GeneratedContentChange::CountersOrQuotes
+                && let (Some(old), Some(new)) = (old_element, new_element)
+                && crate::painting::style_queries::has_style_containment(old)
+                    != crate::painting::style_queries::has_style_containment(new)
+                && self.descendant_box_moves_counters(row)
+            {
+                change = GeneratedContentChange::CountersOrQuotes;
+            }
             for generated_for in [GENERATED_FOR_BEFORE, GENERATED_FOR_AFTER, GENERATED_FOR_MARKER] {
                 if change == GeneratedContentChange::CountersOrQuotes {
                     break;
@@ -497,6 +498,25 @@ impl LayoutNodeArena {
             }
             change
         })
+    }
+
+    /// Whether a box below the box `row` increments or sets a counter, or is a list item, which increments one.
+    fn descendant_box_moves_counters(&self, row: NodeSlotId) -> bool {
+        let mut stack = vec![self.data(row).first_child.get()];
+        while let Some(child) = stack.pop() {
+            if child.is_invalid() {
+                continue;
+            }
+            let data = self.data(child);
+            stack.push(data.next_sibling.get());
+            if crate::layout::node_facts::node_style_view(data)
+                .is_some_and(|style| !style.counter_properties_are_none() || style.display().is_list_item())
+            {
+                return true;
+            }
+            stack.push(data.first_child.get());
+        }
+        false
     }
 
     /// The element whose box lays out the box of the node `node` names among its children: the node's flat-tree parent,

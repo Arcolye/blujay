@@ -8,7 +8,6 @@
 #include <LibGC/Heap.h>
 #include <LibWeb/Bindings/DOMPointReadOnly.h>
 #include <LibWeb/CSS/CSSStyleProperties.h>
-#include <LibWeb/CSS/ElementBoxKind.h>
 #include <LibWeb/CSS/RustDeclarationBlock.h>
 #include <LibWeb/CSS/StyleComputer.h>
 #include <LibWeb/CSS/StyleEngineInput.h>
@@ -24,8 +23,8 @@
 
 namespace Web::SVG {
 
-SVGGeometryElement::SVGGeometryElement(DOM::Document& document, DOM::QualifiedName qualified_name)
-    : SVGGraphicsElement(document, move(qualified_name))
+SVGGeometryElement::SVGGeometryElement(DOM::RustMadePrefix prefix)
+    : SVGGraphicsElement(prefix)
 {
 }
 
@@ -33,11 +32,6 @@ void SVGGeometryElement::visit_edges(Cell::Visitor& visitor)
 {
     Base::visit_edges(visitor);
     visitor.visit(m_path_length);
-}
-
-CSS::ElementBoxKind SVGGeometryElement::box_kind() const
-{
-    return CSS::ElementBoxKind::SvgGeometry;
 }
 
 // The style of an element outside the document, where no rule reaches it: the style engine cascades its own
@@ -50,8 +44,8 @@ static CSS::InstalledStyle declared_only_style(Layout::BegunRead const& read, CS
     for (auto const& hint : hints) {
         declarations.unchecked_append({
             .property_id = to_underlying(hint.property_id),
-            .important = hint.important == CSS::Important::Yes,
-            .value = hint.value->rust_style_value_data(),
+            .important = false,
+            .value = hint.value.data(),
             .name = {},
         });
     }
@@ -163,7 +157,7 @@ WebIDL::ExceptionOr<bool> SVGGeometryElement::is_point_in_fill(Bindings::DOMPoin
         });
     });
     if (!has_geometry)
-        return WebIDL::InvalidStateError::create(HTML::relevant_realm(*this), "The element's geometry cannot be computed"_utf16);
+        return WebIDL::InvalidStateError::create("The element's geometry cannot be computed"_utf16);
     return is_point_in_fill;
 }
 
@@ -207,7 +201,7 @@ WebIDL::ExceptionOr<bool> SVGGeometryElement::is_point_in_stroke(Bindings::DOMPo
         });
     });
     if (!has_geometry)
-        return WebIDL::InvalidStateError::create(HTML::relevant_realm(*this), "The element's geometry cannot be computed"_utf16);
+        return WebIDL::InvalidStateError::create("The element's geometry cannot be computed"_utf16);
     return is_point_in_stroke;
 }
 
@@ -241,7 +235,7 @@ WebIDL::ExceptionOr<GC::Ref<Geometry::DOMPoint>> SVGGeometryElement::get_point_a
         });
     });
     if (!point_along_path.has_value())
-        return WebIDL::InvalidStateError::create(HTML::relevant_realm(*this), "The element's path is empty"_utf16);
+        return WebIDL::InvalidStateError::create("The element's path is empty"_utf16);
 
     // 2. Let length be the user agent's computed value for the total length of the path, in user units.
     // 3. Clamp distance to [0, length].
@@ -269,7 +263,7 @@ Optional<float> SVGGeometryElement::author_path_length() const
 GC::Ref<SVGAnimatedNumber> SVGGeometryElement::path_length()
 {
     if (!m_path_length)
-        m_path_length = SVGAnimatedNumber::create(*this, DOM::QualifiedName { AttributeNames::pathLength, OptionalNone {}, OptionalNone {} }, 0.f);
+        m_path_length = SVGAnimatedNumber::create(*this, AttributeNames::pathLength, 0.f);
     return *m_path_length;
 }
 

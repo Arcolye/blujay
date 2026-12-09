@@ -36,7 +36,7 @@ define_cell!(FunctionObject, Object, extends: [Object], methods: FUNCTION_OBJECT
 
 // SAFETY: The builtin is a number; everything else is the Object's.
 unsafe impl Trace for FunctionObject {
-    fn trace(&self, visitor: &mut Visitor) {
+    fn trace<'c>(&'c self, visitor: &mut Visitor<'c>) {
         self.base.trace(visitor);
     }
 }
@@ -117,6 +117,18 @@ impl FunctionObject {
         name_arg: &ClassElementName,
         prefix: Option<&str>,
     ) -> Gc<PrimitiveString> {
+        // OPTIMIZATION: Most functions are named by a string key and get no prefix. Their name is the string of the
+        //               key, which the functions of that name share where the VM still has it at hand.
+        if prefix.is_none()
+            && let ClassElementName::PropertyKey(property_key) = name_arg
+            && property_key.is_string()
+        {
+            if let Some(native_function) = self.as_native_function() {
+                native_function.set_initial_name(property_key.as_string().clone());
+            }
+            return PrimitiveString::create_from_fly_string(vm, property_key.as_string());
+        }
+
         let mut name: Utf16String = match name_arg {
             // 2. If Type(name) is Symbol, then
             ClassElementName::PropertyKey(property_key) if property_key.is_symbol() => {

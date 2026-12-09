@@ -12,12 +12,38 @@ use core::ffi::c_void;
 use ak::Utf16String;
 use libjs_rust::api::{Trace, Vm};
 
-use crate::bindings::interface::{Ref, Wrappable, allocate, cell_from_abi, cell_into_abi};
+use crate::bindings::interface::{InterfaceCell, Ref, Wrappable, allocate, cell_into_abi};
 use crate::bindings::{CallContext, WebIdlResult};
+use crate::trusted_types::trusted_type_policy::{TrustedType, TrustedTypeOrString};
+
+/// (TrustedHTML or DOMString), which the IDL of several interfaces names without a typedef.
+#[derive(Clone, Trace)]
+pub(crate) enum TrustedHTMLOrDOMString {
+    TrustedHTML(Ref<TrustedHTML>),
+    DOMString(Utf16String),
+}
+
+impl From<TrustedHTMLOrDOMString> for TrustedTypeOrString {
+    fn from(value: TrustedHTMLOrDOMString) -> Self {
+        match value {
+            TrustedHTMLOrDOMString::TrustedHTML(value) => Self::TrustedType(TrustedType::TrustedHTML(value)),
+            TrustedHTMLOrDOMString::DOMString(value) => Self::String(value),
+        }
+    }
+}
+
+impl TrustedHTMLOrDOMString {
+    /// The TrustedHTML cell, or else the string, as the engine functions of LibWeb take a TrustedHTMLOrString.
+    pub(crate) fn to_abi(&self) -> (*mut c_void, usize) {
+        match self {
+            Self::TrustedHTML(trusted_html) => (cell_into_abi(*trusted_html), 0),
+            Self::DOMString(string) => (core::ptr::null_mut(), string.raw_identity()),
+        }
+    }
+}
 
 /// https://w3c.github.io/trusted-types/dist/spec/#trusted-html
 #[derive(Trace)]
-#[gc(crate = libjs_rust)]
 pub(crate) struct TrustedHTML {
     data: Utf16String,
 }
@@ -47,24 +73,14 @@ impl TrustedHTML {
 }
 
 /// A new TrustedHTML with the data, a raw AK::Utf16String that C++ hands over.
-///
-/// # Safety
-///
-/// `vm` must be the live VM, and `data` a raw string that C++ hands over.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn web_rust_trusted_types_create_trusted_html(vm: *mut c_void, data: usize) -> *mut c_void {
-    // SAFETY: The caller passes the live VM and hands over the string.
-    let (vm, data) = unsafe { (&*vm.cast::<Vm>(), Utf16String::from_raw_owned(data)) };
+pub extern "C" fn web_rust_trusted_types_create_trusted_html(data: Utf16String) -> *mut c_void {
+    let vm = Vm::of_this_thread();
     cell_into_abi(TrustedHTML::create(vm, data))
 }
 
 /// The associated data of the TrustedHTML, a raw AK::Utf16String that the call lends for as long as the object lives.
-///
-/// # Safety
-///
-/// `cell` must be the live cell of a TrustedHTML.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn web_rust_trusted_types_trusted_html_data(cell: *mut c_void) -> usize {
-    // SAFETY: The caller passes a live cell.
-    unsafe { cell_from_abi::<TrustedHTML>(cell) }.data().raw_identity()
+pub extern "C" fn web_rust_trusted_types_trusted_html_data(cell: &InterfaceCell) -> usize {
+    cell.object::<TrustedHTML>().data().raw_identity()
 }

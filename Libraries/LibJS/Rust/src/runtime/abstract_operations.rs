@@ -8,7 +8,6 @@
 
 use core::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 use ak::{ScopeGuard, Utf16FlyString, Utf16String};
 use indexmap::IndexSet;
@@ -73,7 +72,7 @@ use crate::runtime::value_conversions::MAX_ARRAY_LIKE_INDEX;
 use crate::script::LexicalBinding;
 use crate::source_code::SourceCode;
 use crate::utf16::{Utf16Display, Utf16StringBuilder, Utf16View, to_utf16_fly_string};
-use libjs_runtime_macros::Trace;
+use libgc_api::Trace;
 
 /// The Object a function object starts with.
 pub fn function_object_as_object(function: Gc<FunctionObject>) -> Gc<Object> {
@@ -114,11 +113,6 @@ pub fn require_object_coercible(vm: &Vm, value: Value) -> ThrowCompletionOr<Valu
         return vm.throw_completion(ErrorKind::TypeError, ErrorType::NotObjectCoercible, &[&value]);
     }
     Ok(value)
-}
-
-// 7.2.3 IsCallable ( argument ), https://tc39.es/ecma262/#sec-iscallable
-pub fn is_callable(argument: Value) -> bool {
-    argument.is_function()
 }
 
 // 7.2.4 IsConstructor ( argument ), https://tc39.es/ecma262/#sec-isconstructor
@@ -1243,6 +1237,7 @@ pub fn perform_eval(vm: &Vm, x: Value, strict_caller: CallerMode, direct: EvalMo
     eval_declaration_instantiation(
         vm,
         &eval_declaration_data,
+        executable,
         variable_environment,
         lexical_environment,
         private_environment,
@@ -1428,6 +1423,7 @@ fn compile_eval(
 pub fn eval_declaration_instantiation(
     vm: &Vm,
     data: &EvalDeclarationData<'_>,
+    executable: Gc<Executable>,
     variable_environment: Gc<Environment>,
     lexical_environment: Gc<Environment>,
     private_environment: Option<Gc<PrivateEnvironment>>,
@@ -1569,7 +1565,7 @@ pub fn eval_declaration_instantiation(
         let mut hoisted_functions = HashSet::new();
 
         // b. For each FunctionDeclaration funcDecl that is directly contained in the StatementList of any Block, CaseClause, or DefaultClause x such that body Contains x is true, do
-        for function_name in &data.annex_b_candidate_names {
+        for (candidate, function_name) in data.annex_b_candidate_names.iter().enumerate() {
             // i. Let funcName be the StringValue of the BindingIdentifier of funcDecl.
 
             // ii. If replacing the FunctionDeclaration funcDecl with a VariableStatement that has funcName as a BindingIdentifier would not produce any Early Errors for body, then
@@ -1657,6 +1653,8 @@ pub fn eval_declaration_instantiation(
                 // iii. Append funcName to declaredFuncOrVariableNames.
                 hoisted_functions.insert(function_name.clone());
             }
+
+            executable.enable_block_function(candidate);
 
             // b. When the FunctionDeclaration funcDecl is evaluated, perform the following steps in place of the FunctionDeclaration Evaluation algorithm provided in 15.2.6:
             //     i. Let globalEnv be the running execution context's VariableEnvironment.
@@ -1836,7 +1834,7 @@ fn set_arguments_as_indexed_elements(object: &Object, arguments: &[Cell<Value>])
 pub fn create_mapped_arguments_object(
     vm: &Vm,
     function: Gc<FunctionObject>,
-    mapped_names: Rc<[Utf16FlyString]>,
+    shared_data: Gc<SharedFunctionInstanceData>,
     arguments: &[Cell<Value>],
     environment: Gc<Environment>,
 ) -> Gc<Object> {
@@ -1854,7 +1852,7 @@ pub fn create_mapped_arguments_object(
     // 7. Set obj.[[Set]] as specified in 10.4.4.4.
     // 8. Set obj.[[Delete]] as specified in 10.4.4.5.
     // 9. Set obj.[[Prototype]] to %Object.prototype%.
-    let object = ArgumentsObject::create(vm, realm, environment, mapped_names.is_empty());
+    let object = ArgumentsObject::create(vm, realm, environment, shared_data.mapped_argument_names().is_empty());
 
     // 10. Let map be OrdinaryObjectCreate(null).
     // 11. Set obj.[[ParameterMap]] to map.
@@ -1893,8 +1891,8 @@ pub fn create_mapped_arguments_object(
     //     c. Set index to index - 1.
     // OPTIMIZATION: Share the precomputed names and limit mapping to indices below the argument count. The arguments
     //               object's internal methods implement the binding access without creating getters and setters.
-    let mapped_count = mapped_names.len().min(arguments.len());
-    object.set_parameter_map(mapped_names, mapped_count);
+    let mapped_count = shared_data.mapped_argument_names().len().min(arguments.len());
+    object.set_parameter_map(shared_data, mapped_count);
 
     // 20. Perform ! DefinePropertyOrThrow(obj, %Symbol.iterator%, PropertyDescriptor { [[Value]]: %Array.prototype.values%, [[Writable]]: true, [[Enumerable]]: false, [[Configurable]]: true }).
     let array_prototype_values = realm.array_prototype_values_function();

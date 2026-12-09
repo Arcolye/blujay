@@ -52,7 +52,7 @@ There are some optional features that can be enabled during compilation that are
 - `LADYBIRD_ENABLE_CPPTRACE`: uses cpptrace for stack traces when it is available, and `backtrace.h` otherwise. Enabled by default.
 - `LADYBIRD_GENERATE_SYMBOL_FILES`: builds with debug information and writes the symbols of the installed executables to separate files. Enabled by the `Distribution` preset. Not supported with MSVC-style toolchains.
 - `LADYBIRD_GENERATE_DSYM`: generates dSYM bundles for executables and libraries on macOS.
-- `LADYBIRD_VERSION`: sets the version of a release, as three integers, such as `2026.46.0`. Empty for development builds.
+- `LADYBIRD_VERSION`: sets the version of a release, such as `2026.46.0`. Empty for development builds.
 - `ENABLE_INSTALL_HEADERS`: installs the headers of the libraries. Enabled by default.
 - `ENABLE_INSTALL_FREEDESKTOP_FILES`: installs the desktop entry, D-Bus service, icon and AppStream metainfo files. Enabled by default on Linux and the BSDs.
 
@@ -150,6 +150,38 @@ into a shell in the Flatpak sandbox:
 
 ```bash
 flatpak run --user --command=sh --devel org.ladybird.Ladybird
+```
+
+## Building the Windows installer
+
+The native Windows build is still experimental, and so are its packages. There is no `Distribution` preset for Windows
+yet, and a build of another preset targets the CPU of the build machine. A browser that is to run on other machines
+has to target a common CPU instead, so turn on `LADYBIRD_BASELINE_CPU_TARGET` in the build directory and build again
+before packaging it. In a Visual Studio command prompt:
+
+```
+cmake -B Build\release -DLADYBIRD_BASELINE_CPU_TARGET=ON
+py Meta\ladybird.py build
+```
+
+CPack packages what the `ladybird_Runtime` component installs: the browser and its helper processes, the DLLs from
+vcpkg that they load, the Qt plugins, the Visual C++ runtime and the resources. The installer is made with
+[Inno Setup](https://jrsoftware.org/isinfo.php) 6 or newer, whose compiler `ISCC.exe` has to be on the `PATH`, or
+named with `-D CPACK_INNOSETUP_EXECUTABLE=<path>`:
+
+```
+cd Build\release
+cpack -G INNOSETUP
+```
+
+This writes `ladybird-Windows-AMD64.exe`, which installs Ladybird for the current user without administrator rights,
+or for all users with them, and adds it to the Start menu and to the list of installed apps. The installer is not
+signed, so Windows SmartScreen warns before it runs a downloaded copy.
+
+The same files also fit in an archive, which runs from wherever it is unpacked:
+
+```
+cpack -G ZIP -D CPACK_COMPONENTS_ALL=ladybird_Runtime -D CPACK_COMPONENT_INCLUDE_TOPLEVEL_DIRECTORY=ON
 ```
 
 ## Debugging without any optimizations

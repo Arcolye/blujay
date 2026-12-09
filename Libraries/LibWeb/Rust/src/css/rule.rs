@@ -73,6 +73,7 @@ pub enum NativeRuleType {
     Container = 106,
     Scope = 107,
     PositionTry = 108,
+    StartingStyle = 109,
 }
 
 // Borrowed payload handles used when creating or inspecting a document-local
@@ -138,6 +139,7 @@ pub(crate) enum RulePayload {
     Container(Arc<ContainerConditionsData>),
     /// The scope's selectors, which binding the rule's `&` to what encloses it replaces.
     Scope(RefCell<Arc<ScopeSelectors>>),
+    StartingStyle,
 }
 
 // Parsed data remains immutable and thread-shareable. These records are
@@ -602,6 +604,18 @@ impl NativeRuleList {
         self.materialized_rules_mut().insert(index, rule);
     }
 
+    /// Whether the list is the child rules of a style rule, or of a rule that is in one.
+    fn is_in_style_rule(&self) -> bool {
+        let mut rule = self.owner.borrow().upgrade();
+        while let Some(current) = rule {
+            if current.rule_type == NativeRuleType::Style {
+                return true;
+            }
+            rule = current.parent();
+        }
+        false
+    }
+
     pub(crate) fn insert_css_rule(&self, index: usize, rule: Rc<NativeRule>, nested: bool) -> RuleInsertionResult {
         let rule_type = rule.rule_type;
         {
@@ -630,7 +644,10 @@ impl NativeRuleList {
             };
             // If new rule cannot be inserted into list at the zero-indexed position index due to
             // constraints specified by CSS, then throw a HierarchyRequestError exception.
-            if disallowed || (nested && matches!(rule_type, NativeRuleType::Import | NativeRuleType::Namespace)) {
+            if disallowed
+                || (nested && matches!(rule_type, NativeRuleType::Import | NativeRuleType::Namespace))
+                || (self.is_in_style_rule() && !rule_type_is_allowed_in_style_rules(rule_type))
+            {
                 return RuleInsertionResult::HierarchyRequestError;
             }
             // If new rule is an @namespace at-rule, and list contains anything other than @import
@@ -927,11 +944,8 @@ pub extern "C" fn rust_rule_containing_function(rule: &NativeRule) -> *const Nat
 }
 
 /// Parse a CSSOM selector edit using native namespace and nesting context.
-///
-/// # Safety
-/// Input and the optional sheet rule list must be live for this call on the document thread.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_rule_set_selector_text(
+pub extern "C" fn rust_rule_set_selector_text(
     rule: &NativeRule,
     input: FfiUtf16View,
     sheet_rules: Option<&NativeRuleList>,
@@ -1035,6 +1049,12 @@ pub extern "C" fn rust_rule_type(rule: &NativeRule) -> NativeRuleType {
     rule.rule_type
 }
 
+/// Whether the rule is a style rule that holds no rule.
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_rule_is_style_rule_without_child_rules(rule: &NativeRule) -> bool {
+    rule.rule_type == NativeRuleType::Style && rule.children.get().is_none_or(|children| children.len() == 0)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_rule_declarations(rule: &NativeRule) -> *mut DeclarationBlock {
     rule.declaration_block()
@@ -1114,6 +1134,7 @@ pub unsafe extern "C" fn rust_rule_payload(rule: &NativeRule) -> FfiRulePayload<
         RulePayload::Function(data) => result.function_signature = Arc::as_ptr(data),
         RulePayload::Container(data) => result.container = Arc::as_ptr(data),
         RulePayload::Scope(data) => result.scope = Arc::as_ptr(&data.borrow()),
+        RulePayload::StartingStyle => {}
     }
     result
 }
@@ -1258,6 +1279,23 @@ pub extern "C" fn rust_rule_list_insert_css_rule(
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_rule_list_remove(list: &NativeRuleList, index: usize) {
     list.remove(index);
+}
+
+/// Whether a rule of the type can be nested in a style rule, directly or in the rules that can be.
+/// https://drafts.csswg.org/css-nesting-1/#nested-group-rules
+fn rule_type_is_allowed_in_style_rules(rule_type: NativeRuleType) -> bool {
+    matches!(
+        rule_type,
+        NativeRuleType::Style
+            | NativeRuleType::NestedDeclarations
+            | NativeRuleType::Container
+            | NativeRuleType::LayerBlock
+            | NativeRuleType::LayerStatement
+            | NativeRuleType::Media
+            | NativeRuleType::Scope
+            | NativeRuleType::StartingStyle
+            | NativeRuleType::Supports
+    )
 }
 
 #[repr(u8)]

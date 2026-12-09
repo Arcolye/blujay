@@ -84,6 +84,7 @@ TEST_CASE(context_menu_opens_overlay_only_for_page_dead_space)
             .source_snapshot_params = {},
             .initiator_origin_snapshot = URL::Origin::create_opaque(),
             .initiator_base_url_snapshot = {},
+            .source_page_id = {},
         };
     };
 

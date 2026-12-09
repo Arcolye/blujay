@@ -464,12 +464,11 @@ pub fn generate() -> LayoutHeader {
         own_property_keys,
         is_cacheable_for_inherited_property,
         error_data,
-        finalize,
         get_indexed_value,
         preserve_identity,
     });
     check_host_object_abi_struct!(w, JSHostFunctionHooks { call, construct, finalize });
-    check_host_object_abi_struct!(w, JSHostArrayHooks { set, delete_property });
+    check_host_object_abi_struct!(w, JSHostArrayHooks { define_own_property, set, delete_property });
     check_host_object_abi_struct!(w, JSResolvedBinding { module, binding_name, r#type });
     check_host_object_abi_struct!(w, JSHostModuleHooks { get_exported_names, resolve_export, initialize_environment, execute_module });
     check_host_object_abi_struct!(w, JSHostClass { kind, flags, name, name_length, parent, hooks, user_data });
@@ -503,7 +502,6 @@ pub fn generate() -> LayoutHeader {
         JS_HOST_CLASS_NOT_CACHEABLE_FOR_PROPERTY_ABSENCE,
         JS_HOST_CLASS_NOT_ELIGIBLE_FOR_OWN_PROPERTY_ENUMERATION_FAST_PATH,
         JS_HOST_CLASS_HAS_CONSTRUCTOR,
-        JS_HOST_CLASS_SHARES_ALLOCATOR_WITH_PARENT,
         JS_HOST_CLASS_NOT_CACHEABLE_FOR_INDEXED_PROPERTY_ABSENCE,
         JS_HOST_CLASS_NOT_CACHEABLE_ACROSS_REALMS,
         JS_RESOLVED_BINDING_BINDING_NAME,

@@ -8,8 +8,11 @@ use libgfx_rust::IntRect;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-pub const TILE_SIZE_IN_DEVICE_PIXELS: i32 = 512;
-const MAXIMUM_CELLS_CONTENT_IS_FOLLOWED_INTO_ONE_BY_ONE: u64 = 4096;
+pub const TILE_WIDTH_IN_DEVICE_PIXELS: i32 = 1024;
+pub const TILE_HEIGHT_IN_DEVICE_PIXELS: i32 = 512;
+/// How far past its part of a cell a tile holds what lies around it, so that a tile shown scaled or at a fraction of a
+/// pixel blends its edges with the pixels of the tiles beside it instead of repeating its own edge.
+pub const TILE_BORDER_IN_DEVICE_PIXELS: i32 = 1;
 
 /// A cell of the tile grid of a layer's raster space, which starts at the space's origin.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -27,19 +30,25 @@ impl TileCoord {
     /// The cell that holds the device pixel at `x` and `y`.
     pub const fn of_pixel(x: i32, y: i32) -> Self {
         Self::new(
-            x.div_euclid(TILE_SIZE_IN_DEVICE_PIXELS),
-            y.div_euclid(TILE_SIZE_IN_DEVICE_PIXELS),
+            x.div_euclid(TILE_WIDTH_IN_DEVICE_PIXELS),
+            y.div_euclid(TILE_HEIGHT_IN_DEVICE_PIXELS),
         )
     }
 
     pub const fn cell_rect(self) -> IntRect {
         IntRect::new(
-            self.column * TILE_SIZE_IN_DEVICE_PIXELS,
-            self.row * TILE_SIZE_IN_DEVICE_PIXELS,
-            TILE_SIZE_IN_DEVICE_PIXELS,
-            TILE_SIZE_IN_DEVICE_PIXELS,
+            self.column * TILE_WIDTH_IN_DEVICE_PIXELS,
+            self.row * TILE_HEIGHT_IN_DEVICE_PIXELS,
+            TILE_WIDTH_IN_DEVICE_PIXELS,
+            TILE_HEIGHT_IN_DEVICE_PIXELS,
         )
     }
+}
+
+/// `part_of_cell` with the border its tile holds around it.
+pub const fn with_tile_border(part_of_cell: IntRect) -> IntRect {
+    let border = TILE_BORDER_IN_DEVICE_PIXELS;
+    part_of_cell.inflated_edges(border, border, border, border)
 }
 
 impl Ord for TileCoord {
@@ -150,14 +159,6 @@ impl CellRange {
             && (self.first_column..=self.last_column).contains(&coord.column)
     }
 
-    pub fn contains_range(self, other: Self) -> bool {
-        other.is_empty()
-            || (self.first_row <= other.first_row
-                && other.last_row <= self.last_row
-                && self.first_column <= other.first_column
-                && other.last_column <= self.last_column)
-    }
-
     pub fn intersected(self, other: Self) -> Self {
         let intersection = Self {
             first_row: self.first_row.max(other.first_row),
@@ -177,24 +178,6 @@ impl CellRange {
         (self.first_row..=self.last_row)
             .flat_map(move |row| columns.clone().map(move |column| TileCoord::new(column, row)))
     }
-}
-
-/// The cells that `rect` reaches into, row by row. A caller bounds `rect` first, since a rect far larger than the
-/// viewport reaches into a great many cells; to find what a map holds within a rect of any size, it uses
-/// `entries_within` or `for_each_entry_within`.
-pub fn tile_coords_touching(rect: IntRect) -> impl Iterator<Item = TileCoord> {
-    CellRange::touched_by(rect).coords()
-}
-
-/// Whether content within `rect` reaches too many cells to be followed into each of them, and is taken to reach every
-/// cell it can instead.
-pub fn reaches_too_many_cells_to_follow_one_by_one(rect: IntRect) -> bool {
-    tile_count_touching(rect) > MAXIMUM_CELLS_CONTENT_IS_FOLLOWED_INTO_ONE_BY_ONE
-}
-
-/// How many cells `rect` reaches into.
-pub fn tile_count_touching(rect: IntRect) -> u64 {
-    CellRange::touched_by(rect).cell_count()
 }
 
 // A map is looked up row by row where the range has no more rows than the map has entries, and walked whole otherwise,
@@ -249,12 +232,13 @@ mod tests {
 
     #[test]
     fn a_rect_touches_the_cells_it_reaches_into_row_by_row() {
-        let coords: Vec<TileCoord> = tile_coords_touching(IntRect::new(
-            TILE_SIZE_IN_DEVICE_PIXELS - 6,
+        let coords: Vec<TileCoord> = CellRange::touched_by(IntRect::new(
+            TILE_WIDTH_IN_DEVICE_PIXELS - 6,
             10,
-            TILE_SIZE_IN_DEVICE_PIXELS + 44,
-            TILE_SIZE_IN_DEVICE_PIXELS - 6,
+            TILE_WIDTH_IN_DEVICE_PIXELS + 44,
+            TILE_HEIGHT_IN_DEVICE_PIXELS - 6,
         ))
+        .coords()
         .collect();
         assert_eq!(
             coords,
@@ -271,26 +255,28 @@ mod tests {
 
     #[test]
     fn a_rect_ending_on_a_cell_edge_does_not_touch_the_next_cell() {
-        let coords: Vec<TileCoord> = tile_coords_touching(IntRect::new(
+        let coords: Vec<TileCoord> = CellRange::touched_by(IntRect::new(
             0,
             0,
-            TILE_SIZE_IN_DEVICE_PIXELS,
-            2 * TILE_SIZE_IN_DEVICE_PIXELS,
+            TILE_WIDTH_IN_DEVICE_PIXELS,
+            2 * TILE_HEIGHT_IN_DEVICE_PIXELS,
         ))
+        .coords()
         .collect();
         assert_eq!(coords, [TileCoord::new(0, 0), TileCoord::new(0, 1)]);
     }
 
     #[test]
     fn cells_left_of_and_above_the_origin_have_negative_coords() {
-        let coords: Vec<TileCoord> =
-            tile_coords_touching(IntRect::new(-1, -TILE_SIZE_IN_DEVICE_PIXELS - 1, 2, 1)).collect();
+        let coords: Vec<TileCoord> = CellRange::touched_by(IntRect::new(-1, -TILE_HEIGHT_IN_DEVICE_PIXELS - 1, 2, 1))
+            .coords()
+            .collect();
         assert_eq!(coords, [TileCoord::new(-1, -2), TileCoord::new(0, -2)]);
     }
 
     #[test]
     fn an_empty_rect_touches_no_cell() {
-        assert_eq!(tile_coords_touching(IntRect::new(10, 10, 0, 20)).count(), 0);
+        assert_eq!(CellRange::touched_by(IntRect::new(10, 10, 0, 20)).coords().count(), 0);
         assert!(CellRange::touched_by(IntRect::new(10, 10, 0, 20)).is_empty());
         assert_eq!(CellRange::default(), CellRange::NONE);
     }
@@ -306,8 +292,8 @@ mod tests {
             CellRange::touched_by(IntRect::new(
                 0,
                 0,
-                2 * TILE_SIZE_IN_DEVICE_PIXELS,
-                2 * TILE_SIZE_IN_DEVICE_PIXELS,
+                2 * TILE_WIDTH_IN_DEVICE_PIXELS,
+                2 * TILE_HEIGHT_IN_DEVICE_PIXELS,
             )),
             CellRange::around(TileCoord::new(0, 0), 3),
             CellRange::around(TileCoord::new(4, 4), 1 << 20),
@@ -336,15 +322,15 @@ mod tests {
         assert_eq!(window.cell_count(), 25);
         assert!(window.contains(TileCoord::new(8, -6)) && window.contains(TileCoord::new(12, -2)));
         assert!(!window.contains(TileCoord::new(13, -4)));
-        assert!(window.contains_range(CellRange::around(TileCoord::new(11, -3), 1)));
-        assert!(!window.contains_range(CellRange::around(TileCoord::new(12, -4), 1)));
+        assert!(window.holds_every_cell_of(CellRange::around(TileCoord::new(11, -3), 1)));
+        assert!(!window.holds_every_cell_of(CellRange::around(TileCoord::new(12, -4), 1)));
         assert_eq!(
             window.intersected(CellRange::around(TileCoord::new(13, -4), 1)),
             CellRange::touched_by(IntRect::new(
-                12 * TILE_SIZE_IN_DEVICE_PIXELS,
-                -5 * TILE_SIZE_IN_DEVICE_PIXELS,
-                TILE_SIZE_IN_DEVICE_PIXELS,
-                3 * TILE_SIZE_IN_DEVICE_PIXELS
+                12 * TILE_WIDTH_IN_DEVICE_PIXELS,
+                -5 * TILE_HEIGHT_IN_DEVICE_PIXELS,
+                TILE_WIDTH_IN_DEVICE_PIXELS,
+                3 * TILE_HEIGHT_IN_DEVICE_PIXELS
             ))
         );
         assert_eq!(

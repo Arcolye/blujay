@@ -9,7 +9,7 @@ use core::ops::Deref;
 use core::ptr::NonNull;
 use std::collections::VecDeque;
 
-use libjs_runtime_macros::Trace;
+use libgc_api::Trace;
 
 use crate::bytecode::executable::Executable;
 use crate::gc::class::{Finalize, GcCell, define_cell};
@@ -155,10 +155,6 @@ impl AsyncGenerator {
 
     pub fn pending_completion_type(&self) -> CompletionType {
         self.pending_completion_type.get()
-    }
-
-    pub fn set_pending_completion_type(&self, completion_type: CompletionType) {
-        self.pending_completion_type.set(completion_type);
     }
 
     pub fn clear_pending_completion(&self) {

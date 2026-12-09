@@ -3594,7 +3594,7 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
             connect(tab, &Tab::title_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
             connect(tab, &Tab::favicon_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
             connect(tab, &Tab::audio_state_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
-            connect(tab, &Tab::microphone_in_use_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
+            connect(tab, &Tab::capture_in_use_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
             connect(tab, &Tab::loaded, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
 
             if (tab == m_tab_under_overlay)
@@ -3632,7 +3632,7 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         connect(tab, &Tab::title_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
         connect(tab, &Tab::favicon_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
         connect(tab, &Tab::audio_state_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
-        connect(tab, &Tab::microphone_in_use_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
+        connect(tab, &Tab::capture_in_use_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
         connect(tab, &Tab::loaded, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
 
         auto i = m_window.tab_index(tab);

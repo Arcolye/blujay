@@ -68,6 +68,8 @@ void SourceBufferProcessor::execute(Command& command)
     command.visit(
         [&](Commands::SetParser& set_parser) {
             m_parser = move(set_parser.parser);
+            if (m_demuxer != nullptr)
+                m_demuxer->set_container_id(m_parser->container_id());
         },
         [&](Commands::BufferAppend& buffer_append) {
             // https://w3c.github.io/media-source/#dom-sourcebuffer-appendbuffer
@@ -474,6 +476,7 @@ SourceBufferProcessor::InitializationSegmentOutcome SourceBufferProcessor::initi
         all_tracks.extend(m_parser->video_tracks());
         all_tracks.extend(m_parser->text_tracks());
         auto demuxer = make_ref_counted<SourceBufferDemuxer>(all_tracks);
+        demuxer->set_container_id(m_parser->container_id());
         m_demuxer = demuxer;
 
         auto build_tracks = [&](Vector<Media::Track> const& tracks) {
@@ -538,7 +541,20 @@ void SourceBufferProcessor::run_coded_frame_processing(Vector<DemuxedCodedFrame>
         //    frame's duration in seconds.
         auto frame_duration = frame.duration();
 
-        // FIXME: 3. If mode equals "sequence" and group start timestamp is set, then run the following steps:
+        // 3. If mode equals "sequence" and [[group start timestamp]] is set, then run the following steps:
+        if (m_mode == AppendMode::Sequence && m_group_start_timestamp.has_value()) {
+            // 1. Set timestampOffset equal to [[group start timestamp]] minus presentation timestamp.
+            m_timestamp_offset = m_group_start_timestamp.value() - presentation_timestamp;
+
+            // 2. Set [[group end timestamp]] equal to [[group start timestamp]].
+            m_group_end_timestamp = m_group_start_timestamp.value();
+
+            // 3. Set the need random access point flag on all track buffers to true.
+            set_need_random_access_point_flag_on_all_track_buffers(true);
+
+            // 4. Unset [[group start timestamp]].
+            m_group_start_timestamp.clear();
+        }
 
         // 4. If timestampOffset is not 0, then run the following steps:
         if (!m_timestamp_offset.is_zero()) {
@@ -1030,6 +1046,7 @@ ErrorOr<void> encode(Encoder& encoder, Media::MediaSourceExtensions::PublishedSt
     TRY(encoder.encode(state.buffered_bytes));
     TRY(encoder.encode(state.capacity_bytes));
     TRY(encoder.encode(state.evictable_bytes));
+    TRY(encoder.encode(state.evictable_bytes_position));
     return {};
 }
 
@@ -1056,6 +1073,7 @@ ErrorOr<Media::MediaSourceExtensions::PublishedState> decode(Decoder& decoder)
     state.buffered_bytes = TRY(decoder.decode<u64>());
     state.capacity_bytes = TRY(decoder.decode<u64>());
     state.evictable_bytes = TRY(decoder.decode<u64>());
+    state.evictable_bytes_position = TRY(decoder.decode<AK::Duration>());
     return state;
 }
 

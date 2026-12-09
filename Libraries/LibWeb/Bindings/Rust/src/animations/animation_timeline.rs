@@ -9,7 +9,8 @@
 use core::ffi::c_void;
 use core::ptr::NonNull;
 
-use libjs_rust::api::{Gc, Object, Trace, Visitor, Vm};
+use libjs_rust::api::{Gc, Trace, Visitor, Vm};
+use libjs_rust::api::{ThrowCompletionOr, Value};
 use libweb_rust::web_animations::{TimelineInterfaceKind, TimelineRecordRef};
 
 use super::animation_playback_event::time_value_as_css_numberish;
@@ -17,22 +18,16 @@ use super::document_timeline::DocumentTimeline;
 use super::scroll_timeline::ScrollTimeline;
 use super::view_timeline::ViewTimeline;
 use crate::bindings::conversions::CppInterface;
+use crate::bindings::dom_node::wrap_wrappable;
 use core::ops::Deref;
-
-use libjs_rust::api::{ThrowCompletionOr, Value};
 
 use crate::bindings::conversions::ToJs;
 use crate::bindings::interface::{
-    Inherits, Interface, Ref, Wrappable, allocate, cell_from_abi, cell_if_abi, cell_into_abi,
+    Inherits, Interface, InterfaceCell, Ref, Wrappable, allocate, cell_if_abi, cell_into_abi,
 };
 use crate::bindings::{CallContext, WebIdlResult};
 use crate::css::css_numeric_value::CSSNumberish;
 use crate::internals::internal_animation_timeline::InternalAnimationTimeline;
-
-unsafe extern "C" {
-    fn web_animation_wrap_element(realm: *mut c_void, element: *mut c_void) -> *mut c_void;
-    fn web_animation_element_of_wrapper(wrapper: *mut c_void) -> *mut c_void;
-}
 
 // https://drafts.csswg.org/web-animations-2/#the-animationtimeline-interface
 pub(crate) struct AnimationTimeline {
@@ -42,7 +37,7 @@ pub(crate) struct AnimationTimeline {
 // SAFETY: Visits the cells of the host that the record names: the document the timeline is associated with, and the
 //         element a scroll timeline finds its scroller from.
 unsafe impl Trace for AnimationTimeline {
-    fn trace(&self, visitor: &mut Visitor) {
+    fn trace<'c>(&'c self, visitor: &mut Visitor<'c>) {
         self.record.for_each_host_cell(|cell| {
             // SAFETY: The record names live cells of the host, which this keeps alive.
             visitor.visit(unsafe { Gc::from_non_null(cell) });
@@ -104,7 +99,7 @@ pub(crate) fn did_create_timeline(cell: *mut c_void) {
 pub(crate) fn timeline_object_of_record(vm: &Vm, record: &TimelineRecordRef) -> AnyAnimationTimeline {
     if let Some(cell) = record.object_cell() {
         // SAFETY: The object cell of a record is the live cell of its object.
-        return unsafe { timeline_object(cell.as_ptr()) };
+        return unsafe { timeline_object(InterfaceCell::from_raw(cell.as_ptr())) };
     }
     let timeline = AnimationTimeline::new(record.clone());
     let cell = match record.kind() {
@@ -117,7 +112,7 @@ pub(crate) fn timeline_object_of_record(vm: &Vm, record: &TimelineRecordRef) -> 
     };
     did_create_timeline(cell);
     // SAFETY: The cell is that of the new object.
-    unsafe { timeline_object(cell) }
+    unsafe { timeline_object(InterfaceCell::from_raw(cell)) }
 }
 
 /// The part as an AnimationTimeline of the timeline whose cell the host names.
@@ -155,23 +150,19 @@ pub(crate) unsafe fn timeline_of_cell<'a>(cell: *mut c_void) -> Option<&'a Anima
 
 /// The wrapper of the host's `DOM::Element` in the realm of the call.
 pub(crate) fn element_wrapper(cx: &CallContext, element: NonNull<c_void>) -> CppInterface {
-    // SAFETY: The realm is live, and the element is a live element.
-    let wrapper = unsafe { web_animation_wrap_element(cx.realm().as_ptr().cast(), element.as_ptr()) };
-    let wrapper = NonNull::new(wrapper.cast::<Object>()).expect("LibWeb returns the wrapper of the element");
-    // SAFETY: LibWeb returns a live wrapper of an Element.
-    unsafe { CppInterface::from_wrapper(Gc::from_non_null(wrapper)) }
+    // SAFETY: The element is a live element.
+    let wrapper = unsafe { wrap_wrappable(cx, element) };
+    // SAFETY: The wrapper is a live wrapper of an Element.
+    unsafe { CppInterface::from_wrapper(wrapper) }
 }
 
 /// The host's `DOM::Element` of a wrapper of an Element.
 pub(crate) fn element_of_wrapper(element: CppInterface) -> NonNull<c_void> {
-    // SAFETY: The wrapper is that of a live Element.
-    NonNull::new(unsafe { web_animation_element_of_wrapper(element.wrapper().as_ptr().cast()) })
-        .expect("a wrapper of an Element wraps an element")
+    element.cell_ptr()
 }
 
 /// An object script sees of a timeline, of the interface that inherits from AnimationTimeline it is of.
 #[derive(Clone, Copy, PartialEq, Trace)]
-#[gc(crate = libjs_rust)]
 #[allow(clippy::enum_variant_names, reason = "the variants have the interfaces’ names")]
 pub(crate) enum AnyAnimationTimeline {
     AnimationTimeline(Ref<AnimationTimeline>),
@@ -208,25 +199,18 @@ impl ToJs for AnyAnimationTimeline {
 }
 
 /// The object of the timeline whose cell the host names.
-///
-/// # Safety
-///
-/// `cell` must be the live cell of a timeline.
-pub(crate) unsafe fn timeline_object(cell: *mut c_void) -> AnyAnimationTimeline {
-    // SAFETY: Guaranteed by the caller.
-    unsafe {
-        if let Some(object) = cell_if_abi::<DocumentTimeline>(cell) {
-            return AnyAnimationTimeline::DocumentTimeline(object);
-        }
-        if let Some(object) = cell_if_abi::<ViewTimeline>(cell) {
-            return AnyAnimationTimeline::ViewTimeline(object);
-        }
-        if let Some(object) = cell_if_abi::<ScrollTimeline>(cell) {
-            return AnyAnimationTimeline::ScrollTimeline(object);
-        }
-        if let Some(object) = cell_if_abi::<InternalAnimationTimeline>(cell) {
-            return AnyAnimationTimeline::InternalAnimationTimeline(object);
-        }
-        AnyAnimationTimeline::AnimationTimeline(cell_from_abi::<AnimationTimeline>(cell))
+pub(crate) fn timeline_object(cell: &InterfaceCell) -> AnyAnimationTimeline {
+    if let Some(object) = cell.object_if::<DocumentTimeline>() {
+        return AnyAnimationTimeline::DocumentTimeline(object);
     }
+    if let Some(object) = cell.object_if::<ViewTimeline>() {
+        return AnyAnimationTimeline::ViewTimeline(object);
+    }
+    if let Some(object) = cell.object_if::<ScrollTimeline>() {
+        return AnyAnimationTimeline::ScrollTimeline(object);
+    }
+    if let Some(object) = cell.object_if::<InternalAnimationTimeline>() {
+        return AnyAnimationTimeline::InternalAnimationTimeline(object);
+    }
+    AnyAnimationTimeline::AnimationTimeline(cell.object::<AnimationTimeline>())
 }

@@ -19,6 +19,7 @@ else()
     set(js_jit_default OFF)
 endif()
 option(ENABLE_JS_JIT "Enable the optimizing JIT for JavaScript" ${js_jit_default})
+option(ENABLE_VAAPI "Decode video through VA-API on Linux, which needs libva's headers to build" ON)
 
 set(LADYBIRD_CACHE_DIR "${PROJECT_BINARY_DIR}/../caches" CACHE PATH "Location of shared cache of downloaded files")
 option(ENABLE_NETWORK_DOWNLOADS "Allow downloads of required files. If OFF, required files must already be present in LADYBIRD_CACHE_DIR" ON)
@@ -52,11 +53,12 @@ option(LADYBIRD_BASELINE_CPU_TARGET "Use a common CPU baseline for portable bina
 
 set(LADYBIRD_VERSION "" CACHE STRING "Version of a release, such as 2026.46.0")
 set(LADYBIRD_BROWSER_VERSION "${PROJECT_VERSION}")
+
+# Development builds have a bundle identifier of their own, so that macOS does not take them for copies of the release.
+set(LADYBIRD_BUNDLE_IDENTIFIER "org.ladybird.Ladybird.Development")
 if (NOT LADYBIRD_VERSION STREQUAL "")
-    if (NOT LADYBIRD_VERSION MATCHES "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")
-        message(FATAL_ERROR "LADYBIRD_VERSION must be three integers, such as 2026.46.0: ${LADYBIRD_VERSION}")
-    endif()
     set(LADYBIRD_BROWSER_VERSION "${LADYBIRD_VERSION}")
+    set(LADYBIRD_BUNDLE_IDENTIFIER "org.ladybird.Ladybird")
 endif()
 
 # The stage of development that releases are in, if any, such as Alpha or Beta.

@@ -159,6 +159,24 @@ fn gradient_paint_transform(
     transform.values[4] = -mapped_bounding_box.x;
     transform.values[5] = -mapped_bounding_box.y;
     transform = multiply_affine(transform, paint_context.paint_transform);
+    // https://svgwg.org/svg2-draft/pservers.html#LinearGradientElementGradientUnitsAttribute
+    // If gradientUnits="objectBoundingBox", the user coordinate system for attributes 'x1', 'y1', 'x2' and 'y2' is
+    // established using the bounding box of the element to which the gradient is applied (see Object bounding box
+    // units) and then applying the transform specified by attribute 'gradientTransform'.
+    if gradient.description.units_are_object_bounding_box {
+        let bounding_box = paint_context.object_bounding_box;
+        transform = multiply_affine(
+            transform,
+            affine([
+                bounding_box.width,
+                0.0,
+                0.0,
+                bounding_box.height,
+                bounding_box.x,
+                bounding_box.y,
+            ]),
+        );
+    }
     if gradient.description.gradient_transform.has_value {
         transform = multiply_affine(transform, gradient.description.gradient_transform.value);
     }
@@ -168,14 +186,18 @@ fn gradient_paint_transform(
     }
 }
 
-fn gradient_paint_style(gradient: &PublishedSvgGradient, paint_context: &SvgPaintContext) -> PaintStyle {
+fn gradient_paint_style(gradient: &PublishedSvgGradient, paint_context: &SvgPaintContext) -> Option<PaintStyle> {
     let description = &gradient.description;
+    // https://svgwg.org/svg2-draft/coords.html#ObjectBoundingBoxUnits
+    // When the geometry of the applicable element has no width or height and objectBoundingBox is specified, then the
+    // given effect (e.g., a gradient or a filter) will be ignored.
     let bounding_box = paint_context.object_bounding_box;
+    if description.units_are_object_bounding_box && (bounding_box.width <= 0.0 || bounding_box.height <= 0.0) {
+        return None;
+    }
     let viewport = paint_context.viewport;
-    let point_in_bounding_box = |x: f32, y: f32| libgfx_rust::FloatPoint {
-        x: bounding_box.x + x * bounding_box.width,
-        y: bounding_box.y + y * bounding_box.height,
-    };
+    // NB: In bounding box units, the points and radii stay in the unit square, which the transform maps onto the box.
+    let point_in_bounding_box = |x: f32, y: f32| libgfx_rust::FloatPoint { x, y };
     let point_in_user_space =
         |x: crate::layout::svg_formatting_context::FfiSvgNumberPercentage,
          y: crate::layout::svg_formatting_context::FfiSvgNumberPercentage| {
@@ -197,9 +219,9 @@ fn gradient_paint_style(gradient: &PublishedSvgGradient, paint_context: &SvgPain
             let (start_center, start_radius, end_center, end_radius) = if description.units_are_object_bounding_box {
                 (
                     point_in_bounding_box(description.fx.value, description.fy.value),
-                    description.fr.value * bounding_box.width,
+                    description.fr.value,
                     point_in_bounding_box(description.cx.value, description.cy.value),
-                    description.r.value * bounding_box.width,
+                    description.r.value,
                 )
             } else {
                 (
@@ -209,7 +231,7 @@ fn gradient_paint_style(gradient: &PublishedSvgGradient, paint_context: &SvgPain
                     description.r.resolve_relative_to(viewport.width),
                 )
             };
-            PaintStyle::RadialGradient {
+            Some(PaintStyle::RadialGradient {
                 gradient_transform,
                 spread_method,
                 color_space,
@@ -218,7 +240,7 @@ fn gradient_paint_style(gradient: &PublishedSvgGradient, paint_context: &SvgPain
                 start_radius,
                 end_center,
                 end_radius,
-            }
+            })
         }
         FfiSvgGradientKind::Linear => {
             let (start_point, end_point) = if description.units_are_object_bounding_box {
@@ -232,14 +254,14 @@ fn gradient_paint_style(gradient: &PublishedSvgGradient, paint_context: &SvgPain
                     point_in_user_space(description.x2, description.y2),
                 )
             };
-            PaintStyle::LinearGradient {
+            Some(PaintStyle::LinearGradient {
                 gradient_transform,
                 spread_method,
                 color_space,
                 color_stops,
                 start_point,
                 end_point,
-            }
+            })
         }
     }
 }
@@ -297,19 +319,9 @@ fn pattern_paint_style<O: Observer>(
             height: 1.0,
         };
     }
-    let device_scale = recorder.inputs.device_pixels_per_css_pixel as f32;
     let mut recorded_to_surface = AffineTransform::identity().scaled(content_scale.width, content_scale.height);
-    if !description.has_view_box {
-        let mut content_to_tile_transform = AffineTransform::identity();
-        if description.content_units_are_object_bounding_box {
-            content_to_tile_transform = AffineTransform::identity()
-                .translated(bounding_box.x * device_scale, bounding_box.y * device_scale)
-                .scaled(bounding_box.width, bounding_box.height);
-        }
-        recorded_to_surface = multiply_affine(
-            recorded_to_surface.translated(-tile_rect.x, -tile_rect.y),
-            content_to_tile_transform,
-        );
+    if !description.has_view_box && description.content_units_are_object_bounding_box {
+        recorded_to_surface = recorded_to_surface.scaled(bounding_box.width, bounding_box.height);
     }
     let tile_content_transform = affine_to_matrix(recorded_to_surface);
     let mut pattern_transform = crate::painting::display_list::commands::OptionalAffineTransform::default();
@@ -374,7 +386,7 @@ fn paint_server_style<O: Observer>(
     };
     let published = recorder.source.published_svg_paint_server(paintable, kind)?;
     match &*published {
-        PublishedSvgPaintServer::Gradient(gradient) => Some(gradient_paint_style(gradient, paint_context)),
+        PublishedSvgPaintServer::Gradient(gradient) => gradient_paint_style(gradient, paint_context),
         PublishedSvgPaintServer::Pattern(pattern) => pattern_paint_style(recorder, pattern, paint_context),
         PublishedSvgPaintServer::None => None,
     }
@@ -500,6 +512,37 @@ fn svg_content_force_dark_role(source: &impl PaintRead, paintable: NodeSlotId) -
     }
 }
 
+/// The box that a paint server on `paintable`, whose own geometry is `geometry`, maps its object bounding box units onto.
+fn paint_server_object_bounding_box(
+    source: &impl PaintRead,
+    paintable: NodeSlotId,
+    geometry: &crate::layout::svg_formatting_context::SvgGeometry,
+) -> FloatRect {
+    // https://svgwg.org/svg2-draft/text.html#ObjectBoundingBoxUnitsTextObjects
+    // When one of these facilities is applied to text and keyword 'objectBoundingBox' is used (see Object bounding box
+    // units) to specify a graphical effect relative to the "object bounding box", then the object bounding box units
+    // are computed relative to the entire 'text' element in all cases, even when different effects are applied to
+    // different 'tspan' or 'textPath' elements within the same 'text' element.
+    // NB: The layout of a <text> lays out every element inside it again, so a change to the <text>'s box records the
+    //     elements that paint with it again too.
+    let mut text = paintable;
+    while let Some(parent) = source.node_parent_if_live(text)
+        && matches!(
+            source.node_kind_if_live(parent),
+            Some(NodeKind::SVGTextBox | NodeKind::SVGTextPathBox)
+        )
+    {
+        text = parent;
+    }
+    if text == paintable {
+        return geometry.object_bounding_box;
+    }
+    crate::painting::paintable_geometry::committed_svg_geometry(source, text)
+        .map_or(geometry.object_bounding_box, |text_geometry| {
+            text_geometry.object_bounding_box
+        })
+}
+
 fn paint_path_parts<O: Observer>(
     recorder: &mut PaintRecorder<'_, O>,
     paintable: NodeSlotId,
@@ -598,13 +641,14 @@ fn paint_path_parts<O: Observer>(
 
     let geometry =
         crate::painting::paintable_geometry::committed_svg_geometry(recorder.source, paintable).unwrap_or_default();
+    let object_bounding_box = paint_server_object_bounding_box(recorder.source, paintable, &geometry);
     for (path, path_bounding_box, color_glyph_runs) in &parts {
         // NB: A paint server is placed from the bounding box of the path it paints, so each part is painted with its
         //     own.
         let paint_context = SvgPaintContext {
             viewport: geometry.viewport_user_rect,
             path_bounding_box: *path_bounding_box,
-            object_bounding_box: geometry.object_bounding_box,
+            object_bounding_box,
             paint_transform: affine(paint_transform),
             content_scale: recorder.own_accumulated_2d_scale(paintable),
         };

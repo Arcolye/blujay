@@ -360,22 +360,6 @@ pub(crate) struct AnimationKeyframes {
 }
 
 impl AnimationKeyframes {
-    /// The row of the names, packed into one buffer of code units with a length each, the way an
-    /// element's animation names arrive, and the host's keyframe set for each.
-    pub(crate) fn row(name_lengths: &[u32], name_units: &[u16], keyframe_sets: Vec<Arc<KeyframeSet>>) -> KeyframesRow {
-        debug_assert_eq!(name_lengths.len(), keyframe_sets.len());
-        let mut offset = 0;
-        name_lengths
-            .iter()
-            .zip(keyframe_sets)
-            .map(|(&length, set)| {
-                let units = &name_units[offset..offset + length as usize];
-                offset += length as usize;
-                (Box::from(units), set)
-            })
-            .collect()
-    }
-
     /// Replaces one scope's row. An empty row gives the scope's row up.
     pub(crate) fn set(&mut self, tree_scope: TreeScopeID, row: KeyframesRow) {
         if row.is_empty() {
@@ -601,6 +585,14 @@ impl CompactEffectTiming {
         samples: AnimationTimelineSamples<'_>,
     ) -> Option<Option<f64>> {
         self.key_with(easing, samples, timing::EndpointInclusiveActiveInterval::No)
+    }
+
+    /// Whether the effect is past its active interval with its timeline at `samples` and no longer contributes a value,
+    /// or none where the samples do not move its timeline.
+    #[must_use]
+    pub(crate) fn has_ended_at(&self, samples: AnimationTimelineSamples<'_>) -> Option<bool> {
+        let (_, resolved) = self.resolve_at(samples, timing::EndpointInclusiveActiveInterval::No)?;
+        Some(resolved.phase == timing::AnimationEffectPhase::After && !timing::is_in_effect(&resolved))
     }
 
     /// https://drafts.csswg.org/web-animations-1/#commit-computed-styles
@@ -965,13 +957,11 @@ mod tests {
     }
 
     fn publish(keyframes: &mut AnimationKeyframes, scope: u32, rows: &[(&str, &Arc<KeyframeSet>)]) {
-        let lengths: Vec<u32> = rows
+        let row = rows
             .iter()
-            .map(|(name, _)| name.encode_utf16().count() as u32)
+            .map(|&(name, set)| (name.encode_utf16().collect(), set.clone()))
             .collect();
-        let units: Vec<u16> = rows.iter().flat_map(|(name, _)| name.encode_utf16()).collect();
-        let sets = rows.iter().map(|&(_, set)| set.clone()).collect();
-        keyframes.set(TreeScopeID(scope), AnimationKeyframes::row(&lengths, &units, sets));
+        keyframes.set(TreeScopeID(scope), row);
     }
 
     fn resolve(

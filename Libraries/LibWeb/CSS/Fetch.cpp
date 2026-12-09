@@ -136,8 +136,9 @@ static RefPtr<Fetch::Infrastructure::Request> fetch_a_style_resource_impl(StyleR
             request->set_initiator_type(Fetch::Infrastructure::Request::InitiatorType::CSS);
     } else {
         // AD-HOC: If the resource is not associated with a stylesheet, we must still set an initiator type in order
-        //         for this resource to be observable through a PerformanceObserver. WPT relies on this.
-        request->set_initiator_type(Fetch::Infrastructure::Request::InitiatorType::Script);
+        //         for this resource to be observable through a PerformanceObserver. WPT relies on this. Chrome and
+        //         Firefox report such a resource, for example one from a style attribute, as initiated by CSS.
+        request->set_initiator_type(Fetch::Infrastructure::Request::InitiatorType::CSS);
     }
 
     // 9. Fetch req, with processresponseconsumebody set to processResponse.
@@ -157,7 +158,7 @@ GC::Ptr<Fetch::Infrastructure::FetchController> fetch_a_style_resource(StyleReso
     Fetch::Infrastructure::FetchAlgorithms::Input fetch_algorithms_input { Fetch::Engine::BodyIntent::ConsumeForCallback };
     fetch_algorithms_input.process_response_consume_body = process_response;
 
-    return Fetch::Fetching::fetch(environment_settings.realm(), *request, Fetch::Infrastructure::FetchAlgorithms::create(move(fetch_algorithms_input)));
+    return Fetch::Fetching::fetch(environment_settings, *request, Fetch::Infrastructure::FetchAlgorithms::create(move(fetch_algorithms_input)));
 }
 
 // https://drafts.csswg.org/css-images-4/#fetch-an-external-image-for-a-stylesheet

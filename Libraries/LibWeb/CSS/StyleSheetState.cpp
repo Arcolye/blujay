@@ -196,11 +196,6 @@ CSSRuleList const& StyleSheetState::rules() const
     return *m_rules;
 }
 
-GC::Ptr<CSSRule const> StyleSheetState::owner_rule() const
-{
-    return m_owner_import ? &m_owner_import->cssom_rule() : nullptr;
-}
-
 GC::Ptr<CSSRule> StyleSheetState::owner_rule()
 {
     return m_owner_import ? &m_owner_import->cssom_rule() : nullptr;
@@ -284,12 +279,14 @@ void StyleSheetState::rule_inserted(RustRule const& rule)
     // OPTIMIZATION: A style rule or a keyframes rule arriving in a style element's own sheet changes only which
     //               rules the scope holds, so dropping the rule cache is enough. Anything else can change what
     //               the sheet as a whole contributes, which is what invalidate_owners() re-reads.
+    // OPTIMIZATION: A style rule that holds no rule defines nothing the rule cache of a scope collects, so the cache
+    //               stands. A page that makes its style rules as it runs inserts one such rule after another.
     auto style_element_sheet = !constructed() && owner_node() && owner_node()->is_html_style_element();
     auto rule_type = rule.type();
-    if (style_element_sheet && (rule_type == CSSRule::Type::Keyframes || rule_type == CSSRule::Type::Style))
-        invalidate_rule_cache_for_style_sheet_owners(*this);
-    else
+    if (!style_element_sheet || (rule_type != CSSRule::Type::Keyframes && rule_type != CSSRule::Type::Style))
         invalidate_owners();
+    else if (!rule.is_style_rule_without_child_rules())
+        invalidate_rule_cache_for_style_sheet_owners(*this);
 
     synchronize_fonts_after_rule_change();
 }
@@ -313,17 +310,17 @@ void StyleSheetState::remove_rule(u32 index)
 }
 
 // https://drafts.csswg.org/cssom/#dom-cssstylesheet-replace
-GC::Ref<WebIDL::Promise> StyleSheetState::replace(Utf16String text)
+// NB: The bindings create the promise in the realm of the call, which is that of the world of the caller.
+void StyleSheetState::replace(Utf16String text, GC::Ref<WebIDL::Promise> promise)
 {
     // NB: The bindings rejected a sheet that is not constructed, or whose modification is disallowed. A constructed
     //     sheet remembers the document whose realm created it.
     VERIFY(constructed());
     VERIFY(!disallow_modification());
-    auto& realm = HTML::relevant_realm(*constructor_document());
-    auto promise = WebIDL::create_promise_for(*constructor_document());
+    auto& settings_object = constructor_document()->relevant_settings_object();
     set_disallow_modification(true);
-    Platform::EventLoopPlugin::the().deferred_invoke(GC::create_function(realm.heap(), GC::captures(GC::Ref { cssom_sheet() }, realm, move(text), GC::Root(promise)), [](auto& sheet, auto& realm, auto& text, auto& promise) {
-        HTML::TemporaryExecutionContext execution_context { realm, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+    Platform::EventLoopPlugin::the().deferred_invoke(GC::create_function(settings_object.heap(), GC::captures(GC::Ref { cssom_sheet() }, settings_object, move(text), GC::Root(promise)), [](auto& sheet, auto& settings_object, auto& text, auto& promise) {
+        HTML::TemporaryExecutionContext execution_context { settings_object, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
         auto& state = sheet->state();
 
         // 1. Let rules be the result of running parse a stylesheet’s contents from text.
@@ -336,9 +333,8 @@ GC::Ref<WebIDL::Promise> StyleSheetState::replace(Utf16String text)
 
         // 4. Unset sheet’s disallow modification flag.
         state.set_disallow_modification(false);
-        WebIDL::resolve_promise(*promise, css_style_sheet(realm, state));
+        WebIDL::resolve_promise(*promise, sheet);
     }));
-    return promise;
 }
 
 // https://drafts.csswg.org/cssom/#synchronously-replace-the-rules-of-a-cssstylesheet

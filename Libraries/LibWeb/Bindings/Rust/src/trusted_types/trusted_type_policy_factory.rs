@@ -13,8 +13,10 @@ use core::ffi::c_void;
 use ak::Utf16String;
 use libjs_rust::api::{Gc, Object, Realm, Trace, Utf16View, Value, Vm, utf16_formatted};
 
+use crate::bindings::cpp_cell::{LentCppCell, cpp_class};
+use crate::bindings::environment_settings_object::CppEnvironmentSettingsObject;
 use crate::bindings::global_object::relevant_global_object;
-use crate::bindings::interface::{Ref, Wrappable, allocate, cell_from_abi, cell_into_abi, implementation_if_wrapper};
+use crate::bindings::interface::{InterfaceCell, Ref, Wrappable, allocate, cell_into_abi, implementation_if_wrapper};
 use crate::bindings::{CallContext, Exception, WebIdlResult};
 use crate::html::global_event_handlers::is_event_handler_content_attribute;
 use crate::trusted_types::require_trusted_types_for_directive::should_trusted_type_policy_creation_be_blocked_by_content_security_policy;
@@ -32,7 +34,6 @@ const XLINK_NAMESPACE: &str = "http://www.w3.org/1999/xlink";
 
 /// https://w3c.github.io/trusted-types/dist/spec/#trustedtypepolicyfactory
 #[derive(Trace)]
-#[gc(crate = libjs_rust)]
 pub(crate) struct TrustedTypePolicyFactory {
     realm: Gc<Realm>,
 
@@ -373,32 +374,23 @@ pub(crate) fn get_trusted_type_data_for_attribute(
     })
 }
 
-/// A new TrustedTypePolicyFactory for the global object of the realm.
-///
-/// # Safety
-///
-/// `vm` must be the live VM, and `realm` the live realm of a Window or a WorkerGlobalScope.
+/// A new TrustedTypePolicyFactory for the global object of the settings object.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn web_rust_trusted_types_create_trusted_type_policy_factory(
-    vm: *mut c_void,
-    realm: *mut c_void,
+pub extern "C" fn web_rust_trusted_types_create_trusted_type_policy_factory(
+    settings_object: &LentCppCell<cpp_class::EnvironmentSettingsObject>,
 ) -> *mut c_void {
-    // SAFETY: The caller passes the live VM and a live realm.
-    let (vm, realm) = unsafe { crate::bindings::interface::realm_arguments(vm, realm) };
+    let vm = settings_object.vm();
+    let realm = CppEnvironmentSettingsObject::from_lent(settings_object).realm();
     cell_into_abi(TrustedTypePolicyFactory::create(vm, realm))
 }
 
 /// The factory's default policy, or null.
-///
-/// # Safety
-///
-/// `factory` must be the live cell of a TrustedTypePolicyFactory.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn web_rust_trusted_types_trusted_type_policy_factory_default_policy(
-    factory: *mut c_void,
+pub extern "C" fn web_rust_trusted_types_trusted_type_policy_factory_default_policy(
+    factory: &InterfaceCell,
 ) -> *mut c_void {
-    // SAFETY: The caller passes a live cell.
-    unsafe { cell_from_abi::<TrustedTypePolicyFactory>(factory) }
+    factory
+        .object::<TrustedTypePolicyFactory>()
         .default_policy_value()
         .map_or(core::ptr::null_mut(), cell_into_abi)
 }

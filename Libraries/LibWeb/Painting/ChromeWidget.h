@@ -49,7 +49,6 @@ public:
     ChromeWidgetRegistry();
     ~ChromeWidgetRegistry();
 
-    RefPtr<ResizeHandle> resize_handle(Compositing::RustFFI::NodeSlotId) const;
     NonnullRefPtr<ResizeHandle> get_or_create_resize_handle(Layout::NodeArena&, Compositing::RustFFI::NodeSlotId);
     void drop_widgets_for_slot(Compositing::RustFFI::NodeSlotId);
     void clear();
@@ -67,6 +66,8 @@ public:
     virtual MouseAction handle_pointer_event(Utf16FlyString const& type, unsigned button, CSSPixelPoint visual_viewport_position) = 0;
 
     virtual Optional<CSS::CursorPredefined> cursor() const { return {}; }
+
+    void visit_edges(GC::Cell::Visitor& visitor) const { m_arena->visit_edges(visitor); }
 
 protected:
     ChromeWidget(Layout::NodeArena&, Compositing::RustFFI::NodeSlotId);

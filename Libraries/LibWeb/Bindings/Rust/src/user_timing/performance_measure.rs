@@ -11,6 +11,7 @@ use ak::Utf16String;
 use libjs_rust::api::{Trace, Value, Vm};
 
 use crate::bindings::interface::{Inherits, Ref, Wrappable, allocate};
+use crate::bindings::world_value::value_for_world_of_call;
 use crate::bindings::{CallContext, WebIdlResult};
 use crate::performance_timeline::performance_entry::{AnyPerformanceEntry, PerformanceEntry};
 
@@ -31,7 +32,6 @@ pub(crate) enum DOMStringOrDouble {
 
 /// https://w3c.github.io/user-timing/#performancemeasure
 #[derive(Trace)]
-#[gc(crate = libjs_rust)]
 pub(crate) struct PerformanceMeasure {
     entry: PerformanceEntry,
     /// https://w3c.github.io/user-timing/#dom-performancemeasure-detail
@@ -48,9 +48,10 @@ impl Inherits<PerformanceEntry> for PerformanceMeasure {
 
 impl PerformanceMeasure {
     // https://w3c.github.io/user-timing/#dom-performancemeasure-detail
-    pub(crate) fn detail(&self, _: &mut CallContext) -> WebIdlResult<Value> {
-        // NB: The detail was structured-cloned when this entry was created, so it is returned as is.
-        Ok(self.detail)
+    pub(crate) fn detail(&self, cx: &mut CallContext) -> WebIdlResult<Value> {
+        // NB: The detail was structured-cloned when this entry was created, so it is returned as is to script of the
+        //     world of its realm.
+        Ok(value_for_world_of_call(cx, self.detail))
     }
 }
 

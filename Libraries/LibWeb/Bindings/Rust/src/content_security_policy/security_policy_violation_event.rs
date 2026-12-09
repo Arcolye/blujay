@@ -10,12 +10,13 @@
 use core::ffi::c_void;
 use core::ptr::NonNull;
 
-use ak::{Utf16FlyString, Utf16String};
-use libjs_rust::api::{Gc, Realm, Trace, Vm};
+use ak::Utf16String;
+use libjs_rust::api::{Trace, Vm};
 
 use crate::bindings::conversions::UsvString;
-use crate::bindings::event_target::CppEvent;
-use crate::bindings::interface::{Ref, Wrappable, allocate, realm_arguments};
+use crate::bindings::event_target::{CppEvent, current_high_resolution_time};
+use crate::bindings::interface::{Ref, Wrappable, allocate};
+use crate::bindings::lent_string::LentUtf16FlyString;
 use crate::bindings::{CallContext, WebIdlResult};
 use crate::dom::event::EventInit;
 
@@ -81,7 +82,6 @@ struct SecurityPolicyViolationEventAttributes {
 
 // https://w3c.github.io/webappsec-csp/#securitypolicyviolationevent
 #[derive(Trace)]
-#[gc(crate = libjs_rust)]
 pub(crate) struct SecurityPolicyViolationEvent {
     event: CppEvent,
     #[gc(untraced)]
@@ -97,12 +97,12 @@ impl Wrappable for SecurityPolicyViolationEvent {
 impl SecurityPolicyViolationEvent {
     pub(crate) fn create(
         vm: &Vm,
-        realm: Gc<Realm>,
+        time_stamp: f64,
         event_name: &Utf16String,
         event_init: SecurityPolicyViolationEventInit,
     ) -> Ref<SecurityPolicyViolationEvent> {
-        let event = CppEvent::create_for_owner(
-            realm,
+        let event = CppEvent::create_for_owner_at(
+            time_stamp,
             event_name,
             event_init.parent.bubbles,
             event_init.parent.cancelable,
@@ -134,7 +134,12 @@ impl SecurityPolicyViolationEvent {
         r#type: Utf16String,
         event_init_dict: SecurityPolicyViolationEventInit,
     ) -> WebIdlResult<Ref<SecurityPolicyViolationEvent>> {
-        Ok(Self::create(cx.vm(), cx.realm(), &r#type, event_init_dict))
+        Ok(Self::create(
+            cx.vm(),
+            current_high_resolution_time(cx.realm()),
+            &r#type,
+            event_init_dict,
+        ))
     }
 
     pub(crate) fn event(&self) -> &CppEvent {
@@ -190,20 +195,18 @@ impl SecurityPolicyViolationEvent {
     }
 }
 
-/// The Event of a new SecurityPolicyViolationEvent in the realm, for the implementation to fire.
+/// The Event of a new SecurityPolicyViolationEvent, for the implementation to fire.
 ///
 /// # Safety
 ///
-/// The VM and the realm must be live. The type and the strings of the dictionary are lent for the call.
+/// The type and the strings of the dictionary are lent for the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn web_rust_security_policy_violation_event_create(
-    vm: *mut c_void,
-    realm: *mut c_void,
-    r#type: usize,
+    time_stamp: f64,
+    r#type: LentUtf16FlyString<'_>,
     event_init: &FfiSecurityPolicyViolationEventInit,
 ) -> *mut c_void {
-    // SAFETY: The caller passes the live VM and a live realm.
-    let (vm, realm) = unsafe { realm_arguments(vm, realm) };
+    let vm = Vm::of_this_thread();
     // SAFETY: The caller lends each string for the call.
     let string = |raw| unsafe { Utf16String::from_raw_borrowed(raw) };
     let usv_string = |raw| UsvString::from_utf16_string(&string(raw));
@@ -226,9 +229,8 @@ pub unsafe extern "C" fn web_rust_security_policy_violation_event_create(
         line_number: event_init.line_number,
         column_number: event_init.column_number,
     };
-    // SAFETY: The caller lends the type for the call.
-    let r#type: Utf16String = unsafe { Utf16FlyString::from_raw_borrowed(r#type) }.into();
-    SecurityPolicyViolationEvent::create(vm, realm, &r#type, event_init)
+    let r#type: Utf16String = r#type.to_utf16_fly_string().into();
+    SecurityPolicyViolationEvent::create(vm, time_stamp, &r#type, event_init)
         .event()
         .as_ptr()
 }

@@ -128,7 +128,7 @@ impl SharedLonghands {
 }
 
 impl<'a> ViewLonghands<'a> {
-    pub(super) fn of_record(record: &'a super::pipeline::Record) -> Self {
+    pub(crate) fn of_record(record: &'a super::pipeline::Record) -> Self {
         Self(record)
     }
 
@@ -1263,6 +1263,9 @@ impl ComputedGroupSets {
 
     /// The nodes whose element or pseudo-element style depends on viewport metrics.
     pub(super) fn viewport_dependent_nodes(&self) -> Vec<u32> {
+        if self.installed.holds_no_records_depending_on_viewport_metrics() {
+            return Vec::new();
+        }
         let installed_depends_on_viewport = |installed: InstalledRecordID| {
             self.installed
                 .get(installed)

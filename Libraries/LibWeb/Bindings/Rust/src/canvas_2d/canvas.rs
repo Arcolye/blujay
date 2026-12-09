@@ -10,18 +10,23 @@
 
 use core::ffi::c_void;
 use core::ptr::NonNull;
+use std::sync::Arc;
 
 use ak::Utf16String;
 use libcompositing_rust::display_list::canvas_2d_recorder::ColorSpace;
-use libcompositing_rust::filter_bytes::FfiFilterFunction;
-use libgfx_rust::font::FontCascadeListHandle;
+use libcompositing_rust::filter_bytes::{FfiFilterFunction, filter_functions_graph};
+use libgfx_rust::filter::Filter;
+use libgfx_rust::font::FrozenFontList;
 use libgfx_rust::image_frame::ImageFrameHandle;
 use libgfx_rust::{Color, IntSize};
-use libjs_rust::api::{Gc, Object, Realm};
+use libjs_rust::api::{Gc, Realm};
 
 use super::drawing_state::{CanvasColor, DrawingState};
 use super::host::{CompositorTransport, TransportAbi, VideoFrameHold};
 use crate::bindings::conversions::CppInterface;
+use crate::bindings::cpp_cell::vm_of_cell;
+use crate::bindings::environment_settings_object::CppEnvironmentSettingsObject;
+use crate::bindings::wrapper::wrap_wrappable_in_realm;
 use crate::html::canvas_text_drawing_styles::{
     CanvasFontKerning, CanvasFontStretch, CanvasFontVariantCaps, CanvasTextRendering,
 };
@@ -31,8 +36,7 @@ unsafe extern "C" {
     fn web_canvas_2d_canvas_did_change_content(canvas_host: *mut c_void);
     fn web_canvas_2d_canvas_did_create_backing_storage(canvas_host: *mut c_void);
     fn web_canvas_2d_canvas_create_transport(canvas_host: *mut c_void, out_transport: *mut TransportAbi) -> bool;
-    fn web_canvas_2d_canvas_wrapper(canvas: *mut c_void, canvas_is_offscreen: bool, realm: *mut c_void) -> *mut c_void;
-    fn web_canvas_2d_canvas_relevant_realm(canvas_host: *mut c_void) -> *mut c_void;
+    fn web_canvas_2d_canvas_relevant_settings_object(canvas_host: *mut c_void) -> *mut c_void;
     fn web_canvas_2d_canvas_font_environment_generation(canvas_host: *mut c_void) -> u64;
     fn web_canvas_2d_canvas_directionality_is_rtl(canvas: *mut c_void, canvas_is_offscreen: bool) -> bool;
     fn web_canvas_2d_canvas_resolve_font(
@@ -61,6 +65,14 @@ unsafe extern "C" {
         font: FontMetricsSource,
         functions: *mut c_void,
         append_function: unsafe extern "C" fn(*mut c_void, *const FfiFilterFunction),
+        append_reference: unsafe extern "C" fn(*mut c_void, *const c_void),
+    ) -> bool;
+    fn web_canvas_2d_canvas_resolve_filter_reference(
+        canvas_host: *mut c_void,
+        reference: *const c_void,
+        sink: *mut c_void,
+        origin_clean: *mut bool,
+        primitives_used: *mut usize,
     ) -> bool;
     fn web_canvas_2d_parse_color(color: usize) -> *const c_void;
     fn web_canvas_2d_parse_length(length: usize, out_serialized: *mut usize) -> *const c_void;
@@ -75,35 +87,34 @@ unsafe extern "C" {
     ) -> *mut c_void;
 
     fn web_canvas_2d_check_usability_of_image(
-        source_wrapper: *mut c_void,
+        source: *mut c_void,
         source_kind: CanvasImageSourceKind,
         out_message: *mut usize,
     ) -> u8;
     fn web_canvas_2d_image_source_size(
-        source_wrapper: *mut c_void,
+        source: *mut c_void,
         source_kind: CanvasImageSourceKind,
         default_width: i32,
         default_height: i32,
         out_width: *mut i32,
         out_height: *mut i32,
     );
-    fn web_canvas_2d_image_is_not_origin_clean(source_wrapper: *mut c_void, source_kind: CanvasImageSourceKind)
-    -> bool;
+    fn web_canvas_2d_image_is_not_origin_clean(source: *mut c_void, source_kind: CanvasImageSourceKind) -> bool;
     fn web_canvas_2d_image_source_canvas_id(
-        source_wrapper: *mut c_void,
+        source: *mut c_void,
         source_kind: CanvasImageSourceKind,
         out_canvas_id: *mut u64,
         out_source_is_2d: *mut bool,
     ) -> bool;
     fn web_canvas_2d_image_source_frame(
-        source_wrapper: *mut c_void,
+        source: *mut c_void,
         source_kind: CanvasImageSourceKind,
         raster_width: i32,
         raster_height: i32,
         out_rasterized: *mut bool,
     ) -> *mut c_void;
-    fn web_canvas_2d_capture_video_frame(source_wrapper: *mut c_void, out_frame: *mut CapturedVideoFrameAbi) -> bool;
-    fn web_canvas_2d_video_transport(source_wrapper: *mut c_void, out_transport: *mut TransportAbi) -> bool;
+    fn web_canvas_2d_capture_video_frame(source: *mut c_void, out_frame: *mut CapturedVideoFrameAbi) -> bool;
+    fn web_canvas_2d_video_transport(source: *mut c_void, out_transport: *mut TransportAbi) -> bool;
 }
 
 /// What a CSS value of a context is resolved with besides its canvas: the font of the context, if it has one yet.
@@ -121,7 +132,7 @@ impl FontMetricsSource {
     pub(crate) fn of(font: Option<&ResolvedFont>) -> Self {
         match font {
             Some(font) => Self {
-                cascade: font.cascade.as_raw(),
+                cascade: Arc::as_ptr(&font.cascade).cast(),
                 font_size: font.font_size,
             },
             None => Self {
@@ -169,11 +180,23 @@ impl FontSelection {
 /// what the font attribute returns.
 #[derive(Clone)]
 pub(crate) struct ResolvedFont {
-    pub(crate) cascade: FontCascadeListHandle,
+    pub(crate) cascade: Arc<FrozenFontList>,
     pub(crate) environment_generation: u64,
     /// The computed size of the font in pixels, unrounded, which lengths relative to it scale.
     pub(crate) font_size: f64,
     pub(crate) serialized: Utf16String,
+}
+
+/// A filter-list entry, with CSS function lengths resolved at assignment time.
+pub(crate) enum CanvasFilterOperation {
+    Function(FfiFilterFunction),
+    Reference(StyleValue),
+}
+
+pub(crate) struct ResolvedCanvasFilter {
+    pub(crate) bytes: Option<Vec<u8>>,
+    pub(crate) image_frames: Vec<ImageFrameHandle>,
+    pub(crate) origin_clean: bool,
 }
 
 /// A CSS::StyleValue of LibWeb, one reference to which the value owns.
@@ -270,18 +293,21 @@ impl Canvas {
     }
 
     pub(crate) fn wrapper(self, realm: Gc<Realm>) -> CppInterface {
-        let wrapper =
-            unsafe { web_canvas_2d_canvas_wrapper(self.cell.as_ptr(), self.is_offscreen, realm.as_ptr().cast()) };
-        let wrapper = NonNull::new(wrapper.cast::<Object>()).expect("LibWeb returns the wrapper of the canvas");
-        // SAFETY: LibWeb returns a live wrapper of an HTMLCanvasElement or an OffscreenCanvas.
-        unsafe { CppInterface::from_wrapper(Gc::from_non_null(wrapper)) }
+        // SAFETY: The realm is live.
+        let vm = unsafe { vm_of_cell(realm.as_ptr().cast()) };
+        // SAFETY: The canvas, an HTMLCanvasElement or an OffscreenCanvas, is a live Bindings::Wrappable.
+        let wrapper = unsafe { wrap_wrappable_in_realm(vm, realm, self.cell) };
+        // SAFETY: The wrapper is a live wrapper of an HTMLCanvasElement or an OffscreenCanvas.
+        unsafe { CppInterface::from_wrapper(wrapper) }
     }
 
-    /// The realm of the relevant global object of the canvas, once that global object has a wrapper.
+    /// The realm of the relevant settings object of the canvas.
     pub(crate) fn relevant_realm(self) -> Option<Gc<Realm>> {
-        let realm = unsafe { web_canvas_2d_canvas_relevant_realm(self.host.as_ptr()) };
-        // SAFETY: LibWeb returns a live realm, or null.
-        NonNull::new(realm.cast::<Realm>()).map(|realm| unsafe { Gc::from_non_null(realm) })
+        // SAFETY: LibWeb returns the live relevant settings object of the canvas.
+        let settings_object = unsafe {
+            CppEnvironmentSettingsObject::from_raw(web_canvas_2d_canvas_relevant_settings_object(self.host.as_ptr()))
+        };
+        Some(settings_object.realm())
     }
 
     /// The generation of the fonts that the canvas can use, which changes when a font loads.
@@ -317,7 +343,7 @@ impl Canvas {
         }
         Some(ResolvedFont {
             // SAFETY: LibWeb hands over a reference to the cascade.
-            cascade: unsafe { FontCascadeListHandle::adopt(resolved.cascade) },
+            cascade: unsafe { Arc::from_raw(resolved.cascade.cast()) },
             environment_generation: resolved.environment_generation,
             font_size: resolved.font_size,
             // SAFETY: LibWeb hands over the string.
@@ -352,12 +378,27 @@ impl Canvas {
         unsafe { web_canvas_2d_canvas_resolve_length(self.host.as_ptr(), length.0.as_ptr(), font) }
     }
 
-    /// The functions of a <filter-value-list>, with their lengths and colors resolved against the canvas, unless the
-    /// value is not one.
-    pub(crate) fn parse_filter(self, filter: &Utf16String, font: FontMetricsSource) -> Option<Vec<FfiFilterFunction>> {
+    /// The entries of a <filter-value-list>, with CSS function lengths and colors resolved against the canvas.
+    pub(crate) fn parse_filter(
+        self,
+        filter: &Utf16String,
+        font: FontMetricsSource,
+    ) -> Option<Vec<CanvasFilterOperation>> {
         unsafe extern "C" fn append_function(functions: *mut c_void, function: *const FfiFilterFunction) {
             // SAFETY: The functions are the vector below, and LibWeb lends the function for the call.
-            unsafe { (*functions.cast::<Vec<FfiFilterFunction>>()).push(*function) };
+            unsafe {
+                (*functions.cast::<Vec<CanvasFilterOperation>>()).push(CanvasFilterOperation::Function(*function));
+            };
+        }
+        unsafe extern "C" fn append_reference(functions: *mut c_void, reference: *const c_void) {
+            // SAFETY: LibWeb lends a non-null style value; retain it for the drawing state.
+            let reference = unsafe {
+                web_canvas_2d_style_value_ref(reference);
+                StyleValue::adopt(reference).expect("a filter reference is non-null")
+            };
+            unsafe {
+                (*functions.cast::<Vec<CanvasFilterOperation>>()).push(CanvasFilterOperation::Reference(reference));
+            };
         }
         let mut functions = Vec::new();
         let is_filter = unsafe {
@@ -367,9 +408,49 @@ impl Canvas {
                 font,
                 (&raw mut functions).cast(),
                 append_function,
+                append_reference,
             )
         };
         is_filter.then_some(functions)
+    }
+
+    pub(crate) fn resolve_filter(
+        self,
+        operations: &[CanvasFilterOperation],
+        size: IntSize,
+    ) -> Option<ResolvedCanvasFilter> {
+        let mut filters = Vec::with_capacity(operations.len());
+        let mut image_frames = Vec::new();
+        let mut origin_clean = true;
+        let mut primitives_used = 0usize;
+        for operation in operations {
+            match operation {
+                CanvasFilterOperation::Function(function) => filters.push(Filter::from(*function)),
+                CanvasFilterOperation::Reference(reference) => {
+                    let (filter, frames) = libweb_rust::build_canvas_filter(size, |sink| {
+                        // SAFETY: The host and reference are live, and the publisher lends its sink for this call.
+                        unsafe {
+                            web_canvas_2d_canvas_resolve_filter_reference(
+                                self.host.as_ptr(),
+                                reference.0.as_ptr(),
+                                sink,
+                                &raw mut origin_clean,
+                                &raw mut primitives_used,
+                            )
+                        }
+                    })?;
+                    filters.extend(filter);
+                    image_frames.extend(frames);
+                }
+            }
+        }
+        Some(ResolvedCanvasFilter {
+            // A reference can nest deeper than the one level a CSS function takes, so the composed graph can go past the
+            // depth the Compositor accepts. Such a graph draws with no filtering, like a list that's too long.
+            bytes: filter_functions_graph(filters).and_then(|filter| filter.serialize_within_maximum_depth()),
+            image_frames,
+            origin_clean,
+        })
     }
 }
 
@@ -415,7 +496,7 @@ impl CanvasImageSourceKind {
     pub(crate) fn check_usability(self, source: CppInterface) -> Usability {
         let mut message = 0;
         let usability =
-            unsafe { web_canvas_2d_check_usability_of_image(source.wrapper().as_ptr().cast(), self, &raw mut message) };
+            unsafe { web_canvas_2d_check_usability_of_image(source.cell_ptr().as_ptr(), self, &raw mut message) };
         match usability {
             USABILITY_GOOD => Usability::Good,
             USABILITY_BAD => Usability::Bad,
@@ -431,7 +512,7 @@ impl CanvasImageSourceKind {
         let (mut width, mut height) = (0, 0);
         unsafe {
             web_canvas_2d_image_source_size(
-                source.wrapper().as_ptr().cast(),
+                source.cell_ptr().as_ptr(),
                 self,
                 default_object_size.width,
                 default_object_size.height,
@@ -444,7 +525,7 @@ impl CanvasImageSourceKind {
 
     /// https://html.spec.whatwg.org/multipage/canvas.html#the-image-argument-is-not-origin-clean
     pub(crate) fn is_not_origin_clean(self, source: CppInterface) -> bool {
-        unsafe { web_canvas_2d_image_is_not_origin_clean(source.wrapper().as_ptr().cast(), self) }
+        unsafe { web_canvas_2d_image_is_not_origin_clean(source.cell_ptr().as_ptr(), self) }
     }
 
     /// The id of the canvas that a canvas or an OffscreenCanvas draws into, readied to be drawn, and whether a 2D
@@ -453,7 +534,7 @@ impl CanvasImageSourceKind {
         let (mut canvas_id, mut source_is_2d) = (0, false);
         let has_id = unsafe {
             web_canvas_2d_image_source_canvas_id(
-                source.wrapper().as_ptr().cast(),
+                source.cell_ptr().as_ptr(),
                 self,
                 &raw mut canvas_id,
                 &raw mut source_is_2d,
@@ -479,7 +560,7 @@ impl CanvasImageSourceKind {
         let mut rasterized = false;
         let frame = unsafe {
             web_canvas_2d_image_source_frame(
-                source.wrapper().as_ptr().cast(),
+                source.cell_ptr().as_ptr(),
                 self,
                 raster_width,
                 raster_height,
@@ -499,7 +580,7 @@ pub(crate) fn capture_video_frame(video: CppInterface) -> Option<CapturedVideoFr
         generation: 0,
     };
     // SAFETY: The wrapper is a live HTMLVideoElement, and LibWeb hands over a reference to the hold.
-    if !unsafe { web_canvas_2d_capture_video_frame(video.wrapper().as_ptr().cast(), &raw mut frame) } {
+    if !unsafe { web_canvas_2d_capture_video_frame(video.cell_ptr().as_ptr(), &raw mut frame) } {
         return None;
     }
     let hold = NonNull::new(frame.hold).expect("LibWeb passes the hold of the frame");
@@ -515,6 +596,6 @@ pub(crate) fn capture_video_frame(video: CppInterface) -> Option<CapturedVideoFr
 pub(crate) fn video_transport(video: CppInterface) -> Option<CompositorTransport> {
     let mut transport = TransportAbi::default();
     // SAFETY: The wrapper is a live HTMLVideoElement, and LibWeb hands over the transport where it answers true.
-    unsafe { web_canvas_2d_video_transport(video.wrapper().as_ptr().cast(), &raw mut transport) }
+    unsafe { web_canvas_2d_video_transport(video.cell_ptr().as_ptr(), &raw mut transport) }
         .then(|| unsafe { CompositorTransport::adopt(transport) })
 }

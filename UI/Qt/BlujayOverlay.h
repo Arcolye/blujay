@@ -333,6 +333,7 @@ private:
     // Inline editor state (new Shelf folder bar + floating in-place rename editor over rows/headers).
     InlineEditKind m_inline_edit_kind { InlineEditKind::None };
     bool m_inline_edit_is_in_place { false };
+    bool m_forwarding_key_event { false };
     QString m_inline_edit_shelf_id;
     Optional<String> m_inline_edit_parent_folder_id;
     Optional<BlujayTabTree::DeskFolderId> m_inline_edit_desk_folder_id;

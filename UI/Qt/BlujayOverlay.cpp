@@ -6029,14 +6029,23 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
     if (!isVisible())
         return false;
 
-    if (!is_overlay_target)
+    if (!is_overlay_target) {
+        // An unaccepted key event from a focused overlay child (e.g. a bare Shift press in a QLineEdit) bubbles up
+        // to m_window. Do not reclaim focus or re-send it back into the overlay, or it will recurse infinitely.
+        auto* focused = QApplication::focusWidget();
+        auto focus_in_overlay = focused && (focused == this || isAncestorOf(focused));
+        if (m_forwarding_key_event || focus_in_overlay)
+            return false;
         reclaim_focus();
+    }
 
     if (is_inline_editing) {
         if (!is_overlay_target) {
             auto* editor = m_inline_edit_is_in_place ? m_in_place_edit : m_inline_edit;
-            if (editor && editor->hasFocus())
+            if (editor && editor->hasFocus()) {
+                TemporaryChange forwarding { m_forwarding_key_event, true };
                 QApplication::sendEvent(editor, &key_event);
+            }
             return true;
         }
         return false;
@@ -6054,6 +6063,7 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
     // While editing the address bar, if focus had slipped outside the overlay on window re-activation,
     // forward printable typing into m_location after reclaiming focus so the first key isn't lost.
     if (!is_overlay_target && m_is_editing && m_location->hasFocus()) {
+        TemporaryChange forwarding { m_forwarding_key_event, true };
         QApplication::sendEvent(m_location, &key_event);
         return true;
     }

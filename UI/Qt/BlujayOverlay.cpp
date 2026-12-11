@@ -2022,7 +2022,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_toast_label->hide();
     m_toast_timer = new QTimer(this);
     m_toast_timer->setSingleShot(true);
-    m_toast_timer->setInterval(1500);
+    m_toast_timer->setInterval(1000);
     connect(m_toast_timer, &QTimer::timeout, this, [this] { hide_toast(); });
 
     apply_theme();
@@ -3234,6 +3234,14 @@ void BlujayOverlay::did_open_background_tab(Tab& tab, Tab* source_tab)
     show_toast(tr("Forked ↴"), anchor);
 }
 
+void BlujayOverlay::did_open_foreground_child_tab(Tab&, Tab& parent)
+{
+    Optional<QPoint> anchor;
+    if (parent.is_loaded())
+        anchor = parent.view().recent_click_position();
+    show_toast(tr("New tab ↗"), anchor);
+}
+
 void BlujayOverlay::did_open_child_tab(Tab& child, Tab& parent)
 {
     m_tab_tree.attach_child(&child, &parent, BlujayTabTree::InsertPosition::First);
@@ -3564,15 +3572,18 @@ void BlujayOverlay::show_toast(QString const& message, Optional<QPoint> anchor)
     auto& view = tab->view();
     m_toast_tab = tab;
 
+    auto view_is_laid_out = view.width() > 100 && view.height() > 100;
+    auto viewport_size = view_is_laid_out ? view.size() : m_window.size();
+
     auto font = m_toast_label->font();
     font.setPixelSize(13);
     font.setWeight(QFont::DemiBold);
     QFontMetrics metrics(font);
-    auto text = metrics.elidedText(message, Qt::ElideMiddle, qMax(100, view.width() / 2));
+    auto text = metrics.elidedText(message, Qt::ElideMiddle, qMax(100, viewport_size.width() / 2));
     static constexpr int horizontal_padding = 18;
     static constexpr int vertical_padding = 8;
     QSize size { metrics.horizontalAdvance(text) + 2 * horizontal_padding, metrics.height() + 2 * vertical_padding };
-    auto position = toast_position_for_viewport(view.size(), size, anchor);
+    auto position = toast_position_for_viewport(viewport_size, size, anchor);
 
     auto device_pixel_ratio = view.devicePixelRatioF();
     QImage image(size * device_pixel_ratio, QImage::Format_ARGB32_Premultiplied);
@@ -3596,13 +3607,13 @@ void BlujayOverlay::show_toast(QString const& message, Optional<QPoint> anchor)
         painter.drawText(QRect { QPoint {}, size }, Qt::AlignCenter, text);
     }
 
-    if (view.show_image_over_page(image, position)) {
+    if (view_is_laid_out && view.show_image_over_page(image, position)) {
         m_toast_is_on_page = true;
     } else {
         m_toast_label->setText(text);
         m_toast_label->adjustSize();
-        auto fallback_position = toast_position_for_viewport(view.size(), m_toast_label->size(), anchor);
-        m_toast_label->move(view.mapTo(&m_window, fallback_position));
+        auto fallback_position = toast_position_for_viewport(viewport_size, m_toast_label->size(), anchor);
+        m_toast_label->move(view_is_laid_out ? view.mapTo(&m_window, fallback_position) : fallback_position);
         view.add_floating_surface(*m_toast_label);
         m_toast_label->show();
         m_toast_label->raise();

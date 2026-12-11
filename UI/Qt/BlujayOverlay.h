@@ -111,6 +111,7 @@ public:
     // A link opened in a new tab behind the current one, as with a middle click or Ctrl+click.
     void did_create_tab(Tab&);
     void did_open_background_tab(Tab&, Tab* source_tab = nullptr);
+    void did_open_foreground_child_tab(Tab&, Tab& parent);
     void did_open_child_tab(Tab& child, Tab& parent);
     void did_duplicate_tab(Tab& duplicate, Tab& source);
     void did_reopen_tab(Tab&, URL::URL const&);

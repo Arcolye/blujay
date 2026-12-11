@@ -39,7 +39,7 @@
 - [x] Get rid of "Hold"? If you want something to stay for a few days to a week, it can stay on the desk. Otherwise move it to the shelf. That's what a shelf is for. Then remove it.
 - [ ] **Desk top-level item limit**: cap the number of top-level items on the Desk so older items naturally fade out as newer tabs push them out of relevance (100?)
 - [x] Position the "forked" pill where where the link (if any) was clicked, not center top.
-- [ ] Similarly, indicate within the page or the cursor styling on hover when an ordinary left-click will open a new page
+- [x] Similarly, indicate within the page or the cursor styling on hover when an ordinary left-click will open a new page *(implemented as a click-anchored "New tab ↗" pill whenever a link opens a foreground child tab, covering both `target="_blank"` and JS `window.open()`)*
 - [x] Need more mouse controls on the overlay: right click context menus, new tab, ...
 - [ ] Togglable content mode (reader mode, zen mode): small local llm finds the primary content in a webpage and renders it simple and large.
 - [x] Export tabs and folders as markdown

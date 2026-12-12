@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <filter id="dark-glow" x="-15%" y="-15%" width="130%" height="130%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="22" result="blur"/>
+      <feFlood flood-color="#58c7e8" flood-opacity="0.48" result="glowColor"/>
+      <feComposite in="glowColor" in2="blur" operator="in" result="glow"/>
+      <feMerge>
+        <feMergeNode in="glow"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <radialGradient id="shell" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(1256 1375) scale(807 984)">
+      <stop offset="0" stop-color="#169a83" stop-opacity="1"/>
+      <stop offset="0.25" stop-color="#1f9899" stop-opacity="1"/>
+      <stop offset="0.51" stop-color="#2197a5" stop-opacity="1"/>
+      <stop offset="0.83" stop-color="#0b638d" stop-opacity="1"/>
+      <stop offset="1" stop-color="#034b88" stop-opacity="1"/>
+    </radialGradient>
+    <radialGradient id="sky" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(1013 834) scale(500 410)">
+      <stop offset="0" stop-color="#0786c1" stop-opacity="1"/>
+      <stop offset="0.55" stop-color="#0c78c1" stop-opacity="0.465"/>
+      <stop offset="1" stop-color="#1470ba" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="shine" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(1174 1143) scale(427 511)">
+      <stop offset="0" stop-color="#42ddd8" stop-opacity="0.754"/>
+      <stop offset="0.55" stop-color="#4bffec" stop-opacity="0.27"/>
+      <stop offset="1" stop-color="#53d9d1" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g filter="url(#dark-glow)">
+    <g transform="translate(-33.8 -40.2) scale(0.533)">
+      <g fill="none" stroke="#000000" stroke-width="76" stroke-linecap="round">
+        <path d="M890 439 L900 545 M534 623 L605 704 M345 1039 H460 M1080 1727 L1078 1607 M1446 1542 L1360 1450 M1638 1171 H1510"/>
+      </g>
+      <g fill="#000000">
+        <circle cx="1318" cy="738" r="293"/>
+        <path d="M1410 486 Q1434 415 1425 377 M1569 647 Q1626 625 1683 627" fill="none" stroke="#000000" stroke-width="41"/>
+        <circle cx="1423" cy="353" r="46"/>
+        <circle cx="1696" cy="627" r="46"/>
+      </g>
+      <ellipse cx="994" cy="1074.5" rx="585" ry="585.5" fill="#000000"/>
+      <path fill="#182458" d="M572 1422 Q735 1313 880 1179 Q747 1347 660 1507 Q611 1469 572 1422Z"/>
+      <path fill="url(#shell)" d="M1133 543 A548.5 549 0 0 0 556 1402 Q831 1219 1120 906 L1297 729 L1339 687 Q1233 591 1133 543 Z M1363 709 Q1460 803 1519 918 A548.5 549 0 0 1 680 1522 Q853 1225 1144 928 L1363 709 Z"/>
+      <path fill="url(#sky)" d="M1133 543 A548.5 549 0 0 0 556 1402 Q831 1219 1120 906 L1297 729 L1339 687 Q1233 591 1133 543 Z M1363 709 Q1460 803 1519 918 A548.5 549 0 0 1 680 1522 Q853 1225 1144 928 L1363 709 Z"/>
+      <path fill="url(#shine)" d="M1133 543 A548.5 549 0 0 0 556 1402 Q831 1219 1120 906 L1297 729 L1339 687 Q1233 591 1133 543 Z M1363 709 Q1460 803 1519 918 A548.5 549 0 0 1 680 1522 Q853 1225 1144 928 L1363 709 Z"/>
+      <g fill="#000000">
+        <ellipse cx="871" cy="643.5" rx="101" ry="64" transform="rotate(-18 871 643.5)"/>
+        <circle cx="824" cy="928" r="103"/>
+        <ellipse cx="552" cy="1042.5" rx="65.5" ry="102"/>
+        <ellipse cx="1207.5" cy="840" rx="120" ry="109" transform="rotate(39 1207.5 840)"/>
+        <ellipse cx="1430" cy="1169.5" rx="66" ry="102" transform="rotate(12 1430 1169.5)"/>
+        <circle cx="1138.5" cy="1217.5" r="103"/>
+        <ellipse cx="1036.5" cy="1503" rx="103" ry="70" transform="rotate(-7 1036.5 1503)"/>
+      </g>
+    </g>
+  </g>
+</svg>

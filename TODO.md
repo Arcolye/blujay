@@ -18,7 +18,7 @@
 - [x] **Downloads** (`j`): opens `about:downloads`, as Ctrl+J does in other browsers (a key rather than a button)
 - [x] **Renaming tabs**: give a tab your own title in the overlay list
 - [ ] Remove irrelevant Ladybird settings
-- [ ] Use SVG from worktree (may need to recreate it from original white background image)
+- [x] Use SVG from worktree (may need to recreate it from original white background image) *(replaced all logo PNGs with pure vector `blujay.svg`, vector freedesktop/macOS AppIcon SVGs, and SVG-rendered PNG sizes)*
 - [x] "Trails" as a term to better convey the reality of "Tabs" was smart, but after 20 years of using the word "Tab" to describe a...tab, well I think we should completely eliminate the word "trail" and stick with the word "tab" in the UI, and in the code to the extent Ladybird uses that term. Also "trail" adds an incongruent metaphor to our Desk & Shelf analogy.
 
 

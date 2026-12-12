@@ -19,7 +19,7 @@ list(TRANSFORM 32x32_ICONS PREPEND "${LADYBIRD_SOURCE_DIR}/Base/res/icons/32x32/
 list(TRANSFORM 48x48_ICONS PREPEND "${LADYBIRD_SOURCE_DIR}/Base/res/icons/48x48/")
 
 set(INTERNAL_RESOURCES
-    blujay.png
+    blujay.svg
     ladybird.css
     utils.js
     WebCompat.json

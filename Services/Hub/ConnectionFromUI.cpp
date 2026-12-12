@@ -1238,7 +1238,7 @@ void ConnectionFromUI::view_get_source(u64 view_id)
 void ConnectionFromUI::view_traverse_the_history_by_delta(u64 view_id, i32 delta)
 {
     if (auto* view = find_view(view_id))
-        view->traverse_the_history_by_delta(delta);
+        view->traverse_the_history_by_delta_with_notification(delta, Web::UIEvents::KeyModifier::Mod_None);
 }
 
 void ConnectionFromUI::view_translate_to(u64 view_id, String target_language)

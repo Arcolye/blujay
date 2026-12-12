@@ -352,6 +352,7 @@ public:
         int delta,
         CheckForCancelation = CheckForCancelation::Yes,
         Function<void()> on_ready = nullptr);
+    void traverse_the_history_by_delta_with_notification(i32 delta, Web::UIEvents::KeyModifier modifiers, bool traverse_immediately = true);
     void traverse_the_history_to_step(
         i32 step,
         CheckForCancelation = CheckForCancelation::Yes,

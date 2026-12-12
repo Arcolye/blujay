@@ -1324,6 +1324,23 @@ void ViewImplementation::traverse_the_history_by_delta(
     traversable().traverse_the_history_by_delta(delta, check_for_cancelation, move(on_ready));
 }
 
+void ViewImplementation::traverse_the_history_by_delta_with_notification(i32 delta, Web::UIEvents::KeyModifier modifiers, bool traverse_immediately)
+{
+    auto const& session_history = traversable().session_history();
+    auto used_steps = session_history.used_steps();
+    auto previous_index = traversable().effective_current_session_history_step_index();
+    auto step_count = used_steps.size();
+    auto committed_index = session_history.current_used_step_index();
+    auto committed_step = committed_index < step_count ? used_steps[committed_index] : session_history.current_step();
+    auto desired_index = static_cast<i64>(previous_index) + delta;
+    bool hit_boundary = step_count == 0 || desired_index < 0 || static_cast<u64>(desired_index) >= step_count;
+    auto target_index = hit_boundary ? previous_index : static_cast<size_t>(desired_index);
+    if (traverse_immediately || !on_keyboard_history_traversal)
+        traverse_the_history_by_delta(delta);
+    if (on_keyboard_history_traversal)
+        on_keyboard_history_traversal(delta, modifiers, target_index, committed_step, hit_boundary);
+}
+
 void ViewImplementation::traverse_the_history_to_step(
     i32 step,
     CheckForCancelation check_for_cancelation,
@@ -1985,9 +2002,9 @@ void ViewImplementation::did_finish_handling_input_event(Badge<WebContentPage>, 
         // NB: The buttons of a locked pointer are all the page's, so its back and forward buttons traverse nothing.
         if (mouse_event->type == Web::MouseEvent::Type::MouseUp && event_result != Web::EventResult::Cancelled && !mouse_event->locked_pointer_movement.has_value()) {
             if (mouse_event->button == Web::UIEvents::MouseButton::Backward)
-                traverse_the_history_by_delta(-1);
+                traverse_the_history_by_delta_with_notification(-1, Web::UIEvents::KeyModifier::Mod_None);
             else if (mouse_event->button == Web::UIEvents::MouseButton::Forward)
-                traverse_the_history_by_delta(1);
+                traverse_the_history_by_delta_with_notification(1, Web::UIEvents::KeyModifier::Mod_None);
         }
         return;
     }
@@ -1997,18 +2014,7 @@ void ViewImplementation::did_finish_handling_input_event(Badge<WebContentPage>, 
 
     if (auto const* key_event = event.get_pointer<Web::KeyEvent>(); key_event && is_history_traversal_key_event(*key_event)) {
         auto delta = key_event->key == Web::UIEvents::KeyCode::Key_Left ? -1 : 1;
-        auto const& session_history = traversable().session_history();
-        auto used_steps = session_history.used_steps();
-        auto previous_index = traversable().effective_current_session_history_step_index();
-        auto step_count = used_steps.size();
-        auto committed_index = session_history.current_used_step_index();
-        auto committed_step = committed_index < step_count ? used_steps[committed_index] : session_history.current_step();
-        auto desired_index = static_cast<i64>(previous_index) + delta;
-        bool hit_boundary = step_count == 0 || desired_index < 0 || static_cast<u64>(desired_index) >= step_count;
-        auto target_index = hit_boundary ? previous_index : static_cast<size_t>(desired_index);
-        traverse_the_history_by_delta(delta);
-        if (on_keyboard_history_traversal)
-            on_keyboard_history_traversal(delta, key_event->modifiers, target_index, committed_step, hit_boundary);
+        traverse_the_history_by_delta_with_notification(delta, key_event->modifiers, false);
         return;
     }
 

@@ -3245,6 +3245,8 @@ void BlujayOverlay::did_open_foreground_child_tab(Tab&, Tab& parent)
 void BlujayOverlay::did_open_child_tab(Tab& child, Tab& parent)
 {
     m_tab_tree.attach_child(&child, &parent, BlujayTabTree::InsertPosition::First);
+    if (auto* trail = m_window.blujay_history_trail())
+        trail->did_open_child_tab(child, parent);
     schedule_persist_tab_tree();
     if (isVisible())
         schedule_rows_refresh();
@@ -3369,6 +3371,13 @@ void BlujayOverlay::restore_tab_tree()
         }
     }
     m_tab_tree.restore_from_session_state(state, tab_for_session_id);
+    if (auto* trail = m_window.blujay_history_trail()) {
+        for (int i = 0; i < m_window.tab_count(); ++i) {
+            auto* tab = m_window.tab_at(i);
+            if (auto* parent = parent_tab_of(tab); tab && parent)
+                trail->did_open_child_tab(*tab, *parent);
+        }
+    }
 }
 
 void BlujayOverlay::schedule_persist_tab_tree()

@@ -25,6 +25,7 @@
 #include <QFontMetrics>
 #include <QKeyEvent>
 #include <QMargins>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
@@ -62,6 +63,8 @@ constexpr int TITLE_TOP_GAP = 8;
 constexpr int SUBTITLE_TOP_GAP = 3;
 
 constexpr int MAX_CACHED_ENTRIES_PER_TAB = 128;
+constexpr int TRANSIENT_HIDE_TIMEOUT_MS = 950;
+constexpr int CLOSE_GATE_TRANSIENT_TIMEOUT_MS = 1600;
 
 QColor with_alpha(QColor color, int alpha)
 {
@@ -87,6 +90,11 @@ QColor resolved_card_surface_color(BlujayOverlayColors const& colors, bool inclu
 QColor resolved_card_border_color(BlujayOverlayColors const& colors)
 {
     return with_alpha(colors.field_border.isValid() ? colors.field_border : QColor(0x55, 0x58, 0x64), colors.is_dark ? 150 : 120);
+}
+
+QColor resolved_close_gate_color(BlujayOverlayColors const& colors)
+{
+    return colors.is_dark ? QColor(0xf7, 0x76, 0x8e) : QColor(0xd9, 0x38, 0x4a);
 }
 
 QString host_label_for_url(QString const& url_string)
@@ -169,6 +177,16 @@ QString subtitle_for_state(BlujayHistoryTrailState const& state, QString const& 
 
     auto index = min(state.current_index, state.nodes.size() - 1);
     auto const& current = state.nodes[index];
+    if (current.kind == BlujayHistoryTrailNodeKind::CloseTabGate) {
+        if (!current.host.isEmpty())
+            return QStringLiteral("Back again for %1").arg(current.host);
+        return QStringLiteral("Back again to close tab");
+    }
+    if (current.kind == BlujayHistoryTrailNodeKind::SourceTab) {
+        if (!current.host.isEmpty() && current.host.compare(displayed_title, Qt::CaseInsensitive) != 0)
+            return QStringLiteral("Closes this tab · %1").arg(current.host);
+        return QStringLiteral("Closes this tab");
+    }
     if (!current.host.isEmpty() && current.host.compare(displayed_title, Qt::CaseInsensitive) != 0)
         return current.host;
     return {};
@@ -277,10 +295,10 @@ BlujayHistoryTrail::BlujayHistoryTrail(BrowserWindow& window)
     , m_window(window)
 {
     m_surface = new SurfaceWidget(&m_window);
-    m_commit_timer.setSingleShot(true);
-    m_commit_timer.setInterval(160);
-    connect(&m_commit_timer, &QTimer::timeout, this, [this] {
-        commit_pending_navigation();
+    m_transient_hide_timer.setSingleShot(true);
+    connect(&m_transient_hide_timer, &QTimer::timeout, this, [this] {
+        if (m_visible && m_active_modifier == Qt::NoModifier)
+            hide();
     });
     apply_theme();
 
@@ -427,9 +445,11 @@ QImage BlujayHistoryTrail::render_trail_image(BlujayHistoryTrailState const& sta
     auto surface_color = resolved_card_surface_color(colors, include_shadow_margin);
     auto border_color = resolved_card_border_color(colors);
     auto accent_color = colors.accent.isValid() ? colors.accent : QColor(0x4c, 0x8d, 0xff);
+    auto close_gate_color = resolved_close_gate_color(colors);
     auto text_color = colors.text.isValid() ? colors.text : QColor(Qt::white);
     auto muted_color = colors.muted_text.isValid() ? colors.muted_text : with_alpha(text_color, 170);
     auto node_surface = colors.field_background.isValid() ? colors.field_background : blend(text_color, surface_color, 0.08);
+    bool in_source_section = current_index < state.current_tab_start_index;
 
     image.fill(include_shadow_margin ? Qt::transparent : surface_color);
 
@@ -512,7 +532,9 @@ QImage BlujayHistoryTrail::render_trail_image(BlujayHistoryTrailState const& sta
         size_t global_index = window.start_index + local;
         qreal x1 = node_centers_x[local] + node_radii[local] + 2.0;
         qreal x2 = node_centers_x[local + 1] - node_radii[local + 1] - 2.0;
-        draw_rail(x1, x2, global_index < current_index);
+        bool is_visited = global_index < current_index
+            && (in_source_section || global_index >= state.current_tab_start_index);
+        draw_rail(x1, x2, is_visited);
     }
 
     // Left end indicator: overflow pill or start dead-end cap.
@@ -520,7 +542,8 @@ QImage BlujayHistoryTrail::render_trail_image(BlujayHistoryTrailState const& sta
     if (window.hidden_left > 0) {
         int pill_w = left_end_width - OVERFLOW_PILL_RAIL_LENGTH;
         QRectF pill_rect(trail_left, trail_y - OVERFLOW_PILL_HEIGHT / 2.0, pill_w, OVERFLOW_PILL_HEIGHT);
-        draw_rail(pill_rect.right() + 2.0, first_node_left - 2.0, true);
+        bool left_rail_visited = in_source_section || window.start_index >= state.current_tab_start_index;
+        draw_rail(pill_rect.right() + 2.0, first_node_left - 2.0, left_rail_visited);
 
         painter.setBrush(with_alpha(node_surface, 230));
         painter.setPen(QPen(with_alpha(border_color, 150), 1.0));
@@ -531,7 +554,8 @@ QImage BlujayHistoryTrail::render_trail_image(BlujayHistoryTrailState const& sta
     } else {
         bool left_bumped = state.hit_boundary && state.last_direction < 0;
         QRectF cap_rect(trail_left, trail_y - END_CAP_HEIGHT / 2.0, END_CAP_WIDTH, END_CAP_HEIGHT);
-        draw_rail(cap_rect.right() + 2.0, first_node_left - 2.0, current_index > 0 || left_bumped);
+        bool left_rail_visited = (in_source_section || state.current_tab_start_index == 0) && (current_index > 0 || left_bumped);
+        draw_rail(cap_rect.right() + 2.0, first_node_left - 2.0, left_rail_visited);
 
         if (left_bumped) {
             painter.setPen(Qt::NoPen);
@@ -586,26 +610,39 @@ QImage BlujayHistoryTrail::render_trail_image(BlujayHistoryTrailState const& sta
         auto const& node = state.nodes[global_index];
         bool is_current = global_index == current_index;
         bool is_forward = global_index > current_index;
+        bool is_close_gate = node.kind == BlujayHistoryTrailNodeKind::CloseTabGate;
+        bool is_dimmed_source = node.kind == BlujayHistoryTrailNodeKind::SourceTab && !in_source_section;
         qreal cx = node_centers_x[local];
         qreal radius = node_radii[local];
         QRectF circle_rect(cx - radius, trail_y - radius, 2.0 * radius, 2.0 * radius);
 
         if (is_current) {
+            auto active_ring_color = is_close_gate ? close_gate_color : accent_color;
             // Soft outer halo ring around the current node.
             painter.setPen(Qt::NoPen);
-            painter.setBrush(with_alpha(accent_color, colors.is_dark ? 48 : 38));
+            painter.setBrush(with_alpha(active_ring_color, colors.is_dark ? 52 : 40));
             painter.drawEllipse(circle_rect.adjusted(-3.5, -3.5, 3.5, 3.5));
 
-            auto active_fill = blend(accent_color, node_surface, 0.14);
+            auto active_fill = blend(active_ring_color, node_surface, is_close_gate ? 0.18 : 0.14);
             painter.setBrush(active_fill);
-            painter.setPen(QPen(accent_color, 2.0));
+            painter.setPen(QPen(active_ring_color, 2.0));
             painter.drawEllipse(circle_rect);
         } else {
-            auto fill = with_alpha(node_surface, is_forward ? 185 : 230);
-            auto stroke = with_alpha(border_color, is_forward ? 95 : 155);
+            auto fill = with_alpha(node_surface, (is_forward || is_dimmed_source) ? 180 : 230);
+            auto stroke = with_alpha(border_color, (is_forward || is_dimmed_source) ? 95 : 155);
             painter.setBrush(fill);
             painter.setPen(QPen(stroke, 1.0));
             painter.drawEllipse(circle_rect);
+        }
+
+        if (is_close_gate) {
+            qreal cross_half = is_current ? 5.5 : 4.2;
+            auto cross_color = is_current ? close_gate_color : with_alpha(muted_color, in_source_section ? 210 : 165);
+            QPen cross_pen(cross_color, is_current ? 2.2 : 1.6, Qt::SolidLine, Qt::RoundCap);
+            painter.setPen(cross_pen);
+            painter.drawLine(QPointF(cx - cross_half, trail_y - cross_half), QPointF(cx + cross_half, trail_y + cross_half));
+            painter.drawLine(QPointF(cx + cross_half, trail_y - cross_half), QPointF(cx - cross_half, trail_y + cross_half));
+            continue;
         }
 
         int icon_size = is_current ? ACTIVE_ICON_SIZE : INACTIVE_ICON_SIZE;
@@ -615,7 +652,9 @@ QImage BlujayHistoryTrail::render_trail_image(BlujayHistoryTrailState const& sta
 
         if (!pixmap.isNull()) {
             painter.save();
-            if (is_forward)
+            if (is_dimmed_source)
+                painter.setOpacity(0.58);
+            else if (is_forward)
                 painter.setOpacity(0.65);
             else if (!is_current)
                 painter.setOpacity(0.88);
@@ -628,7 +667,7 @@ QImage BlujayHistoryTrail::render_trail_image(BlujayHistoryTrailState const& sta
             painter.restore();
         } else {
             painter.setFont(is_current ? active_monogram_font : inactive_monogram_font);
-            painter.setPen(is_current ? accent_color : with_alpha(muted_color, is_forward ? 165 : 225));
+            painter.setPen(is_current ? accent_color : with_alpha(muted_color, (is_forward || is_dimmed_source) ? 155 : 225));
             painter.drawText(circle_rect, Qt::AlignCenter, monogram_for_node(node));
         }
     }
@@ -681,7 +720,7 @@ bool BlujayHistoryTrail::apply_metadata_update_to_state(BlujayHistoryTrailState&
 
     bool changed = false;
     for (auto& node : state.nodes) {
-        if (node.url != url)
+        if (node.kind == BlujayHistoryTrailNodeKind::CloseTabGate || node.url != url)
             continue;
         if (title.has_value() && !title->isEmpty() && *title != url && node.title != *title) {
             node.title = *title;
@@ -693,6 +732,72 @@ bool BlujayHistoryTrail::apply_metadata_update_to_state(BlujayHistoryTrailState&
         }
     }
     return changed;
+}
+
+void BlujayHistoryTrail::apply_initial_position_for_traversal(BlujayHistoryTrailState& state, size_t target_index, int direction, bool hit_boundary)
+{
+    state.last_direction = direction;
+    if (state.nodes.is_empty()) {
+        state.current_index = 0;
+        state.hit_boundary = hit_boundary;
+        return;
+    }
+
+    if (direction < 0 && hit_boundary && state.current_tab_start_index > 0) {
+        state.current_index = state.current_tab_start_index - 1;
+        state.hit_boundary = false;
+        return;
+    }
+
+    state.current_index = min(state.current_tab_start_index + target_index, state.nodes.size() - 1);
+    state.hit_boundary = hit_boundary;
+}
+
+BlujayHistoryTrailTraversalOutcome BlujayHistoryTrail::apply_traversal_while_visible(BlujayHistoryTrailState& state, int direction, size_t target_index, bool hit_boundary, bool modifier_still_held)
+{
+    if (state.nodes.is_empty())
+        return {};
+
+    auto clamped_current = min(state.current_index, state.nodes.size() - 1);
+    auto const& current_node = state.nodes[clamped_current];
+
+    if (current_node.kind == BlujayHistoryTrailNodeKind::CloseTabGate) {
+        if (direction < 0 && clamped_current > 0) {
+            state.current_index = clamped_current - 1;
+            state.last_direction = -1;
+            state.hit_boundary = false;
+            if (!modifier_still_held) {
+                return {
+                    .action = BlujayHistoryTrailTraversalAction::CloseToSource,
+                    .source_step = state.nodes[state.current_index].step,
+                };
+            }
+            return {};
+        }
+        if (direction > 0) {
+            state.last_direction = 1;
+            state.current_index = min(state.current_tab_start_index + target_index, state.nodes.size() - 1);
+            state.hit_boundary = false;
+            return {};
+        }
+    }
+
+    apply_initial_position_for_traversal(state, target_index, direction, hit_boundary);
+    return {};
+}
+
+bool BlujayHistoryTrail::step_state_by_delta(BlujayHistoryTrailState& state, int delta)
+{
+    if (state.nodes.is_empty())
+        return false;
+
+    auto desired = static_cast<i64>(state.current_index) + delta;
+    bool hit_boundary = desired < 0 || static_cast<u64>(desired) >= state.nodes.size();
+    if (!hit_boundary)
+        state.current_index = static_cast<size_t>(desired);
+    state.last_direction = delta < 0 ? -1 : 1;
+    state.hit_boundary = hit_boundary;
+    return !hit_boundary;
 }
 
 void BlujayHistoryTrail::note_tab_url(Tab const& tab, URL::URL const& url)
@@ -788,6 +893,13 @@ void BlujayHistoryTrail::note_tab_load_finished(Tab const& tab)
         present_current_state();
 }
 
+void BlujayHistoryTrail::did_open_child_tab(Tab& child, Tab& source)
+{
+    if (&child == &source)
+        return;
+    m_fork_source_tabs.insert(&child, QPointer<Tab>(&source));
+}
+
 void BlujayHistoryTrail::did_switch_tab(Tab* tab)
 {
     if (m_visible && m_active_tab != tab)
@@ -799,6 +911,13 @@ void BlujayHistoryTrail::did_switch_tab(Tab* tab)
 void BlujayHistoryTrail::did_close_tab(Tab const& tab)
 {
     m_tab_metadata_cache.remove(&tab);
+    m_fork_source_tabs.remove(&tab);
+    for (auto it = m_fork_source_tabs.begin(); it != m_fork_source_tabs.end();) {
+        if (!it.value() || it.value() == &tab)
+            it = m_fork_source_tabs.erase(it);
+        else
+            ++it;
+    }
     if (m_active_tab == &tab)
         hide();
 }
@@ -810,22 +929,70 @@ void BlujayHistoryTrail::did_replace_tab(Tab const& old_tab, Tab& new_tab)
         m_tab_metadata_cache.erase(it);
         m_tab_metadata_cache.insert(&new_tab, AK::move(cached));
     }
+    if (auto it = m_fork_source_tabs.find(&old_tab); it != m_fork_source_tabs.end()) {
+        auto source = it.value();
+        m_fork_source_tabs.erase(it);
+        if (source && source != &new_tab)
+            m_fork_source_tabs.insert(&new_tab, source);
+    }
+    for (auto it = m_fork_source_tabs.begin(); it != m_fork_source_tabs.end(); ++it) {
+        if (it.value() == &old_tab)
+            it.value() = &new_tab;
+    }
     if (m_active_tab == &old_tab)
         hide();
 }
 
-BlujayHistoryTrailState BlujayHistoryTrail::build_trail_state(Tab const& tab, size_t target_index, i32 committed_step, int direction, bool hit_boundary) const
+Tab* BlujayHistoryTrail::live_source_tab_for(Tab const& tab) const
 {
-    BlujayHistoryTrailState state;
-    state.last_direction = direction;
-    state.hit_boundary = hit_boundary;
+    auto it = m_fork_source_tabs.constFind(&tab);
+    if (it == m_fork_source_tabs.constEnd())
+        return nullptr;
+    auto* source = it.value().data();
+    if (!source || source == &tab || m_window.tab_index(source) < 0)
+        return nullptr;
+    return source;
+}
+
+void BlujayHistoryTrail::append_tab_history_nodes(BlujayHistoryTrailState& state, Tab const& tab, BlujayHistoryTrailNodeKind kind, bool include_forward, Optional<i32> current_step) const
+{
+    auto cache_it = m_tab_metadata_cache.constFind(&tab);
+    auto const* tab_cache = cache_it != m_tab_metadata_cache.constEnd() ? &cache_it.value() : nullptr;
+
+    if (!tab.is_loaded()) {
+        auto current_raw_url = tab.url();
+        auto current_url = qstring_from_ak_string(current_raw_url.serialize());
+        auto current_host = host_label_for_url(current_url);
+        QString current_title = tab.title();
+        QIcon current_favicon = tab.favicon();
+
+        if (tab_cache) {
+            if (auto cached = tab_cache->pages.constFind(current_url); cached != tab_cache->pages.constEnd()) {
+                if (current_title.isEmpty() || current_title == current_url)
+                    current_title = cached->title;
+                if (current_favicon.isNull())
+                    current_favicon = cached->favicon;
+            }
+        }
+        if (current_title.isEmpty() || current_title == current_url)
+            current_title = fallback_title_for_url(current_url, current_host);
+
+        state.nodes.append({
+            .kind = kind,
+            .step = current_step,
+            .title = AK::move(current_title),
+            .url = AK::move(current_url),
+            .host = AK::move(current_host),
+            .favicon = AK::move(current_favicon),
+        });
+        return;
+    }
 
     auto const& view = tab.view();
     auto back_items = view.session_history_traversal_menu_items(-1);
-    auto forward_items = view.session_history_traversal_menu_items(1);
-
-    auto cache_it = m_tab_metadata_cache.constFind(&tab);
-    auto const* tab_cache = cache_it != m_tab_metadata_cache.constEnd() ? &cache_it.value() : nullptr;
+    Vector<RemoteView::SessionHistoryTraversalMenuItem> forward_items;
+    if (include_forward)
+        forward_items = view.session_history_traversal_menu_items(1);
 
     auto make_node_from_menu_item = [&](RemoteView::SessionHistoryTraversalMenuItem const& item) -> BlujayHistoryTrailNode {
         auto url = qstring_from_ak_string(item.url);
@@ -852,6 +1019,7 @@ BlujayHistoryTrailState BlujayHistoryTrail::build_trail_state(Tab const& tab, si
             favicon = favicon_from_png(item.favicon_png->bytes(), ACTIVE_ICON_SIZE);
 
         return {
+            .kind = kind,
             .step = item.step,
             .title = AK::move(title),
             .url = AK::move(url),
@@ -860,7 +1028,7 @@ BlujayHistoryTrailState BlujayHistoryTrail::build_trail_state(Tab const& tab, si
         };
     };
 
-    state.nodes.ensure_capacity(back_items.size() + 1 + forward_items.size());
+    state.nodes.ensure_capacity(state.nodes.size() + back_items.size() + 1 + forward_items.size());
 
     // Back items are returned nearest-first, so reverse them for oldest -> newest trail order.
     for (size_t i = back_items.size(); i > 0; --i)
@@ -908,7 +1076,8 @@ BlujayHistoryTrailState BlujayHistoryTrail::build_trail_state(Tab const& tab, si
         current_title = fallback_title_for_url(current_url, current_host);
 
     state.nodes.append({
-        .step = committed_step,
+        .kind = kind,
+        .step = current_step,
         .title = AK::move(current_title),
         .url = AK::move(current_url),
         .host = AK::move(current_host),
@@ -917,11 +1086,42 @@ BlujayHistoryTrailState BlujayHistoryTrail::build_trail_state(Tab const& tab, si
 
     for (auto const& item : forward_items)
         state.nodes.append(make_node_from_menu_item(item));
+}
 
-    if (!state.nodes.is_empty())
-        state.current_index = min(target_index, state.nodes.size() - 1);
+BlujayHistoryTrailState BlujayHistoryTrail::build_trail_state(Tab const& tab, size_t target_index, i32 committed_step, int direction, bool hit_boundary) const
+{
+    BlujayHistoryTrailState state;
 
+    if (auto* source_tab = live_source_tab_for(tab)) {
+        append_tab_history_nodes(state, *source_tab, BlujayHistoryTrailNodeKind::SourceTab, false, {});
+        if (!state.nodes.is_empty()) {
+            auto const& source_current = state.nodes.last();
+            state.nodes.append({
+                .kind = BlujayHistoryTrailNodeKind::CloseTabGate,
+                .step = {},
+                .title = QStringLiteral("Close tab?"),
+                .url = {},
+                .host = source_current.title,
+                .favicon = {},
+            });
+            state.current_tab_start_index = state.nodes.size();
+        }
+    }
+
+    append_tab_history_nodes(state, tab, BlujayHistoryTrailNodeKind::CurrentTab, true, committed_step);
+    apply_initial_position_for_traversal(state, target_index, direction, hit_boundary);
     return state;
+}
+
+void BlujayHistoryTrail::start_transient_hide_timer()
+{
+    int timeout_ms = TRANSIENT_HIDE_TIMEOUT_MS;
+    if (!m_state.nodes.is_empty()) {
+        auto current_index = min(m_state.current_index, m_state.nodes.size() - 1);
+        if (m_state.nodes[current_index].kind == BlujayHistoryTrailNodeKind::CloseTabGate)
+            timeout_ms = CLOSE_GATE_TRANSIENT_TIMEOUT_MS;
+    }
+    m_transient_hide_timer.start(timeout_ms);
 }
 
 void BlujayHistoryTrail::on_keyboard_history_traversal(Tab& tab, i32 delta, Web::UIEvents::KeyModifier modifiers, size_t target_index, i32 committed_step, bool hit_boundary)
@@ -934,27 +1134,57 @@ void BlujayHistoryTrail::on_keyboard_history_traversal(Tab& tab, i32 delta, Web:
     if (m_window.current_tab() != &tab || !tab.is_loaded())
         return;
 
-    auto required_modifier = modifier_for_web_event(modifiers);
-    bool modifier_still_held = (m_held_modifiers & required_modifier) != 0
-        || (QApplication::keyboardModifiers() & required_modifier) != 0;
-    if (!modifier_still_held) {
-        hide();
-        return;
-    }
+    bool has_keyboard_modifier = modifiers != Web::UIEvents::KeyModifier::Mod_None;
+    auto required_modifier = has_keyboard_modifier ? modifier_for_web_event(modifiers) : Qt::NoModifier;
+    bool modifier_still_held = has_keyboard_modifier
+        && ((m_held_modifiers & required_modifier) != 0
+            || (QApplication::keyboardModifiers() & required_modifier) != 0);
 
     int direction = delta < 0 ? -1 : 1;
-    m_active_modifier = required_modifier;
+
+    // Keyboard navigation is deferred until the modifier key is released; if the user already released it
+    // before the IPC returned (a quick tap), execute the single step immediately with no HUD or timer.
+    if (has_keyboard_modifier && !modifier_still_held) {
+        if (m_visible && m_active_tab == &tab && !m_state.nodes.is_empty()) {
+            auto outcome = apply_traversal_while_visible(m_state, direction, target_index, hit_boundary, false);
+            if (outcome.action == BlujayHistoryTrailTraversalAction::CloseToSource) {
+                close_active_tab_to_source(outcome.source_step);
+                return;
+            }
+        }
+        hide();
+        if (!hit_boundary) {
+            auto items = tab.view().session_history_traversal_menu_items(direction);
+            if (!items.is_empty())
+                tab.view().traverse_the_history_to_step(items.first().step);
+        }
+        return;
+    }
 
     // If the trail HUD is already visible for this tab, pure back/forward stepping only moves the active
     // position along the existing trail. Re-querying back/forward items while Hub is mid-commit can briefly
     // disagree with RemoteView's cached URL, so reuse the already-built node list in place.
-    if (m_visible && m_active_tab == &tab && target_index < m_state.nodes.size()) {
-        m_state.current_index = target_index;
-        m_state.last_direction = direction;
-        m_state.hit_boundary = hit_boundary;
-        m_last_dispatched_step = m_state.nodes[target_index].step;
+    if (m_visible && m_active_tab == &tab && !m_state.nodes.is_empty()) {
+        if (has_keyboard_modifier) {
+            // Modifier-held keyboard traversal does not navigate until release, so step relative to the
+            // current HUD selection rather than resetting to Hub's un-moved index.
+            m_active_modifier = required_modifier;
+            m_transient_hide_timer.stop();
+            step_while_visible(direction);
+            return;
+        }
+
+        auto outcome = apply_traversal_while_visible(m_state, direction, target_index, hit_boundary, false);
+        if (outcome.action == BlujayHistoryTrailTraversalAction::CloseToSource) {
+            close_active_tab_to_source(outcome.source_step);
+            return;
+        }
+        auto child_index = min(m_state.current_tab_start_index + target_index, m_state.nodes.size() - 1);
+        if (m_state.nodes[child_index].kind == BlujayHistoryTrailNodeKind::CurrentTab)
+            m_last_dispatched_step = m_state.nodes[child_index].step;
         m_pending_step.clear();
-        m_commit_timer.stop();
+        m_active_modifier = Qt::NoModifier;
+        start_transient_hide_timer();
         present_current_state();
         return;
     }
@@ -969,10 +1199,21 @@ void BlujayHistoryTrail::on_keyboard_history_traversal(Tab& tab, i32 delta, Web:
         return;
     }
 
-    m_last_dispatched_step = m_state.nodes[m_state.current_index].step;
-    m_pending_step.clear();
-    m_commit_timer.stop();
     m_visible = true;
+    if (has_keyboard_modifier) {
+        // Defer actual navigation until the modifier key is released.
+        m_last_dispatched_step = committed_step;
+        auto const& selected_node = m_state.nodes[m_state.current_index];
+        m_pending_step = selected_node.kind == BlujayHistoryTrailNodeKind::CurrentTab ? selected_node.step : OptionalNone {};
+        m_active_modifier = required_modifier;
+        m_transient_hide_timer.stop();
+    } else {
+        auto child_index = min(m_state.current_tab_start_index + target_index, m_state.nodes.size() - 1);
+        m_last_dispatched_step = m_state.nodes[child_index].step;
+        m_pending_step.clear();
+        m_active_modifier = Qt::NoModifier;
+        start_transient_hide_timer();
+    }
     present_current_state();
 }
 
@@ -981,24 +1222,17 @@ void BlujayHistoryTrail::step_while_visible(int delta)
     if (!m_visible || !m_active_tab || !m_active_tab->is_loaded() || m_state.nodes.is_empty())
         return;
 
-    auto desired = static_cast<i64>(m_state.current_index) + delta;
-    bool hit_boundary = desired < 0 || static_cast<u64>(desired) >= m_state.nodes.size();
-    if (!hit_boundary)
-        m_state.current_index = static_cast<size_t>(desired);
-    m_state.last_direction = delta < 0 ? -1 : 1;
-    m_state.hit_boundary = hit_boundary;
-
-    auto target_step = m_state.nodes[m_state.current_index].step;
-    if (!hit_boundary) {
-        m_pending_step = target_step;
-        m_commit_timer.start();
-    }
+    step_state_by_delta(m_state, delta);
+    auto const& node = m_state.nodes[m_state.current_index];
+    if (node.kind == BlujayHistoryTrailNodeKind::CurrentTab)
+        m_pending_step = node.step;
+    else
+        m_pending_step.clear();
     present_current_state();
 }
 
 void BlujayHistoryTrail::commit_pending_navigation()
 {
-    m_commit_timer.stop();
     if (!m_pending_step.has_value() || !m_active_tab || !m_active_tab->is_loaded()) {
         m_pending_step.clear();
         return;
@@ -1011,6 +1245,35 @@ void BlujayHistoryTrail::commit_pending_navigation()
 
     m_last_dispatched_step = target_step;
     m_active_tab->view().traverse_the_history_to_step(target_step);
+}
+
+void BlujayHistoryTrail::close_active_tab_to_source(Optional<i32> source_step)
+{
+    QPointer<Tab> child_tab = m_active_tab;
+    QPointer<Tab> source_tab = child_tab ? live_source_tab_for(*child_tab) : nullptr;
+    hide();
+
+    if (!child_tab || !source_tab || child_tab == source_tab)
+        return;
+
+    int child_index = m_window.tab_index(child_tab);
+    int source_index = m_window.tab_index(source_tab);
+    if (child_index < 0 || source_index < 0)
+        return;
+
+    bool needs_beforeunload = child_tab->is_loaded() && child_tab->view().needs_beforeunload_check();
+    if (!needs_beforeunload) {
+        m_window.activate_tab(source_index);
+        if (source_step.has_value() && source_tab && source_tab->is_loaded())
+            source_tab->view().traverse_the_history_to_step(*source_step);
+        if (child_tab) {
+            if (int updated_child_index = m_window.tab_index(child_tab); updated_child_index >= 0)
+                m_window.request_to_close_tab(updated_child_index);
+        }
+        return;
+    }
+
+    m_window.request_to_close_tab(child_index);
 }
 
 void BlujayHistoryTrail::present_current_state()
@@ -1076,7 +1339,7 @@ void BlujayHistoryTrail::clear_surface()
 
 void BlujayHistoryTrail::hide()
 {
-    m_commit_timer.stop();
+    m_transient_hide_timer.stop();
     m_pending_step.clear();
     m_last_dispatched_step.clear();
     auto tab_to_restore = m_active_tab;
@@ -1113,6 +1376,9 @@ bool BlujayHistoryTrail::eventFilter(QObject* object, QEvent* event)
         return false;
 
     if (type == QEvent::MouseButtonPress) {
+        auto const& mouse_event = static_cast<QMouseEvent const&>(*event);
+        if (mouse_event.button() == Qt::BackButton || mouse_event.button() == Qt::ForwardButton)
+            return false;
         if (m_visible)
             hide();
         return false;
@@ -1127,7 +1393,7 @@ bool BlujayHistoryTrail::eventFilter(QObject* object, QEvent* event)
 
         m_held_modifiers |= key_event.modifiers() & (Qt::ControlModifier | Qt::AltModifier);
 
-        if (m_visible && (key_event.key() == Qt::Key_Left || key_event.key() == Qt::Key_Right)) {
+        if (m_visible && m_active_modifier != Qt::NoModifier && (key_event.key() == Qt::Key_Left || key_event.key() == Qt::Key_Right)) {
             auto modifiers = key_event.modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
             if (modifiers == m_active_modifier) {
                 if (type == QEvent::KeyPress)
@@ -1141,22 +1407,49 @@ bool BlujayHistoryTrail::eventFilter(QObject* object, QEvent* event)
             hide();
             return true;
         }
+
+        if (type == QEvent::KeyPress && m_visible && m_active_modifier == Qt::NoModifier) {
+            bool is_modifier_key = key_event.key() == Qt::Key_Control
+                || key_event.key() == Qt::Key_Alt
+                || key_event.key() == Qt::Key_Shift
+                || key_event.key() == Qt::Key_Meta;
+            bool is_history_key_combo = (key_event.key() == Qt::Key_Left || key_event.key() == Qt::Key_Right)
+                && (key_event.modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) != 0;
+            if (!is_modifier_key && !is_history_key_combo)
+                hide();
+        }
         return false;
     }
 
     if (type == QEvent::KeyRelease) {
+        auto finish_modifier_session = [&] {
+            if (m_state.nodes.is_empty()) {
+                commit_pending_navigation();
+                hide();
+                return;
+            }
+            auto current_index = min(m_state.current_index, m_state.nodes.size() - 1);
+            auto const& current_node = m_state.nodes[current_index];
+            if (current_node.kind == BlujayHistoryTrailNodeKind::SourceTab) {
+                close_active_tab_to_source(current_node.step);
+                return;
+            }
+            if (current_node.kind == BlujayHistoryTrailNodeKind::CloseTabGate) {
+                hide();
+                return;
+            }
+            commit_pending_navigation();
+            hide();
+        };
+
         if (key_event.key() == Qt::Key_Control) {
             m_held_modifiers &= ~Qt::ControlModifier;
-            if (m_visible && m_active_modifier == Qt::ControlModifier) {
-                commit_pending_navigation();
-                hide();
-            }
+            if (m_visible && m_active_modifier == Qt::ControlModifier)
+                finish_modifier_session();
         } else if (key_event.key() == Qt::Key_Alt) {
             m_held_modifiers &= ~Qt::AltModifier;
-            if (m_visible && m_active_modifier == Qt::AltModifier) {
-                commit_pending_navigation();
-                hide();
-            }
+            if (m_visible && m_active_modifier == Qt::AltModifier)
+                finish_modifier_session();
         }
         return false;
     }

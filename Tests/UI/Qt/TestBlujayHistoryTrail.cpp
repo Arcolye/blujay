@@ -14,7 +14,9 @@
 
 using Ladybird::BlujayHistoryTrail;
 using Ladybird::BlujayHistoryTrailNode;
+using Ladybird::BlujayHistoryTrailNodeKind;
 using Ladybird::BlujayHistoryTrailState;
+using Ladybird::BlujayHistoryTrailTraversalAction;
 using Ladybird::BlujayOverlayColors;
 
 static BlujayOverlayColors sample_dark_colors()
@@ -111,11 +113,11 @@ TEST_CASE(history_trail_renders_valid_images_for_short_long_and_boundary_states)
     BlujayHistoryTrailState mid_state;
     mid_state.current_index = 2;
     mid_state.last_direction = -1;
-    mid_state.nodes.append({ 0, QStringLiteral("Search"), QStringLiteral("https://kagi.com"), QStringLiteral("kagi.com"), solid_icon(Qt::yellow) });
-    mid_state.nodes.append({ 1, QStringLiteral("Hacker News"), QStringLiteral("https://news.ycombinator.com"), QStringLiteral("news.ycombinator.com"), solid_icon(QColor(0xff, 0x66, 0x00)) });
-    mid_state.nodes.append({ 2, QStringLiteral("Ladybird Browser Repository"), QStringLiteral("https://github.com/LadybirdBrowser/ladybird"), QStringLiteral("github.com"), solid_icon(Qt::white) });
-    mid_state.nodes.append({ 3, QStringLiteral("Documentation"), QStringLiteral("https://docs.example.com"), QStringLiteral("docs.example.com"), {} });
-    mid_state.nodes.append({ 4, QStringLiteral("Release Notes"), QStringLiteral("https://blog.example.com"), QStringLiteral("blog.example.com"), solid_icon(Qt::cyan) });
+    mid_state.nodes.append({ BlujayHistoryTrailNodeKind::CurrentTab, 0, QStringLiteral("Search"), QStringLiteral("https://kagi.com"), QStringLiteral("kagi.com"), solid_icon(Qt::yellow) });
+    mid_state.nodes.append({ BlujayHistoryTrailNodeKind::CurrentTab, 1, QStringLiteral("Hacker News"), QStringLiteral("https://news.ycombinator.com"), QStringLiteral("news.ycombinator.com"), solid_icon(QColor(0xff, 0x66, 0x00)) });
+    mid_state.nodes.append({ BlujayHistoryTrailNodeKind::CurrentTab, 2, QStringLiteral("Ladybird Browser Repository"), QStringLiteral("https://github.com/LadybirdBrowser/ladybird"), QStringLiteral("github.com"), solid_icon(Qt::white) });
+    mid_state.nodes.append({ BlujayHistoryTrailNodeKind::CurrentTab, 3, QStringLiteral("Documentation"), QStringLiteral("https://docs.example.com"), QStringLiteral("docs.example.com"), {} });
+    mid_state.nodes.append({ BlujayHistoryTrailNodeKind::CurrentTab, 4, QStringLiteral("Release Notes"), QStringLiteral("https://blog.example.com"), QStringLiteral("blog.example.com"), solid_icon(Qt::cyan) });
 
     auto image = BlujayHistoryTrail::render_trail_image(mid_state, colors, 640, 2.0);
     EXPECT(!image.isNull());
@@ -163,8 +165,8 @@ TEST_CASE(history_trail_metadata_update_only_touches_matching_url_without_shifti
     BlujayHistoryTrailState state;
     state.current_index = 0;
     state.last_direction = -1;
-    state.nodes.append({ 0, QStringLiteral("Page A"), QStringLiteral("https://a.example.com/"), QStringLiteral("a.example.com"), solid_icon(Qt::green) });
-    state.nodes.append({ 1, QStringLiteral("Page B"), QStringLiteral("https://b.example.com/"), QStringLiteral("b.example.com"), solid_icon(Qt::red) });
+    state.nodes.append({ BlujayHistoryTrailNodeKind::CurrentTab, 0, QStringLiteral("Page A"), QStringLiteral("https://a.example.com/"), QStringLiteral("a.example.com"), solid_icon(Qt::green) });
+    state.nodes.append({ BlujayHistoryTrailNodeKind::CurrentTab, 1, QStringLiteral("Page B"), QStringLiteral("https://b.example.com/"), QStringLiteral("b.example.com"), solid_icon(Qt::red) });
 
     // An update for Page B must not alter Page A or the active index.
     EXPECT(BlujayHistoryTrail::apply_metadata_update_to_state(state, QStringLiteral("https://b.example.com/"), QStringLiteral("Page B Updated"), {}));
@@ -175,4 +177,94 @@ TEST_CASE(history_trail_metadata_update_only_touches_matching_url_without_shifti
     // Updating Page A with the same title reports no redundant change, and a null favicon does not clear the existing icon.
     EXPECT(!BlujayHistoryTrail::apply_metadata_update_to_state(state, QStringLiteral("https://a.example.com/"), QStringLiteral("Page A"), QIcon {}));
     EXPECT(!state.nodes[0].favicon.isNull());
+}
+
+static BlujayHistoryTrailState sample_forked_trail_state()
+{
+    BlujayHistoryTrailState state;
+    state.nodes.append({ BlujayHistoryTrailNodeKind::SourceTab, 0, QStringLiteral("Search"), QStringLiteral("https://kagi.com"), QStringLiteral("kagi.com"), solid_icon(Qt::yellow) });
+    state.nodes.append({ BlujayHistoryTrailNodeKind::SourceTab, {}, QStringLiteral("Hacker News"), QStringLiteral("https://news.ycombinator.com"), QStringLiteral("news.ycombinator.com"), solid_icon(QColor(0xff, 0x66, 0x00)) });
+    state.nodes.append({ BlujayHistoryTrailNodeKind::CloseTabGate, {}, QStringLiteral("Close tab?"), {}, QStringLiteral("Hacker News"), {} });
+    state.current_tab_start_index = state.nodes.size();
+    state.nodes.append({ BlujayHistoryTrailNodeKind::CurrentTab, 10, QStringLiteral("Article"), QStringLiteral("https://article.example.com"), QStringLiteral("article.example.com"), solid_icon(Qt::white) });
+    state.nodes.append({ BlujayHistoryTrailNodeKind::CurrentTab, 11, QStringLiteral("Comments"), QStringLiteral("https://article.example.com/comments"), QStringLiteral("article.example.com"), solid_icon(Qt::cyan) });
+    return state;
+}
+
+TEST_CASE(history_trail_forked_tab_gate_resistance_and_close_flow)
+{
+    // 1. Stepping back at the start of a forked tab lands on the CloseTabGate (one keypress of resistance).
+    auto state = sample_forked_trail_state();
+    BlujayHistoryTrail::apply_initial_position_for_traversal(state, 0, -1, true);
+    EXPECT_EQ(state.current_index, 2u);
+    EXPECT_EQ(state.nodes[state.current_index].kind, BlujayHistoryTrailNodeKind::CloseTabGate);
+    EXPECT(!state.hit_boundary);
+
+    // 2. A second back without a held modifier (mouse Back, swipe, or Back action) commits closing to the source tab.
+    auto transient_outcome = BlujayHistoryTrail::apply_traversal_while_visible(state, -1, 0, true, false);
+    EXPECT_EQ(transient_outcome.action, BlujayHistoryTrailTraversalAction::CloseToSource);
+    EXPECT(!transient_outcome.source_step.has_value());
+    EXPECT_EQ(state.current_index, 1u);
+    EXPECT_EQ(state.nodes[state.current_index].kind, BlujayHistoryTrailNodeKind::SourceTab);
+
+    // 3. With a modifier held, stepping past the gate selects the source tab node without immediately closing,
+    //    allowing further scrubbing back into the source tab's earlier history or forward back into the child tab.
+    auto held_state = sample_forked_trail_state();
+    BlujayHistoryTrail::apply_initial_position_for_traversal(held_state, 0, -1, true);
+    auto held_outcome = BlujayHistoryTrail::apply_traversal_while_visible(held_state, -1, 0, true, true);
+    EXPECT_EQ(held_outcome.action, BlujayHistoryTrailTraversalAction::UpdateTrail);
+    EXPECT_EQ(held_state.current_index, 1u);
+    EXPECT_EQ(held_state.nodes[held_state.current_index].kind, BlujayHistoryTrailNodeKind::SourceTab);
+
+    EXPECT(BlujayHistoryTrail::step_state_by_delta(held_state, -1));
+    EXPECT_EQ(held_state.current_index, 0u);
+    EXPECT(held_state.nodes[0].step.has_value());
+    EXPECT_EQ(*held_state.nodes[0].step, 0);
+
+    // Hitting the oldest node of the source tab clamps and marks hit_boundary.
+    EXPECT(!BlujayHistoryTrail::step_state_by_delta(held_state, -1));
+    EXPECT_EQ(held_state.current_index, 0u);
+    EXPECT(held_state.hit_boundary);
+
+    // Scrubbing back right returns cleanly across the gate into the child tab.
+    EXPECT(BlujayHistoryTrail::step_state_by_delta(held_state, 1));
+    EXPECT(BlujayHistoryTrail::step_state_by_delta(held_state, 1));
+    EXPECT_EQ(held_state.nodes[held_state.current_index].kind, BlujayHistoryTrailNodeKind::CloseTabGate);
+    EXPECT(BlujayHistoryTrail::step_state_by_delta(held_state, 1));
+    EXPECT_EQ(held_state.current_index, 3u);
+    EXPECT_EQ(held_state.nodes[held_state.current_index].kind, BlujayHistoryTrailNodeKind::CurrentTab);
+
+    // 4. Stepping forward off the CloseTabGate returns onto the child tab without marking a boundary bump.
+    auto forward_state = sample_forked_trail_state();
+    BlujayHistoryTrail::apply_initial_position_for_traversal(forward_state, 0, -1, true);
+    auto forward_outcome = BlujayHistoryTrail::apply_traversal_while_visible(forward_state, 1, 0, true, false);
+    EXPECT_EQ(forward_outcome.action, BlujayHistoryTrailTraversalAction::UpdateTrail);
+    EXPECT_EQ(forward_state.current_index, 3u);
+    EXPECT(!forward_state.hit_boundary);
+}
+
+TEST_CASE(history_trail_renders_forked_source_and_close_gate_states)
+{
+    auto colors = sample_dark_colors();
+
+    // Active on the CloseTabGate node.
+    auto gate_state = sample_forked_trail_state();
+    BlujayHistoryTrail::apply_initial_position_for_traversal(gate_state, 0, -1, true);
+    auto gate_image = BlujayHistoryTrail::render_trail_image(gate_state, colors, 640, 2.0);
+    EXPECT(!gate_image.isNull());
+    EXPECT(qAlpha(gate_image.pixel(gate_image.width() / 2, gate_image.height() / 2)) > 200);
+
+    // Active on a prepended SourceTab node.
+    EXPECT(BlujayHistoryTrail::step_state_by_delta(gate_state, -1));
+    auto source_image = BlujayHistoryTrail::render_trail_image(gate_state, colors, 640, 2.0);
+    EXPECT(!source_image.isNull());
+    EXPECT(qAlpha(source_image.pixel(source_image.width() / 2, source_image.height() / 2)) > 200);
+
+    // Active inside the child tab while source history + gate are visible on the left.
+    auto child_state = sample_forked_trail_state();
+    BlujayHistoryTrail::apply_initial_position_for_traversal(child_state, 0, -1, false);
+    EXPECT_EQ(child_state.current_index, 3u);
+    auto child_image = BlujayHistoryTrail::render_trail_image(child_state, colors, 640, 2.0);
+    EXPECT(!child_image.isNull());
+    EXPECT(qAlpha(child_image.pixel(child_image.width() / 2, child_image.height() / 2)) > 200);
 }

@@ -49,8 +49,9 @@
 - [ ] **Skip Search Result Page ("I'm Feeling Lucky")**: typing a site name you've never visited (e.g. `hacker n`) suggests the direct destination (`Hacker News` — `https://news.ycombinator.com`) so you can jump straight there without going through a search results page.
 - [ ] 'U' for undo (after closing a tab, after...anything else?)
 - [ ] Treat each folder as having its own options: private? self-contained cookies? You don't need private mode if you can have private folders. Isolation.
-- [ ] In tab history navigation, source tab's history is also prepended. If we nav back to the beginning, to the point where this tab was forked from another, there's a "Close tab?" node there that offers one keypress of resistance before closing the tab and returning to the source tab. (what if source tab has been closed?)
-- [ ] Should navving back from a new tab close the tab (so you're back on the original page)?
+- [x] In tab history navigation, source tab's history is also prepended. If we nav back to the beginning, to the point where this tab was forked from another, there's a "Close tab?" node there that offers one keypress of resistance before closing the tab and returning to the source tab. (what if source tab has been closed?) *(severs the fork link if the source tab closes; also shows the trail HUD transiently for mouse Back/Forward, trackpad swipe, and Back/Forward actions)*
+- [x] Should navving back from a new tab close the tab (so you're back on the original page)? *(yes for forked child tabs, gated behind the one-step "Close tab?" node)*
+- [ ] When forking a tab, switch parent<->child if the child's URL is a higher level on the same domain name?
 
 ## Free thanks to Hyprland
 

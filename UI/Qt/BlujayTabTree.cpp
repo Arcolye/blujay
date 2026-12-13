@@ -284,6 +284,16 @@ bool BlujayTabTree::has_children(void* tab) const
     return children.has_value() && !children->is_empty();
 }
 
+Vector<void*> BlujayTabTree::direct_children(void* tab) const
+{
+    if (!tab)
+        return {};
+    auto children = m_children.get(tab);
+    if (!children.has_value())
+        return {};
+    return *children;
+}
+
 size_t BlujayTabTree::descendant_count(void* tab, ReadonlySpan<void*> all_tabs) const
 {
     if (!tab)
@@ -491,18 +501,6 @@ void BlujayTabTree::add_to_folder(void* tab, DeskFolderId folder_id, InsertPosit
         folder->root_tabs.prepend(tab);
     else
         folder->root_tabs.append(tab);
-}
-
-void BlujayTabTree::dissolve_folder(DeskFolderId folder_id)
-{
-    for (size_t i = 0; i < m_folders.size(); ++i) {
-        if (m_folders[i].id == folder_id) {
-            for (auto* root_tab : m_folders[i].root_tabs)
-                m_folder_of_root.remove(root_tab);
-            m_folders.remove(i);
-            return;
-        }
-    }
 }
 
 bool BlujayTabTree::has_folder(DeskFolderId folder_id) const

@@ -435,9 +435,13 @@ TEST_CASE(desk_folder_replace_dissolve_and_session_persistence)
     EXPECT_EQ(restored.folder_title(*restored_folder_id), Optional<String> { MUST(String::from_utf8("Weekend trip"sv)) });
     EXPECT_EQ(restored.is_folder_collapsed(*restored_folder_id), true);
 
-    // Unwrapping / dissolving leaves all tabs intact as loose Desk tabs.
-    restored.dissolve_folder(*restored_folder_id);
+    // Direct children are exposed before removal so undo can re-attach promoted children.
+    auto direct = restored.direct_children(&restored_tabs[1]);
+    EXPECT_EQ(direct.size(), 1u);
+    EXPECT_EQ(direct[0], &restored_tabs[2]);
+
+    // Closing all tabs in a folder removes the folder automatically.
+    for (auto* tab : restored.folder_tabs_leaves_first(*restored_folder_id))
+        restored.remove(tab);
     EXPECT(!restored.has_folder(*restored_folder_id));
-    EXPECT_EQ(restored.folder_of(&restored_tabs[0]), Optional<BlujayTabTree::DeskFolderId> {});
-    EXPECT_EQ(restored.parent_of(&restored_tabs[2]), &restored_tabs[1]);
 }

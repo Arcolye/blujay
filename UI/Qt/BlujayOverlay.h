@@ -11,9 +11,11 @@
 #include <AK/OwnPtr.h>
 #include <AK/Platform.h>
 #include <AK/String.h>
+#include <AK/Variant.h>
 #include <AK/Vector.h>
 #include <AK/kmalloc.h>
 #include <LibURL/URL.h>
+#include <LibWebView/SessionHistory.h>
 #include <LibWebView/Settings.h>
 #include <UI/Qt/BlujayTabTree.h>
 #include <UI/Qt/BlujayTheme.h>
@@ -104,10 +106,12 @@ public:
     void copy_current_url();
     // Activates the 1-based tab at that position in the Desk list (no-op if out of range).
     void activate_tab_number(int number);
-    // Dismisses the selected Desk tab or removes the selected Shelf item.
+    // Dismisses the selected Desk tab/folder or removes the selected Shelf item/folder.
     void close_selected_tab();
-    // Dismisses the selected Desk tab along with all of its forked children.
+    // Dismisses the selected Desk tab along with all of its forked children (or the whole Desk folder).
     void close_selected_branch();
+    // Undoes the last close, Shelf removal, or rename.
+    void undo();
     // A link opened in a new tab behind the current one, as with a middle click or Ctrl+click.
     void did_create_tab(Tab&);
     void did_open_background_tab(Tab&, Tab* source_tab = nullptr);
@@ -177,6 +181,53 @@ private:
         URL::URL url;
         QPointer<Tab> parent;
     };
+
+    struct ClosedTabSnapshot {
+        URL::URL url;
+        Optional<WebView::SessionHistorySnapshot> history;
+        Optional<String> custom_title;
+        bool is_collapsed { false };
+        bool was_active { false };
+        Optional<size_t> parent_snapshot_index;
+    };
+
+    struct UndoClosedTabs {
+        Vector<ClosedTabSnapshot> tabs;
+        QPointer<Tab> external_parent_tab;
+        Vector<QPointer<Tab>> adopted_children;
+        Optional<BlujayTabTree::DeskFolderId> existing_folder_id;
+        Optional<BlujayTabTree::DeskFolderId> original_folder_id;
+        Optional<String> folder_title;
+        Optional<size_t> recency_index;
+        bool folder_collapsed { false };
+        bool was_scoped { false };
+        bool closed_whole_folder { false };
+    };
+
+    struct UndoRemovedShelfItem {
+        BookmarkItem item;
+        Optional<String> parent_folder_id;
+        size_t index { 0 };
+    };
+
+    struct UndoRenamedDeskTab {
+        QPointer<Tab> tab;
+        Optional<String> previous_title;
+    };
+
+    struct UndoRenamedDeskFolder {
+        BlujayTabTree::DeskFolderId folder_id { 0 };
+        String previous_title;
+    };
+
+    struct UndoRenamedShelfItem {
+        String id;
+        bool is_folder { false };
+        URL::URL url;
+        Optional<String> previous_title;
+    };
+
+    using UndoEntry = Variant<UndoClosedTabs, UndoRemovedShelfItem, UndoRenamedDeskTab, UndoRenamedDeskFolder, UndoRenamedShelfItem>;
 
     BlujayOverlayList* active_list() const;
     BlujayOverlayList* list_for_pane(Pane) const;
@@ -279,6 +330,9 @@ private:
     Vector<BlujayMarkdownNode> collect_desk_markdown_nodes(Optional<BlujayTabTree::DeskFolderId> scope_folder_id = {});
     Vector<BlujayMarkdownSection> build_markdown_export_sections();
     void close_tab(Tab*);
+    void close_desk_folder(BlujayTabTree::DeskFolderId);
+    void push_undo_entry(UndoEntry);
+    void consume_session_closed_tabs(ReadonlySpan<URL::URL>);
     Tab* selected_tab() const;
     QString selected_shelf_id() const;
     QString selected_row_url() const;
@@ -337,6 +391,9 @@ private:
     BlujayTabTree m_tab_tree;
     // Remembers the parent of recently closed child tabs so Shift+T can put them back under the same parent.
     Vector<ClosedTabParent> m_closed_tab_parents;
+    Vector<UndoEntry> m_undo_stack;
+    bool m_suppress_single_tab_undo_capture { false };
+    bool m_is_restoring_undo { false };
     // Collapsed Shelf folder IDs, persisted to BlujayShelfState.json.
     HashTable<String> m_collapsed_shelf_folders;
 

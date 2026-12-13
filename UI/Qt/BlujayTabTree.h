@@ -94,6 +94,7 @@ public:
     void* root_of(void* tab) const;
     size_t depth_of(void* tab) const;
     bool has_children(void* tab) const;
+    Vector<void*> direct_children(void* tab) const;
     size_t descendant_count(void* tab, ReadonlySpan<void*> all_tabs) const;
     // Returns all descendants deepest-first, followed by root itself.
     Vector<void*> subtree_leaves_first(void* root) const;
@@ -114,8 +115,6 @@ public:
     // Creates a new Desk folder populated with the given peer root tabs.
     DeskFolderId create_folder(String title, ReadonlySpan<void*> initial_tabs, bool collapsed = false);
     void add_to_folder(void* tab, DeskFolderId folder_id, InsertPosition = InsertPosition::First);
-    // Dissolves a Desk folder without closing its tabs, leaving them as loose top-level tabs.
-    void dissolve_folder(DeskFolderId folder_id);
     bool has_folder(DeskFolderId folder_id) const;
     Optional<DeskFolderId> folder_of(void* tab) const;
     Optional<String> folder_title(DeskFolderId folder_id) const;

@@ -44,10 +44,10 @@
 - [ ] Togglable content mode (reader mode, zen mode): small local llm finds the primary content in a webpage and renders it simple and large.
 - [x] Export tabs and folders as markdown
 - [x] Import text/markdown as tabs on desk (paste into URL bar)
-- [ ] All (non-privacy mode) windows have the same desk and shelf tabs? New window is for new window, not new session. We have folder "tasks" for sessions
+- [ ] All Blujay windows have the same desk and shelf tabs? New window is for new window, not new session. We have folder "tasks" for sessions
 - [x] Better first suggestion - When typing in the URL bar, I don't want the first suggestion to be "Go to <input>" until it really starts to look like a valid URL.
 - [ ] **Skip Search Result Page ("I'm Feeling Lucky")**: typing a site name you've never visited (e.g. `hacker n`) suggests the direct destination (`Hacker News` — `https://news.ycombinator.com`) so you can jump straight there without going through a search results page.
-- [ ] 'U' for undo (after closing a tab, after...anything else?)
+- [x] 'U' for undo (after closing a tab, after...anything else?) *(undoes closed Desk tabs, whole Desk folders, tab branches, removed Shelf bookmarks/folders, and renames; deduplicated with `Shift+T`)*
 - [ ] Treat each folder as having its own options: private? self-contained cookies? You don't need private mode if you can have private folders. Isolation.
 - [x] In tab history navigation, source tab's history is also prepended. If we nav back to the beginning, to the point where this tab was forked from another, there's a "Close tab?" node there that offers one keypress of resistance before closing the tab and returning to the source tab. (what if source tab has been closed?) *(severs the fork link if the source tab closes; also shows the trail HUD transiently for mouse Back/Forward, trackpad swipe, and Back/Forward actions)*
 - [x] Should navving back from a new tab close the tab (so you're back on the original page)? *(yes for forked child tabs, gated behind the one-step "Close tab?" node)*

@@ -25,6 +25,7 @@ enum class BlujayCommand : u8 {
     Search,
     CloseTab,
     CloseBranch,
+    Undo,
     ReopenClosedTab,
     Reload,
     HardReload,

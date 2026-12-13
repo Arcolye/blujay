@@ -2926,6 +2926,8 @@ void BlujayOverlay::update_hint()
         hints.append({ QStringLiteral("G"), tr("New folder") });
         hints.append({ QStringLiteral("E"), tr("Rename") });
         hints.append({ QStringLiteral("W"), tr("Remove") });
+        if (!m_undo_stack.is_empty())
+            hints.append({ QStringLiteral("U"), tr("Undo") });
         hints.append({ QStringLiteral("/"), tr("Search") });
         hints.append({ QStringLiteral("?"), tr("Keys") });
     } else {
@@ -2936,6 +2938,8 @@ void BlujayOverlay::update_hint()
             hints.append({ QStringLiteral("→"), tr("Step in") });
         hints.append({ QStringLiteral("S"), tr("Save to Shelf") });
         hints.append({ QStringLiteral("W"), tr("Dismiss") });
+        if (!m_undo_stack.is_empty())
+            hints.append({ QStringLiteral("U"), tr("Undo") });
         hints.append({ QStringLiteral("/"), tr("Search") });
         hints.append({ QStringLiteral("?"), tr("Keys") });
     }
@@ -3214,6 +3218,8 @@ void BlujayOverlay::save_markdown_to_file()
 
 void BlujayOverlay::did_create_tab(Tab& tab)
 {
+    if (m_is_restoring_undo)
+        return;
     if (!m_task_scope_folder_id.has_value() || !m_tab_tree.has_folder(*m_task_scope_folder_id))
         return;
     if (!m_tab_tree.parent_of(&tab) && !m_tab_tree.folder_of(&tab).has_value()) {
@@ -3262,6 +3268,43 @@ void BlujayOverlay::did_duplicate_tab(Tab& duplicate, Tab& source)
 
 void BlujayOverlay::did_reopen_tab(Tab& tab, URL::URL const& url)
 {
+    for (size_t i = m_undo_stack.size(); i > 0; --i) {
+        auto* closed = m_undo_stack[i - 1].get_pointer<UndoClosedTabs>();
+        if (!closed || closed->tabs.size() != 1 || closed->tabs[0].url != url)
+            continue;
+        auto entry = AK::move(*closed);
+        m_undo_stack.remove(i - 1);
+        auto const& snapshot = entry.tabs[0];
+        if (entry.external_parent_tab && m_window.tab_index(entry.external_parent_tab) >= 0) {
+            did_open_child_tab(tab, *entry.external_parent_tab);
+        } else if (entry.existing_folder_id.has_value() && m_tab_tree.has_folder(*entry.existing_folder_id)) {
+            m_tab_tree.add_to_folder(&tab, *entry.existing_folder_id, BlujayTabTree::InsertPosition::First);
+        } else if (entry.folder_title.has_value()) {
+            void* root_ptr = &tab;
+            auto new_folder_id = m_tab_tree.create_folder(*entry.folder_title, { &root_ptr, 1 }, entry.folder_collapsed);
+            if (entry.was_scoped)
+                m_task_scope_folder_id = new_folder_id;
+        }
+        for (auto const& child : entry.adopted_children) {
+            if (child && child != &tab && m_window.tab_index(child) >= 0)
+                m_tab_tree.attach_child(child, &tab, BlujayTabTree::InsertPosition::Last);
+        }
+        if (snapshot.custom_title.has_value())
+            m_tab_tree.set_custom_title(&tab, snapshot.custom_title);
+        if (snapshot.is_collapsed)
+            m_tab_tree.set_collapsed(&tab, true);
+        schedule_persist_tab_tree();
+        if (isVisible())
+            schedule_rows_refresh();
+        for (size_t j = m_closed_tab_parents.size(); j > 0; --j) {
+            if (m_closed_tab_parents[j - 1].url == url) {
+                m_closed_tab_parents.remove(j - 1);
+                break;
+            }
+        }
+        return;
+    }
+
     for (size_t i = m_closed_tab_parents.size(); i > 0; --i) {
         auto const& entry = m_closed_tab_parents[i - 1];
         if (entry.url != url)
@@ -3280,6 +3323,72 @@ void BlujayOverlay::did_close_tab(Tab& tab)
         m_closed_tab_parents.append({ .url = tab.url(), .parent = parent });
         if (m_closed_tab_parents.size() > MAX_CLOSED_TAB_PARENTS)
             m_closed_tab_parents.remove(0);
+    }
+
+    if (!m_suppress_single_tab_undo_capture) {
+        auto existing_folder = m_tab_tree.folder_of(&tab);
+        auto direct_children = m_tab_tree.direct_children(&tab);
+        auto custom_title = m_tab_tree.custom_title(&tab);
+        if (!is_blank(tab.url()) || existing_folder.has_value() || !direct_children.is_empty() || custom_title.has_value()) {
+            UndoClosedTabs undo_entry;
+            undo_entry.external_parent_tab = parent_tab_of(&tab);
+            for (auto* child : direct_children) {
+                if (child)
+                    undo_entry.adopted_children.append(static_cast<Tab*>(child));
+            }
+            undo_entry.existing_folder_id = existing_folder;
+            if (existing_folder.has_value()) {
+                // NB: BrowserWindow::close_tab already removed `tab` from the tab strip before calling did_close_tab,
+                // so if the folder has no remaining live tabs in all_window_tabs(), this was its last tab.
+                if (m_tab_tree.folder_tabs_preorder(*existing_folder, all_window_tabs()).is_empty()) {
+                    undo_entry.folder_title = m_tab_tree.folder_title(*existing_folder);
+                    undo_entry.folder_collapsed = m_tab_tree.is_folder_collapsed(*existing_folder);
+                    undo_entry.was_scoped = (m_task_scope_folder_id == existing_folder);
+                }
+            }
+
+            Optional<WebView::SessionHistorySnapshot> history;
+            if (tab.is_loaded())
+                history = tab.view().session_history_snapshot();
+            else if (auto session_tab_id = tab.session_tab_id(); session_tab_id.has_value())
+                history = m_window.session().load_tab_history(*session_tab_id);
+
+            bool was_active = (m_tab_under_overlay == &tab)
+                || (m_window.current_tab() == &tab)
+                || (m_activation_history.size() >= 2 && m_activation_history[1] == &tab && m_activation_history[0] == m_window.current_tab());
+
+            if (was_active) {
+                undo_entry.recency_index = 0;
+            } else {
+                size_t rank = 0;
+                bool found = false;
+                for (auto const& recent : m_recent_tabs) {
+                    if (!recent)
+                        continue;
+                    if (recent == &tab) {
+                        undo_entry.recency_index = rank;
+                        found = true;
+                        break;
+                    }
+                    if (m_window.tab_index(recent) >= 0)
+                        ++rank;
+                }
+                if (!found)
+                    undo_entry.recency_index = rank;
+            }
+
+            undo_entry.tabs.append({
+                .url = tab.url(),
+                .history = AK::move(history),
+                .custom_title = AK::move(custom_title),
+                .is_collapsed = m_tab_tree.is_collapsed(&tab),
+                .was_active = was_active,
+                .parent_snapshot_index = {},
+            });
+            push_undo_entry(AK::move(undo_entry));
+            if (isVisible())
+                show_toast(tr("Closed tab — press U to undo"));
+        }
     }
 
     m_tab_tree.remove(&tab);
@@ -3335,6 +3444,22 @@ void BlujayOverlay::did_replace_tab(Tab& old_tab, Tab& new_tab)
     for (auto& closed : m_closed_tab_parents) {
         if (closed.parent == &old_tab)
             closed.parent = &new_tab;
+    }
+    for (auto& entry : m_undo_stack) {
+        entry.visit(
+            [&](UndoClosedTabs& closed) {
+                if (closed.external_parent_tab == &old_tab)
+                    closed.external_parent_tab = &new_tab;
+                for (auto& child : closed.adopted_children) {
+                    if (child == &old_tab)
+                        child = &new_tab;
+                }
+            },
+            [&](UndoRenamedDeskTab& renamed) {
+                if (renamed.tab == &old_tab)
+                    renamed.tab = &new_tab;
+            },
+            [](auto&) {});
     }
     if (isVisible())
         schedule_rows_refresh();
@@ -4677,8 +4802,7 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
         connect(menu->addAction(tr("Save Folder to Shelf")), &QAction::triggered, this, [this] { save_selected_to_shelf(false); });
         connect(menu->addAction(tr("Copy as Markdown")), &QAction::triggered, this, [this] { copy_selected_as_markdown(); });
         menu->addSeparator();
-        connect(menu->addAction(tr("Unwrap Folder (Keep Tabs)")), &QAction::triggered, this, [this] { close_selected_tab(); });
-        connect(menu->addAction(tr("Close All Tabs in Folder")), &QAction::triggered, this, [this] { close_selected_branch(); });
+        connect(menu->addAction(tr("Close Folder")), &QAction::triggered, this, [this] { close_selected_tab(); });
         break;
     }
     case RowKind::Bookmark: {
@@ -4747,6 +4871,9 @@ void BlujayOverlay::show_header_context_menu(Pane pane, QPoint global_pos)
             set_active_pane(Pane::Desk, false);
             start_editing(Mode::NewTab, false);
         });
+        auto* undo_action = menu->addAction(tr("Undo"));
+        undo_action->setEnabled(!m_undo_stack.is_empty() || m_window.session().has_closed_units());
+        connect(undo_action, &QAction::triggered, this, [this] { undo(); });
         auto* reopen_action = menu->addAction(tr("Reopen Closed Tab"));
         reopen_action->setEnabled(m_window.session().has_closed_units());
         connect(reopen_action, &QAction::triggered, this, [this] {
@@ -5448,25 +5575,56 @@ void BlujayOverlay::commit_inline_edit()
         auto item = store.find_item_by_id(id);
         if (!item.has_value())
             return;
-        if (item->is_folder())
-            store.edit_folder(id, ak_string_from_qstring(text));
-        else
-            store.edit_bookmark(id, item->bookmark().url, ak_string_from_qstring(text));
+        auto new_title = ak_string_from_qstring(text);
+        if (item->is_folder()) {
+            if (item->folder().title != new_title) {
+                push_undo_entry(UndoRenamedShelfItem {
+                    .id = id,
+                    .is_folder = true,
+                    .url = {},
+                    .previous_title = item->folder().title,
+                });
+                store.edit_folder(id, new_title);
+            }
+        } else {
+            if (item->bookmark().title != new_title) {
+                push_undo_entry(UndoRenamedShelfItem {
+                    .id = id,
+                    .is_folder = false,
+                    .url = item->bookmark().url,
+                    .previous_title = item->bookmark().title,
+                });
+                store.edit_bookmark(id, item->bookmark().url, new_title);
+            }
+        }
         show_toast(tr("Renamed to “%1”").arg(text));
     } else if (kind == InlineEditKind::RenameDeskTask) {
         if (!target_tab)
             return;
-        if (text.isEmpty())
-            m_tab_tree.set_custom_title(target_tab, {});
-        else
-            m_tab_tree.set_custom_title(target_tab, ak_string_from_qstring(text));
+        auto previous_title = m_tab_tree.custom_title(target_tab);
+        Optional<String> next_title = text.isEmpty() ? OptionalNone {} : Optional<String>(ak_string_from_qstring(text));
+        if (previous_title != next_title) {
+            push_undo_entry(UndoRenamedDeskTab {
+                .tab = target_tab,
+                .previous_title = AK::move(previous_title),
+            });
+            m_tab_tree.set_custom_title(target_tab, AK::move(next_title));
+        }
         schedule_persist_tab_tree();
         rebuild_rows_keeping_current_item();
         show_toast(text.isEmpty() ? tr("Reset tab name") : tr("Named “%1”").arg(text));
     } else if (kind == InlineEditKind::RenameDeskFolder) {
         if (!desk_folder_id.has_value() || !m_tab_tree.has_folder(*desk_folder_id) || text.isEmpty())
             return;
-        m_tab_tree.rename_folder(*desk_folder_id, ak_string_from_qstring(text));
+        auto previous_title = m_tab_tree.folder_title(*desk_folder_id);
+        auto next_title = ak_string_from_qstring(text);
+        if (previous_title.has_value() && *previous_title != next_title) {
+            push_undo_entry(UndoRenamedDeskFolder {
+                .folder_id = *desk_folder_id,
+                .previous_title = AK::move(*previous_title),
+            });
+            m_tab_tree.rename_folder(*desk_folder_id, AK::move(next_title));
+        }
         schedule_persist_tab_tree();
         rebuild_rows_keeping_current_item();
         update_pane_headers();
@@ -5841,6 +5999,9 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
     case BlujayCommand::CloseBranch:
         close_selected_branch();
         return;
+    case BlujayCommand::Undo:
+        undo();
+        return;
     case BlujayCommand::ReopenClosedTab:
         close();
         Application::the().reopen_recently_closed_tab(&m_window);
@@ -5936,6 +6097,110 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
     }
 }
 
+namespace {
+
+constexpr size_t MAX_UNDO_STACK_SIZE = 32;
+
+struct FoundShelfItemLocation {
+    BookmarkItem item;
+    Optional<String> parent_folder_id;
+    size_t index { 0 };
+};
+
+Optional<FoundShelfItemLocation> find_shelf_item_location(Vector<BookmarkItem> const& items, StringView target_id, Optional<String> const& parent_folder_id = {})
+{
+    for (size_t i = 0; i < items.size(); ++i) {
+        auto const& item = items[i];
+        if (item.id == target_id)
+            return FoundShelfItemLocation { item, parent_folder_id, i };
+        if (item.is_folder()) {
+            if (auto found = find_shelf_item_location(item.folder().children, target_id, item.id); found.has_value())
+                return found;
+        }
+    }
+    return {};
+}
+
+String restore_shelf_item_recursive(BookmarkStore& store, BookmarkItem const& item, Optional<String> const& parent_folder_id, Optional<size_t> target_index = {})
+{
+    Optional<String const&> parent_ref;
+    if (parent_folder_id.has_value())
+        parent_ref = *parent_folder_id;
+
+    auto current_list_size = [&]() -> size_t {
+        if (parent_folder_id.has_value()) {
+            if (auto parent = store.find_item_by_id(*parent_folder_id); parent.has_value() && parent->is_folder())
+                return parent->folder().children.size();
+        }
+        return store.root_items().size();
+    };
+
+    if (item.is_folder()) {
+        auto const& folder = item.folder();
+        auto new_folder_id = store.add_folder(folder.title, parent_ref);
+        if (target_index.has_value()) {
+            auto count = current_list_size();
+            if (count > 0 && *target_index < count - 1)
+                store.move_item(new_folder_id, parent_ref, *target_index);
+        }
+        for (auto const& child : folder.children)
+            restore_shelf_item_recursive(store, child, new_folder_id);
+        return new_folder_id;
+    }
+
+    auto const& bookmark = item.bookmark();
+    store.add_bookmark(bookmark.url, bookmark.title, bookmark.favicon_hash, parent_ref);
+    String new_id;
+    if (parent_folder_id.has_value()) {
+        if (auto parent = store.find_item_by_id(*parent_folder_id); parent.has_value() && parent->is_folder() && !parent->folder().children.is_empty())
+            new_id = parent->folder().children.last().id;
+    } else if (!store.root_items().is_empty()) {
+        new_id = store.root_items().last().id;
+    }
+    if (!new_id.is_empty() && target_index.has_value()) {
+        auto count = current_list_size();
+        if (count > 0 && *target_index < count - 1)
+            store.move_item(new_id, parent_ref, *target_index);
+    }
+    return new_id;
+}
+
+}
+
+void BlujayOverlay::push_undo_entry(UndoEntry entry)
+{
+    m_undo_stack.append(AK::move(entry));
+    if (m_undo_stack.size() > MAX_UNDO_STACK_SIZE)
+        m_undo_stack.remove(0);
+    if (isVisible())
+        update_hint();
+}
+
+void BlujayOverlay::consume_session_closed_tabs(ReadonlySpan<URL::URL> restored_urls)
+{
+    if (restored_urls.is_empty())
+        return;
+
+    auto& session = m_window.session();
+    auto recent_units = session.recently_closed_units(max(restored_urls.size() * 2, static_cast<size_t>(16)));
+    HashTable<SessionWindowId> consumed_ids;
+    bool consumed_any = false;
+    for (auto const& url : restored_urls) {
+        for (auto const& unit : recent_units) {
+            if (unit.was_window || unit.tab_count != 1 || consumed_ids.contains(unit.id))
+                continue;
+            if (unit.active_url != url)
+                continue;
+            consumed_ids.set(unit.id);
+            (void)session.take_closed_unit(unit.id);
+            consumed_any = true;
+            break;
+        }
+    }
+    if (consumed_any)
+        Application::the().update_reopen_recently_closed_actions();
+}
+
 void BlujayOverlay::close_tab(Tab* tab)
 {
     if (!tab)
@@ -5943,28 +6208,138 @@ void BlujayOverlay::close_tab(Tab* tab)
     tab->request_close();
 }
 
+void BlujayOverlay::close_desk_folder(BlujayTabTree::DeskFolderId folder_id)
+{
+    if (!m_tab_tree.has_folder(folder_id))
+        return;
+
+    auto all_tabs = all_window_tabs();
+    auto ordered = m_tab_tree.folder_tabs_preorder(folder_id, all_tabs);
+    if (ordered.is_empty())
+        return;
+
+    auto folder_title = m_tab_tree.folder_title(folder_id).value_or(String {});
+
+    UndoClosedTabs undo_entry;
+    undo_entry.original_folder_id = folder_id;
+    undo_entry.folder_title = folder_title;
+    undo_entry.folder_collapsed = m_tab_tree.is_folder_collapsed(folder_id);
+    undo_entry.was_scoped = (m_task_scope_folder_id == folder_id);
+    undo_entry.closed_whole_folder = true;
+
+    HashMap<void*, size_t> index_of_tab;
+    for (size_t i = 0; i < ordered.size(); ++i)
+        index_of_tab.set(ordered[i], i);
+
+    auto recency = tabs_by_recency();
+    for (size_t i = 0; i < recency.size(); ++i) {
+        if (index_of_tab.contains(recency[i])) {
+            undo_entry.recency_index = i;
+            break;
+        }
+    }
+
+    Vector<QPointer<Tab>> ordered_pointers;
+    ordered_pointers.ensure_capacity(ordered.size());
+    for (auto* raw_tab : ordered) {
+        auto* tab = static_cast<Tab*>(raw_tab);
+        ordered_pointers.append(tab);
+        Optional<WebView::SessionHistorySnapshot> history;
+        if (tab->is_loaded())
+            history = tab->view().session_history_snapshot();
+        else if (auto session_tab_id = tab->session_tab_id(); session_tab_id.has_value())
+            history = m_window.session().load_tab_history(*session_tab_id);
+
+        Optional<size_t> parent_snapshot_index;
+        if (auto* parent = m_tab_tree.parent_of(raw_tab))
+            parent_snapshot_index = index_of_tab.get(parent).copy();
+
+        undo_entry.tabs.append({
+            .url = tab->url(),
+            .history = AK::move(history),
+            .custom_title = m_tab_tree.custom_title(raw_tab),
+            .is_collapsed = m_tab_tree.is_collapsed(raw_tab),
+            .was_active = (tab == m_window.current_tab()),
+            .parent_snapshot_index = parent_snapshot_index,
+        });
+    }
+
+    Vector<QPointer<Tab>> leaves_first;
+    for (auto* raw_tab : m_tab_tree.folder_tabs_leaves_first(folder_id))
+        leaves_first.append(static_cast<Tab*>(raw_tab));
+
+    {
+        TemporaryChange suppress(m_suppress_single_tab_undo_capture, true);
+        for (auto const& target : leaves_first) {
+            if (target)
+                close_tab(target);
+        }
+    }
+
+    // If any tab stayed open (e.g. a beforeunload confirmation), keep only the tabs that actually closed.
+    bool closed_any = false;
+    bool all_closed = true;
+    for (auto const& ptr : ordered_pointers) {
+        if (ptr && m_window.tab_index(ptr) >= 0)
+            all_closed = false;
+        else
+            closed_any = true;
+    }
+    if (!closed_any)
+        return;
+
+    if (!all_closed) {
+        UndoClosedTabs filtered;
+        filtered.existing_folder_id = folder_id;
+        filtered.closed_whole_folder = false;
+        HashMap<size_t, size_t> remapped_indices;
+        for (size_t i = 0; i < ordered_pointers.size(); ++i) {
+            if (ordered_pointers[i] && m_window.tab_index(ordered_pointers[i]) >= 0)
+                continue;
+            auto snapshot = AK::move(undo_entry.tabs[i]);
+            if (snapshot.parent_snapshot_index.has_value()) {
+                if (auto remapped = remapped_indices.get(*snapshot.parent_snapshot_index); remapped.has_value())
+                    snapshot.parent_snapshot_index = *remapped;
+                else
+                    snapshot.parent_snapshot_index.clear();
+            }
+            remapped_indices.set(i, filtered.tabs.size());
+            filtered.tabs.append(AK::move(snapshot));
+        }
+        if (!filtered.tabs.is_empty())
+            push_undo_entry(AK::move(filtered));
+        return;
+    }
+
+    push_undo_entry(AK::move(undo_entry));
+    show_toast(tr("Closed folder — press U to undo"));
+}
+
 void BlujayOverlay::close_selected_tab()
 {
     if (m_active_pane == Pane::Shelf) {
         if (auto shelf_id = selected_shelf_id(); !shelf_id.isEmpty()) {
             auto row = m_shelf_rows->currentRow();
-            Application::bookmark_store().remove_item(ak_string_from_qstring(shelf_id));
+            auto id = ak_string_from_qstring(shelf_id);
+            auto& store = Application::bookmark_store();
+            if (auto located = find_shelf_item_location(store.root_items(), id); located.has_value()) {
+                push_undo_entry(UndoRemovedShelfItem {
+                    .item = AK::move(located->item),
+                    .parent_folder_id = AK::move(located->parent_folder_id),
+                    .index = located->index,
+                });
+            }
+            store.remove_item(id);
             rebuild_rows();
             select_row(m_shelf_rows, qMin(row, m_shelf_rows->count() - 1));
             if (!m_shelf_rows->currentItem())
                 move_selection(-1);
-            show_toast(tr("Removed from Shelf"));
+            show_toast(tr("Removed from Shelf — press U to undo"));
         }
         return;
     }
     if (auto folder_id = selected_desk_folder_id(); folder_id.has_value()) {
-        // Consistent with W on nested parent tabs: unwrap the folder and keep its tabs open on the Desk.
-        m_tab_tree.dissolve_folder(*folder_id);
-        if (m_task_scope_folder_id == folder_id)
-            m_task_scope_folder_id.clear();
-        schedule_persist_tab_tree();
-        rebuild_rows_keeping_selection();
-        show_toast(tr("Unwrapped folder"));
+        close_desk_folder(*folder_id);
         return;
     }
     close_tab(selected_tab());
@@ -5977,13 +6352,7 @@ void BlujayOverlay::close_selected_branch()
         return;
     }
     if (auto folder_id = selected_desk_folder_id(); folder_id.has_value()) {
-        Vector<QPointer<Tab>> targets;
-        for (auto* raw_tab : m_tab_tree.folder_tabs_leaves_first(*folder_id))
-            targets.append(static_cast<Tab*>(raw_tab));
-        for (auto const& target : targets) {
-            if (target)
-                close_tab(target);
-        }
+        close_desk_folder(*folder_id);
         return;
     }
     if (!nested_tabs_enabled()) {
@@ -5993,13 +6362,318 @@ void BlujayOverlay::close_selected_branch()
     auto* root = selected_tab();
     if (!root)
         return;
+    if (!m_tab_tree.has_children(root)) {
+        close_tab(root);
+        return;
+    }
+
+    auto all_tabs = all_window_tabs();
+    auto ordered = m_tab_tree.subtree_preorder(root, all_tabs);
+    if (ordered.is_empty())
+        return;
+
+    UndoClosedTabs undo_entry;
+    undo_entry.external_parent_tab = parent_tab_of(root);
+    undo_entry.existing_folder_id = m_tab_tree.folder_of(root);
+    if (undo_entry.existing_folder_id.has_value()) {
+        auto folder_tabs = m_tab_tree.folder_tabs_preorder(*undo_entry.existing_folder_id, all_tabs);
+        if (folder_tabs.size() == ordered.size()) {
+            undo_entry.original_folder_id = undo_entry.existing_folder_id;
+            undo_entry.folder_title = m_tab_tree.folder_title(*undo_entry.existing_folder_id);
+            undo_entry.folder_collapsed = m_tab_tree.is_folder_collapsed(*undo_entry.existing_folder_id);
+            undo_entry.was_scoped = (m_task_scope_folder_id == undo_entry.existing_folder_id);
+        }
+    }
+
+    HashMap<void*, size_t> index_of_tab;
+    for (size_t i = 0; i < ordered.size(); ++i)
+        index_of_tab.set(ordered[i], i);
+
+    auto recency = tabs_by_recency();
+    for (size_t i = 0; i < recency.size(); ++i) {
+        if (index_of_tab.contains(recency[i])) {
+            undo_entry.recency_index = i;
+            break;
+        }
+    }
+
+    Vector<QPointer<Tab>> ordered_pointers;
+    ordered_pointers.ensure_capacity(ordered.size());
+    for (auto* raw_tab : ordered) {
+        auto* tab = static_cast<Tab*>(raw_tab);
+        ordered_pointers.append(tab);
+        Optional<WebView::SessionHistorySnapshot> history;
+        if (tab->is_loaded())
+            history = tab->view().session_history_snapshot();
+        else if (auto session_tab_id = tab->session_tab_id(); session_tab_id.has_value())
+            history = m_window.session().load_tab_history(*session_tab_id);
+
+        Optional<size_t> parent_snapshot_index;
+        if (auto* parent = m_tab_tree.parent_of(raw_tab))
+            parent_snapshot_index = index_of_tab.get(parent).copy();
+
+        undo_entry.tabs.append({
+            .url = tab->url(),
+            .history = AK::move(history),
+            .custom_title = m_tab_tree.custom_title(raw_tab),
+            .is_collapsed = m_tab_tree.is_collapsed(raw_tab),
+            .was_active = (tab == m_window.current_tab()),
+            .parent_snapshot_index = parent_snapshot_index,
+        });
+    }
+
     Vector<QPointer<Tab>> targets;
     for (auto* raw_tab : m_tab_tree.subtree_leaves_first(root))
         targets.append(static_cast<Tab*>(raw_tab));
-    for (auto const& target : targets) {
-        if (target)
-            close_tab(target);
+
+    {
+        TemporaryChange suppress(m_suppress_single_tab_undo_capture, true);
+        for (auto const& target : targets) {
+            if (target)
+                close_tab(target);
+        }
     }
+
+    size_t closed_count = 0;
+    for (auto const& ptr : ordered_pointers) {
+        if (!ptr || m_window.tab_index(ptr) < 0)
+            ++closed_count;
+    }
+    if (closed_count == 0)
+        return;
+
+    if (closed_count == ordered_pointers.size()) {
+        push_undo_entry(AK::move(undo_entry));
+        show_toast(tr("Closed %1 tabs — press U to undo").arg(static_cast<int>(closed_count)));
+    }
+}
+
+void BlujayOverlay::undo()
+{
+    while (!m_undo_stack.is_empty()) {
+        auto entry = m_undo_stack.take_last();
+        bool handled = entry.visit(
+            [&](UndoClosedTabs& closed) -> bool {
+                if (closed.tabs.is_empty())
+                    return false;
+
+                TemporaryChange restoring(m_is_restoring_undo, true);
+                Vector<Tab*> restored_tabs;
+                Vector<URL::URL> restored_urls;
+                restored_tabs.ensure_capacity(closed.tabs.size());
+                restored_urls.ensure_capacity(closed.tabs.size());
+                Tab* tab_to_activate = nullptr;
+
+                for (auto& snapshot : closed.tabs) {
+                    auto& tab = m_window.create_new_tab(Web::HTML::ActivateTab::No, BrowserWindow::TabLocation::end());
+                    if (!snapshot.history.has_value() || tab.view().restore_session_history_from_snapshot(snapshot.history.release_value()).is_error())
+                        tab.navigate(snapshot.url);
+                    restored_tabs.append(&tab);
+                    restored_urls.append(snapshot.url);
+                    if (snapshot.was_active && !tab_to_activate)
+                        tab_to_activate = &tab;
+                }
+
+                consume_session_closed_tabs(restored_urls.span());
+
+                Vector<void*> folder_roots;
+                for (size_t i = 0; i < restored_tabs.size(); ++i) {
+                    auto* tab = restored_tabs[i];
+                    auto const& snapshot = closed.tabs[i];
+                    if (snapshot.parent_snapshot_index.has_value() && *snapshot.parent_snapshot_index < restored_tabs.size()) {
+                        auto* parent = restored_tabs[*snapshot.parent_snapshot_index];
+                        m_tab_tree.attach_child(tab, parent, BlujayTabTree::InsertPosition::Last);
+                        if (auto* trail = m_window.blujay_history_trail())
+                            trail->did_open_child_tab(*tab, *parent);
+                    } else {
+                        folder_roots.append(tab);
+                    }
+                    if (snapshot.custom_title.has_value())
+                        m_tab_tree.set_custom_title(tab, snapshot.custom_title);
+                    if (snapshot.is_collapsed)
+                        m_tab_tree.set_collapsed(tab, true);
+                }
+
+                Optional<BlujayTabTree::DeskFolderId> restored_folder_id;
+                if (closed.closed_whole_folder && closed.folder_title.has_value()) {
+                    restored_folder_id = m_tab_tree.create_folder(*closed.folder_title, folder_roots.span(), closed.folder_collapsed);
+                } else if (!restored_tabs.is_empty()) {
+                    auto* root_tab = restored_tabs[0];
+                    if (closed.external_parent_tab && m_window.tab_index(closed.external_parent_tab) >= 0) {
+                        m_tab_tree.attach_child(root_tab, closed.external_parent_tab, BlujayTabTree::InsertPosition::First);
+                        if (auto* trail = m_window.blujay_history_trail())
+                            trail->did_open_child_tab(*root_tab, *closed.external_parent_tab);
+                    } else if (closed.existing_folder_id.has_value() && m_tab_tree.has_folder(*closed.existing_folder_id)) {
+                        m_tab_tree.add_to_folder(root_tab, *closed.existing_folder_id, BlujayTabTree::InsertPosition::First);
+                    } else if (closed.folder_title.has_value()) {
+                        restored_folder_id = m_tab_tree.create_folder(*closed.folder_title, folder_roots.span(), closed.folder_collapsed);
+                    }
+                    for (auto const& child : closed.adopted_children) {
+                        if (child && child != root_tab && m_window.tab_index(child) >= 0)
+                            m_tab_tree.attach_child(child, root_tab, BlujayTabTree::InsertPosition::Last);
+                    }
+                }
+
+                if (restored_folder_id.has_value()) {
+                    if (closed.was_scoped)
+                        m_task_scope_folder_id = *restored_folder_id;
+                    if (closed.original_folder_id.has_value()) {
+                        auto old_id = *closed.original_folder_id;
+                        auto new_id = *restored_folder_id;
+                        for (auto& older : m_undo_stack) {
+                            older.visit(
+                                [&](UndoClosedTabs& older_closed) {
+                                    if (older_closed.existing_folder_id == old_id)
+                                        older_closed.existing_folder_id = new_id;
+                                },
+                                [&](UndoRenamedDeskFolder& older_rename) {
+                                    if (older_rename.folder_id == old_id)
+                                        older_rename.folder_id = new_id;
+                                },
+                                [](auto&) {});
+                        }
+                    }
+                }
+
+                if (tab_to_activate) {
+                    if (int index = m_window.tab_index(tab_to_activate); index >= 0)
+                        m_window.activate_tab(index);
+                }
+
+                // Restore the tabs/folder to their prior recency position on the Desk rather than dropping them at the bottom.
+                {
+                    HashTable<Tab*> restored_set;
+                    for (auto* tab : restored_tabs)
+                        restored_set.set(tab);
+
+                    Vector<QPointer<Tab>> synced_recency;
+                    for (auto* existing : tabs_by_recency()) {
+                        if (existing && !restored_set.contains(existing))
+                            synced_recency.append(existing);
+                    }
+                    size_t insert_at = closed.recency_index.has_value()
+                        ? min(*closed.recency_index, synced_recency.size())
+                        : 0;
+                    for (size_t i = 0; i < restored_tabs.size(); ++i)
+                        synced_recency.insert(insert_at + i, QPointer<Tab> { restored_tabs[i] });
+                    m_recent_tabs = AK::move(synced_recency);
+                }
+
+                schedule_persist_tab_tree();
+                set_active_pane(Pane::Desk, false);
+                rebuild_rows();
+                update_pane_headers();
+
+                if (restored_folder_id.has_value() && !m_task_scope_folder_id.has_value()) {
+                    for (int i = 0; i < m_desk_rows->count(); ++i) {
+                        auto* candidate = m_desk_rows->item(i);
+                        if (static_cast<RowKind>(candidate->data(ROW_KIND_ROLE).toInt()) == RowKind::DeskFolder
+                            && static_cast<BlujayTabTree::DeskFolderId>(candidate->data(ROW_DESK_FOLDER_ID_ROLE).toULongLong()) == *restored_folder_id) {
+                            select_row(m_desk_rows, i);
+                            break;
+                        }
+                    }
+                } else if (!restored_tabs.is_empty()) {
+                    for (int i = 0; i < m_desk_rows->count(); ++i) {
+                        auto* candidate = m_desk_rows->item(i);
+                        if (candidate->data(ROW_TAB_INDEX_ROLE).isValid()
+                            && m_window.tab_at(candidate->data(ROW_TAB_INDEX_ROLE).toInt()) == restored_tabs[0]) {
+                            select_row(m_desk_rows, i);
+                            break;
+                        }
+                    }
+                }
+
+                if (closed.closed_whole_folder && closed.folder_title.has_value()) {
+                    auto title = qstring_from_ak_string(*closed.folder_title);
+                    show_toast(tr("Restored folder “%1”").arg(title.isEmpty() ? tr("Untitled folder") : title));
+                } else if (restored_tabs.size() > 1) {
+                    show_toast(tr("Restored %1 tabs").arg(static_cast<int>(restored_tabs.size())));
+                } else {
+                    show_toast(tr("Restored tab"));
+                }
+                return true;
+            },
+            [&](UndoRemovedShelfItem& removed) -> bool {
+                auto& store = Application::bookmark_store();
+                Optional<String> parent_id;
+                if (removed.parent_folder_id.has_value()) {
+                    if (auto parent = store.find_item_by_id(*removed.parent_folder_id); parent.has_value() && parent->is_folder())
+                        parent_id = *removed.parent_folder_id;
+                }
+                auto restored_id = restore_shelf_item_recursive(store, removed.item, parent_id, removed.index);
+                if (parent_id.has_value())
+                    m_collapsed_shelf_folders.remove(*parent_id);
+                set_active_pane(Pane::Shelf, false);
+                rebuild_rows();
+                if (!restored_id.is_empty()) {
+                    auto id_qstr = qstring_from_ak_string(restored_id);
+                    for (int i = 0; i < m_shelf_rows->count(); ++i) {
+                        if (m_shelf_rows->item(i)->data(ROW_SHELF_ID_ROLE).toString() == id_qstr) {
+                            select_row(m_shelf_rows, i);
+                            break;
+                        }
+                    }
+                }
+                QString label;
+                if (removed.item.is_folder())
+                    label = removed.item.folder().title.has_value() ? qstring_from_ak_string(*removed.item.folder().title) : tr("Folder");
+                else
+                    label = removed.item.bookmark().title.has_value() ? qstring_from_ak_string(*removed.item.bookmark().title) : qstring_from_ak_string(removed.item.bookmark().url.serialize());
+                show_toast(tr("Restored “%1” to Shelf").arg(label));
+                return true;
+            },
+            [&](UndoRenamedDeskTab& renamed) -> bool {
+                if (!renamed.tab || m_window.tab_index(renamed.tab) < 0)
+                    return false;
+                m_tab_tree.set_custom_title(renamed.tab, renamed.previous_title);
+                schedule_persist_tab_tree();
+                rebuild_rows_keeping_current_item();
+                show_toast(tr("Undid tab rename"));
+                return true;
+            },
+            [&](UndoRenamedDeskFolder& renamed) -> bool {
+                if (!m_tab_tree.has_folder(renamed.folder_id))
+                    return false;
+                m_tab_tree.rename_folder(renamed.folder_id, renamed.previous_title);
+                schedule_persist_tab_tree();
+                rebuild_rows_keeping_current_item();
+                update_pane_headers();
+                show_toast(tr("Undid folder rename"));
+                return true;
+            },
+            [&](UndoRenamedShelfItem& renamed) -> bool {
+                auto& store = Application::bookmark_store();
+                auto item = store.find_item_by_id(renamed.id);
+                if (!item.has_value())
+                    return false;
+                if (renamed.is_folder && item->is_folder())
+                    store.edit_folder(renamed.id, renamed.previous_title);
+                else if (!renamed.is_folder && item->is_bookmark())
+                    store.edit_bookmark(renamed.id, renamed.url, renamed.previous_title);
+                else
+                    return false;
+                rebuild_rows_keeping_current_item();
+                show_toast(tr("Undid Shelf rename"));
+                return true;
+            });
+
+        if (handled) {
+            update_hint();
+            return;
+        }
+    }
+
+    if (m_window.session().has_closed_units()) {
+        Application::the().reopen_recently_closed_tab(&m_window);
+        rebuild_rows();
+        update_hint();
+        show_toast(tr("Reopened closed tab"));
+        return;
+    }
+
+    update_hint();
+    show_toast(tr("Nothing to undo"));
 }
 
 QString BlujayOverlay::address_of(Tab const* tab) const

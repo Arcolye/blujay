@@ -76,7 +76,7 @@ namespace Ladybird {
 
 static constexpr int ROW_KIND_ROLE = Qt::UserRole;
 static constexpr int ROW_URL_ROLE = Qt::UserRole + 1;
-static constexpr int ROW_TAB_INDEX_ROLE = Qt::UserRole + 2;
+static constexpr int ROW_TAB_PTR_ROLE = Qt::UserRole + 2;
 static constexpr int ROW_DEPTH_ROLE = Qt::UserRole + 3;
 static constexpr int ROW_IS_HEADER_ROLE = Qt::UserRole + 4;
 static constexpr int ROW_HEADER_COUNT_ROLE = Qt::UserRole + 5;
@@ -97,6 +97,7 @@ static constexpr int ROW_IS_LIVE_ON_DESK_ROLE = Qt::UserRole + 20;
 static constexpr int ROW_DESK_FOLDER_ID_ROLE = Qt::UserRole + 21;
 static constexpr int ROW_IS_VERBATIM_SEARCH_ROLE = Qt::UserRole + 22;
 static constexpr int ROW_SESSION_MODE_ROLE = Qt::UserRole + 23;
+static constexpr int ROW_IN_OTHER_WINDOW_ROLE = Qt::UserRole + 24;
 
 static constexpr int AUDIO_STATE_NONE = 0;
 static constexpr int AUDIO_STATE_PLAYING = 1;
@@ -982,6 +983,7 @@ private:
         bool const mic_active = index.data(ROW_MIC_ACTIVE_ROLE).toBool();
         bool const is_collapsed = index.data(ROW_IS_COLLAPSED_ROLE).toBool();
         bool const is_live_on_desk = index.data(ROW_IS_LIVE_ON_DESK_ROLE).toBool();
+        bool const is_in_other_window = index.data(ROW_IN_OTHER_WINDOW_ROLE).toBool();
         auto const session_mode = static_cast<BlujayTabTree::FolderMode>(index.data(ROW_SESSION_MODE_ROLE).toInt());
         int const descendant_count = index.data(ROW_DESCENDANT_COUNT_ROLE).toInt();
         int const audio_state = index.data(ROW_AUDIO_ROLE).toInt();
@@ -1058,12 +1060,22 @@ private:
             painter.drawRoundedRect(pill, pill_radius, pill_radius);
         }
 
-        // Crisp vertical accent bar flush inside the left edge for the currently active page under the overlay.
+        // Crisp vertical accent bar flush inside the left edge for displayed pages:
+        // solid for the page active in this window, dotted for a page displayed in another window.
         if (is_current) {
             QRectF bar(pill.left() + 4.0, pill.center().y() - 8.5, 3.0, 17.0);
             painter.setPen(Qt::NoPen);
             painter.setBrush(has_solid_selection ? m_colors.selection_text : m_colors.accent);
             painter.drawRoundedRect(bar, 1.5, 1.5);
+        } else if (is_in_other_window) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(has_solid_selection ? with_alpha(m_colors.selection_text, 0.85) : with_alpha(m_colors.accent, 0.85));
+            qreal const cx = pill.left() + 5.5;
+            qreal const cy = pill.center().y();
+            constexpr qreal r = 1.5;
+            painter.drawEllipse(QPointF(cx, cy - 6.5), r, r);
+            painter.drawEllipse(QPointF(cx, cy), r, r);
+            painter.drawEllipse(QPointF(cx, cy + 6.5), r, r);
         }
 
         qreal const content_opacity = (is_faded && !is_selected) ? 0.54 : 1.0;
@@ -1367,7 +1379,7 @@ public:
     Function<void(QListWidgetItem&, QPoint)> on_item_context_menu;
     Function<void(QPoint)> on_hover_moved;
     Function<void()> on_empty_clicked;
-    Function<void(int dragged_tab_index, QListWidgetItem* target, DropZone)> on_desk_drop;
+    Function<void(quintptr dragged_tab_ptr, QListWidgetItem* target, DropZone)> on_desk_drop;
     Function<void(BlujayTabTree::DeskFolderId dragged_folder_id, QListWidgetItem* target, DropZone)> on_desk_folder_drop;
     Function<void(String const& dragged_shelf_id, QListWidgetItem* target, DropZone)> on_shelf_drop;
 
@@ -1458,8 +1470,8 @@ protected:
 
         int kind = item->data(ROW_KIND_ROLE).toInt();
         auto* mime = new QMimeData;
-        if (m_pane == BlujayOverlay::Pane::Desk && kind == 1 && item->data(ROW_TAB_INDEX_ROLE).isValid()) {
-            mime->setData(MIME_DESK_TAB, QByteArray::number(item->data(ROW_TAB_INDEX_ROLE).toInt()));
+        if (m_pane == BlujayOverlay::Pane::Desk && kind == 1 && item->data(ROW_TAB_PTR_ROLE).isValid()) {
+            mime->setData(MIME_DESK_TAB, QByteArray::number(item->data(ROW_TAB_PTR_ROLE).toULongLong()));
         } else if (m_pane == BlujayOverlay::Pane::Desk && kind == 5 && item->data(ROW_DESK_FOLDER_ID_ROLE).isValid()) {
             mime->setData(MIME_DESK_FOLDER, QByteArray::number(item->data(ROW_DESK_FOLDER_ID_ROLE).toULongLong()));
         } else if (m_pane == BlujayOverlay::Pane::Shelf && (kind == 2 || kind == 4)) {
@@ -1558,9 +1570,9 @@ protected:
         auto const* mime = event->mimeData();
         if (mime->hasFormat(MIME_DESK_TAB)) {
             bool ok = false;
-            int tab_index = mime->data(MIME_DESK_TAB).toInt(&ok);
-            if (ok && on_desk_drop)
-                on_desk_drop(tab_index, target, zone);
+            auto tab_ptr = static_cast<quintptr>(mime->data(MIME_DESK_TAB).toULongLong(&ok));
+            if (ok && tab_ptr != 0 && on_desk_drop)
+                on_desk_drop(tab_ptr, target, zone);
             event->acceptProposedAction();
             return;
         }
@@ -1787,11 +1799,30 @@ static QIcon icon_from_png(Optional<ByteBuffer> const& png)
     return QIcon { pixmap };
 }
 
+BlujayOverlay::SharedState& BlujayOverlay::shared_desk_state()
+{
+    static SharedState* state = new SharedState();
+    return *state;
+}
+
 BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     : QWidget(&window)
     , WebView::SettingsObserver(Application::settings())
     , BookmarkStoreObserver(Application::bookmark_store())
     , m_window(window)
+    , m_owned_shared_state((window.is_private() == WebView::IsPrivate::No && window.is_popup_window() == BrowserWindow::IsPopupWindow::No) ? OwnPtr<SharedState> {} : make<SharedState>())
+    , m_shared(m_owned_shared_state ? *m_owned_shared_state : shared_desk_state())
+    , m_tab_tree_persist_is_pending(m_shared.tab_tree_persist_is_pending)
+    , m_recent_tabs(m_shared.recent_tabs)
+    , m_activation_history(m_shared.activation_history)
+    , m_tab_tree(m_shared.tab_tree)
+    , m_closed_tab_parents(m_shared.closed_tab_parents)
+    , m_undo_stack(m_shared.undo_stack)
+    , m_suppress_single_tab_undo_capture(m_shared.suppress_single_tab_undo_capture)
+    , m_is_restoring_undo(m_shared.is_restoring_undo)
+    , m_collapsed_shelf_folders(m_shared.collapsed_shelf_folders)
+    , m_shelf_folder_sessions(m_shared.shelf_folder_sessions)
+    , m_next_private_session_counter(m_shared.next_private_session_counter)
 {
     setObjectName("BlujayOverlay");
     setAttribute(Qt::WA_StyledBackground, false);
@@ -1811,7 +1842,10 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     setFocusPolicy(Qt::StrongFocus);
     hide();
 
-    load_shelf_state();
+    if (!m_shared.shelf_state_loaded) {
+        m_shared.shelf_state_loaded = true;
+        load_shelf_state();
+    }
 
     // Full-bleed header and footer bands snug to the top and bottom edges, with centered content inside each band.
     auto* layout = new QVBoxLayout(this);
@@ -2084,8 +2118,8 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
         m_desk_delegate->set_hovered_pos(pos);
         m_desk_rows->viewport()->update();
     };
-    m_desk_rows->on_desk_drop = [this](int tab_index, QListWidgetItem* target, BlujayOverlayList::DropZone zone) {
-        handle_desk_drop_on_desk(tab_index, target, static_cast<DropPlacement>(zone));
+    m_desk_rows->on_desk_drop = [this](quintptr tab_ptr, QListWidgetItem* target, BlujayOverlayList::DropZone zone) {
+        handle_desk_drop_on_desk(tab_ptr, target, static_cast<DropPlacement>(zone));
     };
 
     // Wire Shelf list callbacks.
@@ -2098,8 +2132,8 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_shelf_rows->on_item_double_clicked = [this](QListWidgetItem& item) { handle_item_double_clicked(Pane::Shelf, item); };
     m_shelf_rows->on_item_middle_clicked = [this](QListWidgetItem& item) { handle_middle_click(Pane::Shelf, item); };
     m_shelf_rows->on_item_context_menu = [this](QListWidgetItem& item, QPoint global_pos) { show_row_context_menu(Pane::Shelf, item, global_pos); };
-    m_shelf_rows->on_desk_drop = [this](int tab_index, QListWidgetItem* target, BlujayOverlayList::DropZone zone) {
-        handle_desk_drop_on_shelf(tab_index, target, static_cast<DropPlacement>(zone));
+    m_shelf_rows->on_desk_drop = [this](quintptr tab_ptr, QListWidgetItem* target, BlujayOverlayList::DropZone zone) {
+        handle_desk_drop_on_shelf(tab_ptr, target, static_cast<DropPlacement>(zone));
     };
     m_shelf_rows->on_desk_folder_drop = [this](BlujayTabTree::DeskFolderId folder_id, QListWidgetItem* target, BlujayOverlayList::DropZone zone) {
         handle_desk_folder_drop_on_shelf(folder_id, target, static_cast<DropPlacement>(zone));
@@ -2335,19 +2369,189 @@ WebView::Autocomplete& BlujayOverlay::active_autocomplete()
     return is_private_context() ? *m_private_autocomplete : *m_autocomplete;
 }
 
+bool BlujayOverlay::shares_desk() const
+{
+    return !m_owned_shared_state;
+}
+
+Vector<BrowserWindow*> BlujayOverlay::desk_windows() const
+{
+    Vector<BrowserWindow*> windows;
+    if (!m_window.is_closing())
+        windows.append(&m_window);
+    if (!shares_desk())
+        return windows;
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        auto* window = as_if<BrowserWindow>(widget);
+        if (!window || window == &m_window || window->is_closing())
+            continue;
+        if (window->is_private() == WebView::IsPrivate::Yes || window->is_popup_window() == BrowserWindow::IsPopupWindow::Yes)
+            continue;
+        windows.append(window);
+    }
+    return windows;
+}
+
+bool BlujayOverlay::is_live_desk_tab(Tab const* tab) const
+{
+    if (!tab)
+        return false;
+    auto* owner = tab->browser_window();
+    if (!owner || owner->is_closing())
+        return false;
+    if (!shares_desk() && owner != &m_window)
+        return false;
+    if (shares_desk() && (owner->is_private() == WebView::IsPrivate::Yes || owner->is_popup_window() == BrowserWindow::IsPopupWindow::Yes))
+        return false;
+    return owner->tab_index(const_cast<Tab*>(tab)) >= 0;
+}
+
+bool BlujayOverlay::is_tab_visible_in_other_window(Tab const* tab) const
+{
+    if (!tab || !shares_desk())
+        return false;
+    auto* owner = tab->browser_window();
+    return owner && owner != &m_window && !owner->is_closing() && owner->current_tab() == tab;
+}
+
+Tab* BlujayOverlay::tab_from_pointer_value(quintptr ptr_value) const
+{
+    if (ptr_value == 0)
+        return nullptr;
+    for (auto* window : desk_windows()) {
+        for (int i = 0; i < window->tab_count(); ++i) {
+            if (auto* tab = window->tab_at(i); tab && reinterpret_cast<quintptr>(tab) == ptr_value)
+                return tab;
+        }
+    }
+    return nullptr;
+}
+
+Tab* BlujayOverlay::tab_from_item(QListWidgetItem const* item) const
+{
+    if (!item || !item->data(ROW_TAB_PTR_ROLE).isValid())
+        return nullptr;
+    return tab_from_pointer_value(static_cast<quintptr>(item->data(ROW_TAB_PTR_ROLE).toULongLong()));
+}
+
+bool BlujayOverlay::is_untouched_blank_tab(Tab const* tab) const
+{
+    if (!tab)
+        return false;
+    if (tab->is_private() == WebView::IsPrivate::Yes || (tab->session_key().has_value() && !tab->session_key()->is_empty()))
+        return false;
+    if (!is_blank(tab->url()))
+        return false;
+    if (tab->is_loaded() && (tab->view().can_navigate_back() || tab->view().can_navigate_forward()))
+        return false;
+    auto* mutable_tab = const_cast<Tab*>(tab);
+    if (m_tab_tree.has_children(mutable_tab) || m_tab_tree.parent_of(mutable_tab) || m_tab_tree.folder_of(mutable_tab).has_value())
+        return false;
+    if (m_tab_tree.custom_title(mutable_tab).has_value())
+        return false;
+    return true;
+}
+
+void BlujayOverlay::cleanup_untouched_blank_placeholder(Tab* placeholder)
+{
+    if (!placeholder || placeholder->browser_window() != &m_window)
+        return;
+    if (m_window.tab_count() <= 1 || !is_untouched_blank_tab(placeholder))
+        return;
+    auto idx = m_window.tab_index(placeholder);
+    if (idx < 0)
+        return;
+    TemporaryChange suppress(m_suppress_single_tab_undo_capture, true);
+    m_window.close_tab_without_keeping_it(idx);
+}
+
+void BlujayOverlay::activate_desk_tab(Tab* tab)
+{
+    if (!is_live_desk_tab(tab))
+        return;
+
+    auto* source_window = tab->browser_window();
+    if (!source_window)
+        return;
+
+    if (source_window == &m_window) {
+        m_window.tab_widget().set_current_tab(tab);
+        notify_desk_changed();
+        return;
+    }
+
+    QPointer<Tab> previous_tab = m_window.current_tab();
+    bool const had_single_blank_placeholder = (m_window.tab_count() == 1 && previous_tab && previous_tab != tab && is_untouched_blank_tab(previous_tab));
+    bool const was_visible_in_source = (source_window->current_tab() == tab);
+
+    if (was_visible_in_source && (source_window->tab_count() == 1 || (!had_single_blank_placeholder && previous_tab && previous_tab != tab && previous_tab->browser_window() == &m_window))) {
+        source_window->transfer_tab_to_viewport(*tab, m_window, Web::HTML::ActivateTab::Yes);
+        if (previous_tab && previous_tab != tab && previous_tab->browser_window() == &m_window)
+            m_window.transfer_tab_to_viewport(*previous_tab, *source_window, Web::HTML::ActivateTab::Yes);
+    } else {
+        source_window->transfer_tab_to_viewport(*tab, m_window, Web::HTML::ActivateTab::Yes);
+        if (had_single_blank_placeholder && previous_tab)
+            cleanup_untouched_blank_placeholder(previous_tab);
+    }
+    notify_desk_changed();
+}
+
+Tab* BlujayOverlay::find_hidden_desk_tab_for_viewport() const
+{
+    auto is_hidden_in_other_window = [&](Tab const* candidate) {
+        if (!is_live_desk_tab(candidate))
+            return false;
+        auto* owner = candidate->browser_window();
+        return owner && owner != &m_window && owner->current_tab() != candidate;
+    };
+
+    for (auto const& candidate : m_activation_history) {
+        if (is_hidden_in_other_window(candidate))
+            return candidate;
+    }
+    for (auto const& candidate : m_recent_tabs) {
+        if (is_hidden_in_other_window(candidate))
+            return candidate;
+    }
+    for (auto* window : desk_windows()) {
+        if (window == &m_window)
+            continue;
+        for (int i = 0; i < window->tab_count(); ++i) {
+            if (auto* candidate = window->tab_at(i); is_hidden_in_other_window(candidate))
+                return candidate;
+        }
+    }
+    return nullptr;
+}
+
+void BlujayOverlay::notify_desk_changed()
+{
+    for (auto* window : desk_windows()) {
+        auto* overlay = window->blujay_overlay();
+        if (!overlay)
+            continue;
+        if (overlay->m_task_scope_folder_id.has_value() && !m_tab_tree.has_folder(*overlay->m_task_scope_folder_id))
+            overlay->set_task_scope_folder({});
+        if (overlay->isVisible())
+            overlay->schedule_rows_refresh();
+    }
+}
+
 Tab* BlujayOverlay::find_open_tab_with_url(URL::URL const& url, WebView::IsPrivate want_private, Optional<String> const& want_session_key, Optional<BlujayTabTree::DeskFolderId> scope_folder_id) const
 {
-    for (int i = 0; i < m_window.tab_count(); ++i) {
-        auto* tab = m_window.tab_at(i);
-        if (!tab || !tab->url().equals(url, URL::ExcludeFragment::Yes))
-            continue;
-        if (tab->is_private() != want_private)
-            continue;
-        if (tab->session_key() != want_session_key)
-            continue;
-        if (scope_folder_id.has_value() && m_tab_tree.folder_of(tab) != scope_folder_id)
-            continue;
-        return tab;
+    for (auto* window : desk_windows()) {
+        for (int i = 0; i < window->tab_count(); ++i) {
+            auto* tab = window->tab_at(i);
+            if (!tab || !tab->url().equals(url, URL::ExcludeFragment::Yes))
+                continue;
+            if (tab->is_private() != want_private)
+                continue;
+            if (tab->session_key() != want_session_key)
+                continue;
+            if (scope_folder_id.has_value() && m_tab_tree.folder_of(tab) != scope_folder_id)
+                continue;
+            return tab;
+        }
     }
     return nullptr;
 }
@@ -3066,8 +3270,7 @@ bool BlujayOverlay::try_import_pasted_markdown(QString const& raw_text, bool fro
         for (int row = 0; row < m_desk_rows->count(); ++row) {
             auto* candidate = m_desk_rows->item(row);
             if (static_cast<RowKind>(candidate->data(ROW_KIND_ROLE).toInt()) == RowKind::OpenTab
-                && candidate->data(ROW_TAB_INDEX_ROLE).isValid()
-                && m_window.tab_at(candidate->data(ROW_TAB_INDEX_ROLE).toInt()) == first_imported_tab) {
+                && tab_from_item(candidate) == first_imported_tab) {
                 select_row(m_desk_rows, row);
                 break;
             }
@@ -3127,7 +3330,7 @@ void BlujayOverlay::stop_editing()
     if (target_tab) {
         set_active_pane(Pane::Desk, false);
         for (int i = 0; i < m_desk_rows->count(); ++i) {
-            if (m_desk_rows->item(i)->data(ROW_TAB_INDEX_ROLE).isValid() && m_window.tab_at(m_desk_rows->item(i)->data(ROW_TAB_INDEX_ROLE).toInt()) == target_tab) {
+            if (tab_from_item(m_desk_rows->item(i)) == target_tab) {
                 select_row(m_desk_rows, i);
                 break;
             }
@@ -3169,14 +3372,21 @@ void BlujayOverlay::note_tab_activated(Tab* tab)
 
 Tab* BlujayOverlay::preferred_tab_after_closing(Tab const& closing_tab) const
 {
+    auto is_available_for_this_window = [&](Tab const* candidate) {
+        if (!candidate || candidate == &closing_tab || !is_live_desk_tab(candidate))
+            return false;
+        auto* owner = candidate->browser_window();
+        // Prefer tabs already in this window or hidden in another window (never steal a tab visible in another window).
+        return owner == &m_window || (owner && owner->current_tab() != candidate);
+    };
     for (auto const& candidate : m_activation_history) {
-        if (candidate && candidate != &closing_tab && m_window.tab_index(candidate) >= 0)
+        if (is_available_for_this_window(candidate))
             return candidate;
     }
-    if (auto* parent = parent_tab_of(&closing_tab); parent && parent != &closing_tab && m_window.tab_index(parent) >= 0)
+    if (auto* parent = parent_tab_of(&closing_tab); is_available_for_this_window(parent))
         return parent;
     for (auto const& candidate : m_recent_tabs) {
-        if (candidate && candidate != &closing_tab && m_window.tab_index(candidate) >= 0)
+        if (is_available_for_this_window(candidate))
             return candidate;
     }
     return nullptr;
@@ -3186,12 +3396,14 @@ Vector<Tab*> BlujayOverlay::tabs_by_recency()
 {
     Vector<Tab*> tabs;
     for (auto const& recent : m_recent_tabs) {
-        if (recent && m_window.tab_index(recent) >= 0)
+        if (recent && is_live_desk_tab(recent))
             tabs.append(recent);
     }
-    for (int i = 0; i < m_window.tab_count(); ++i) {
-        if (auto* tab = m_window.tab_at(i); tab && !tabs.contains_slow(tab))
-            tabs.append(tab);
+    for (auto* window : desk_windows()) {
+        for (int i = 0; i < window->tab_count(); ++i) {
+            if (auto* tab = window->tab_at(i); tab && !tabs.contains_slow(tab))
+                tabs.append(tab);
+        }
     }
     return tabs;
 }
@@ -3542,9 +3754,8 @@ void BlujayOverlay::did_create_tab(Tab& tab)
     if (!m_tab_tree.parent_of(&tab) && !m_tab_tree.folder_of(&tab).has_value()) {
         m_tab_tree.add_to_folder(&tab, *m_task_scope_folder_id, BlujayTabTree::InsertPosition::First);
         schedule_persist_tab_tree();
-        if (isVisible())
-            schedule_rows_refresh();
     }
+    notify_desk_changed();
 }
 
 void BlujayOverlay::did_open_background_tab(Tab& tab, Tab* source_tab)
@@ -3571,16 +3782,14 @@ void BlujayOverlay::did_open_child_tab(Tab& child, Tab& parent)
     if (auto* trail = m_window.blujay_history_trail())
         trail->did_open_child_tab(child, parent);
     schedule_persist_tab_tree();
-    if (isVisible())
-        schedule_rows_refresh();
+    notify_desk_changed();
 }
 
 void BlujayOverlay::did_duplicate_tab(Tab& duplicate, Tab& source)
 {
     m_tab_tree.attach_sibling(&duplicate, &source);
     schedule_persist_tab_tree();
-    if (isVisible())
-        schedule_rows_refresh();
+    notify_desk_changed();
 }
 
 void BlujayOverlay::did_reopen_tab(Tab& tab, URL::URL const& url)
@@ -3592,7 +3801,7 @@ void BlujayOverlay::did_reopen_tab(Tab& tab, URL::URL const& url)
         auto entry = AK::move(*closed);
         m_undo_stack.remove(i - 1);
         auto const& snapshot = entry.tabs[0];
-        if (entry.external_parent_tab && m_window.tab_index(entry.external_parent_tab) >= 0) {
+        if (entry.external_parent_tab && is_live_desk_tab(entry.external_parent_tab)) {
             did_open_child_tab(tab, *entry.external_parent_tab);
         } else if (entry.existing_folder_id.has_value() && m_tab_tree.has_folder(*entry.existing_folder_id)) {
             m_tab_tree.add_to_folder(&tab, *entry.existing_folder_id, BlujayTabTree::InsertPosition::First);
@@ -3603,7 +3812,7 @@ void BlujayOverlay::did_reopen_tab(Tab& tab, URL::URL const& url)
                 set_task_scope_folder(new_folder_id);
         }
         for (auto const& child : entry.adopted_children) {
-            if (child && child != &tab && m_window.tab_index(child) >= 0)
+            if (child && child != &tab && is_live_desk_tab(child))
                 m_tab_tree.attach_child(child, &tab, BlujayTabTree::InsertPosition::Last);
         }
         if (snapshot.custom_title.has_value())
@@ -3611,8 +3820,7 @@ void BlujayOverlay::did_reopen_tab(Tab& tab, URL::URL const& url)
         if (snapshot.is_collapsed)
             m_tab_tree.set_collapsed(&tab, true);
         schedule_persist_tab_tree();
-        if (isVisible())
-            schedule_rows_refresh();
+        notify_desk_changed();
         for (size_t j = m_closed_tab_parents.size(); j > 0; --j) {
             if (m_closed_tab_parents[j - 1].url == url) {
                 m_closed_tab_parents.remove(j - 1);
@@ -3628,7 +3836,7 @@ void BlujayOverlay::did_reopen_tab(Tab& tab, URL::URL const& url)
             continue;
         auto parent = entry.parent;
         m_closed_tab_parents.remove(i - 1);
-        if (parent && m_window.tab_index(parent) >= 0)
+        if (parent && is_live_desk_tab(parent))
             did_open_child_tab(tab, *parent);
         return;
     }
@@ -3697,7 +3905,7 @@ void BlujayOverlay::did_close_tab(Tab& tab)
                         found = true;
                         break;
                     }
-                    if (m_window.tab_index(recent) >= 0)
+                    if (is_live_desk_tab(recent))
                         ++rank;
                 }
                 if (!found)
@@ -3729,6 +3937,7 @@ void BlujayOverlay::did_close_tab(Tab& tab)
         cancel_inline_edit();
     schedule_persist_tab_tree();
     schedule_tab_change_refresh();
+    notify_desk_changed();
 }
 
 void BlujayOverlay::did_detach_tab(Tab& tab)
@@ -3742,6 +3951,7 @@ void BlujayOverlay::did_detach_tab(Tab& tab)
         m_edit_target_tab = nullptr;
     schedule_persist_tab_tree();
     schedule_tab_change_refresh();
+    notify_desk_changed();
 }
 
 void BlujayOverlay::did_replace_tab(Tab& old_tab, Tab& new_tab)
@@ -3790,6 +4000,7 @@ void BlujayOverlay::did_replace_tab(Tab& old_tab, Tab& new_tab)
     }
     if (isVisible())
         schedule_rows_refresh();
+    notify_desk_changed();
 }
 
 void BlujayOverlay::restore_tab_tree()
@@ -3816,18 +4027,23 @@ void BlujayOverlay::restore_tab_tree()
 
     auto state = BlujayTabTree::deserialize_session_state(json.value());
     HashMap<i64, void*> tab_for_session_id;
-    for (int i = 0; i < m_window.tab_count(); ++i) {
-        if (auto* tab = m_window.tab_at(i)) {
-            if (auto session_tab_id = tab->session_tab_id(); session_tab_id.has_value())
-                tab_for_session_id.set(*session_tab_id, tab);
+    for (auto* window : desk_windows()) {
+        for (int i = 0; i < window->tab_count(); ++i) {
+            if (auto* tab = window->tab_at(i)) {
+                if (auto session_tab_id = tab->session_tab_id(); session_tab_id.has_value())
+                    tab_for_session_id.set(*session_tab_id, tab);
+            }
         }
     }
+    m_tab_tree.clear();
     m_tab_tree.restore_from_session_state(state, tab_for_session_id);
-    if (auto* trail = m_window.blujay_history_trail()) {
-        for (int i = 0; i < m_window.tab_count(); ++i) {
-            auto* tab = m_window.tab_at(i);
-            if (auto* parent = parent_tab_of(tab); tab && parent)
-                trail->did_open_child_tab(*tab, *parent);
+    for (auto* window : desk_windows()) {
+        if (auto* trail = window->blujay_history_trail()) {
+            for (int i = 0; i < window->tab_count(); ++i) {
+                auto* tab = window->tab_at(i);
+                if (auto* parent = parent_tab_of(tab); tab && parent && parent->browser_window() == window)
+                    trail->did_open_child_tab(*tab, *parent);
+            }
         }
     }
 }
@@ -3867,19 +4083,13 @@ void BlujayOverlay::persist_tab_tree()
         return;
 
     BlujayTabTree::SessionState state;
-    for (auto* widget : QApplication::topLevelWidgets()) {
-        auto* window = as_if<BrowserWindow>(widget);
-        if (!window || window->is_private() == WebView::IsPrivate::Yes)
-            continue;
-        auto* overlay = window->blujay_overlay();
-        if (!overlay)
-            continue;
-        overlay->tab_tree().collect_session_state(
-            [](void* raw_tab) -> Optional<i64> {
-                auto* tab = static_cast<Tab*>(raw_tab);
-                return tab ? tab->session_tab_id() : Optional<i64> {};
-            },
-            state);
+    m_tab_tree.collect_session_state(
+        [](void* raw_tab) -> Optional<i64> {
+            auto* tab = static_cast<Tab*>(raw_tab);
+            return tab ? tab->session_tab_id() : Optional<i64> {};
+        },
+        state);
+    for (auto* window : desk_windows()) {
         for (int i = 0; i < window->tab_count(); ++i) {
             auto* tab = window->tab_at(i);
             if (!tab || tab->is_private() == WebView::IsPrivate::Yes)
@@ -3969,6 +4179,7 @@ void BlujayOverlay::persist_shelf_state()
         root.set("folder_modes"sv, AK::move(folder_modes));
     if (auto result = WebView::write_json_file(path, root); result.is_error())
         dbgln("Unable to persist Blujay shelf state: {}", result.error());
+    notify_desk_changed();
 }
 
 void BlujayOverlay::schedule_tab_change_refresh()
@@ -3999,7 +4210,7 @@ Tab* BlujayOverlay::parent_tab_of(Tab const* tab) const
     if (!tab)
         return nullptr;
     auto* parent = static_cast<Tab*>(m_tab_tree.parent_of(const_cast<Tab*>(tab)));
-    return (parent && m_window.tab_index(parent) >= 0) ? parent : nullptr;
+    return (parent && is_live_desk_tab(parent)) ? parent : nullptr;
 }
 
 QString BlujayOverlay::display_title_for_tab(Tab const* tab) const
@@ -4271,6 +4482,7 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
 
         bool any_loaded = false;
         bool contains_current = false;
+        bool contains_other_window_current = false;
         int audio_state = AUDIO_STATE_NONE;
         bool mic_active = false;
 
@@ -4286,6 +4498,8 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
 
             if (tab == m_tab_under_overlay)
                 contains_current = true;
+            else if (is_tab_visible_in_other_window(tab))
+                contains_other_window_current = true;
             if (tab->is_loaded()) {
                 any_loaded = true;
                 if (tab->view().tab_indicator_visible(WebView::TabIndicator::PlayingAudio))
@@ -4308,6 +4522,7 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         item->setData(ROW_DESCENDANT_COUNT_ROLE, static_cast<int>(folder_tabs.size()));
         item->setData(ROW_IS_COLLAPSED_ROLE, is_collapsed);
         item->setData(ROW_IS_CURRENT_ROLE, is_collapsed && contains_current);
+        item->setData(ROW_IN_OTHER_WINDOW_ROLE, is_collapsed && !contains_current && contains_other_window_current);
         item->setData(ROW_IS_FADED_ROLE, !any_loaded);
         item->setData(ROW_AUDIO_ROLE, is_collapsed ? audio_state : AUDIO_STATE_NONE);
         item->setData(ROW_MIC_ACTIVE_ROLE, is_collapsed && mic_active);
@@ -4323,7 +4538,6 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         connect(tab, &Tab::capture_in_use_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
         connect(tab, &Tab::loaded, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
 
-        auto i = m_window.tab_index(tab);
         auto display_title = display_title_for_tab(tab);
         auto url = qstring_from_ak_string(tab->url().serialize());
         listed_urls.insert(url);
@@ -4341,18 +4555,20 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         }
 
         int number = (shows_numbers && ++tab_number <= 9) ? tab_number : 0;
+        bool in_other_window = is_tab_visible_in_other_window(tab);
 
         auto* item = new QListWidgetItem(tab->favicon(), display_title, m_desk_rows);
-        item->setToolTip(url);
+        item->setToolTip(in_other_window ? tr("%1 (open in another window)").arg(url) : url);
         item->setData(ROW_KIND_ROLE, to_underlying(RowKind::OpenTab));
         item->setData(ROW_URL_ROLE, url);
-        item->setData(ROW_TAB_INDEX_ROLE, i);
+        item->setData(ROW_TAB_PTR_ROLE, static_cast<qulonglong>(reinterpret_cast<quintptr>(tab)));
         item->setData(ROW_DEPTH_ROLE, shows_tree ? static_cast<int>(entry.depth) : 0);
         item->setData(ROW_TITLE_ROLE, display_title);
         if (!shows_tree)
             item->setData(ROW_PARENT_PREFIX_ROLE, parent_prefix_for(tab));
         item->setData(ROW_NUMBER_ROLE, number);
         item->setData(ROW_IS_CURRENT_ROLE, tab == m_tab_under_overlay);
+        item->setData(ROW_IN_OTHER_WINDOW_ROLE, in_other_window);
         item->setData(ROW_IS_FADED_ROLE, !tab->is_loaded());
         item->setData(ROW_AUDIO_ROLE, audio_state);
         item->setData(ROW_MIC_ACTIVE_ROLE, mic_active);
@@ -4790,13 +5006,15 @@ void BlujayOverlay::rebuild_rows()
     // Collect currently open URLs so Shelf favorites can display a subtle live dot.
     // Keep private tabs out of normal live-dot indicators unless stepped into that private folder.
     QSet<QString> open_urls;
-    for (int i = 0; i < m_window.tab_count(); ++i) {
-        if (auto* tab = m_window.tab_at(i)) {
-            if (tab->is_private() == WebView::IsPrivate::Yes
-                && (!is_in_private_scope() || m_tab_tree.folder_of(tab) != m_task_scope_folder_id)) {
-                continue;
+    for (auto* window : desk_windows()) {
+        for (int i = 0; i < window->tab_count(); ++i) {
+            if (auto* tab = window->tab_at(i)) {
+                if (tab->is_private() == WebView::IsPrivate::Yes
+                    && (!is_in_private_scope() || m_tab_tree.folder_of(tab) != m_task_scope_folder_id)) {
+                    continue;
+                }
+                open_urls.insert(qstring_from_ak_string(tab->url().serialize()));
             }
-            open_urls.insert(qstring_from_ak_string(tab->url().serialize()));
         }
     }
 
@@ -4848,8 +5066,7 @@ void BlujayOverlay::rebuild_rows()
     } else {
         m_desk_rows->setCurrentRow(-1);
         for (int i = 0; i < m_desk_rows->count(); ++i) {
-            if (m_desk_rows->item(i)->data(ROW_TAB_INDEX_ROLE).isValid()
-                && m_window.tab_at(m_desk_rows->item(i)->data(ROW_TAB_INDEX_ROLE).toInt()) == m_tab_under_overlay) {
+            if (tab_from_item(m_desk_rows->item(i)) == m_tab_under_overlay) {
                 select_row(m_desk_rows, i);
                 break;
             }
@@ -4959,11 +5176,11 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
 
     switch (kind) {
     case RowKind::OpenTab:
-        if (auto* tab = m_window.tab_at(item->data(ROW_TAB_INDEX_ROLE).toInt())) {
+        if (auto* tab = tab_from_item(item)) {
             if (m_task_scope_folder_id.has_value() && m_tab_tree.folder_of(tab) != m_task_scope_folder_id)
                 set_task_scope_folder({});
             record_overlay_engagement(text, to_underlying(BlujayPickKind::OpenTab), tab->url().serialize());
-            m_window.tab_widget().set_current_tab(tab);
+            activate_desk_tab(tab);
         }
         close();
         return;
@@ -5062,7 +5279,7 @@ void BlujayOverlay::handle_item_clicked(Pane pane, QListWidgetItem& item, QPoint
     if (pane == Pane::Desk && m_desk_delegate->row_has_hover_close(index)) {
         auto close_rect = m_desk_delegate->close_button_rect_for(list->visualItemRect(&item));
         if (close_rect.contains(click_pos)) {
-            close_tab(m_window.tab_at(item.data(ROW_TAB_INDEX_ROLE).toInt()));
+            close_tab(tab_from_item(&item));
             return;
         }
     }
@@ -5100,7 +5317,7 @@ void BlujayOverlay::handle_middle_click(Pane pane, QListWidgetItem& item)
     set_active_pane(pane, false);
     auto kind = static_cast<RowKind>(item.data(ROW_KIND_ROLE).toInt());
     if (kind == RowKind::OpenTab) {
-        close_tab(m_window.tab_at(item.data(ROW_TAB_INDEX_ROLE).toInt()));
+        close_tab(tab_from_item(&item));
         return;
     }
     list_for_pane(pane)->setCurrentItem(&item);
@@ -5180,7 +5397,7 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
 
     switch (kind) {
     case RowKind::OpenTab: {
-        auto* tab = m_window.tab_at(item.data(ROW_TAB_INDEX_ROLE).toInt());
+        auto* tab = tab_from_item(&item);
         if (!tab) {
             menu->deleteLater();
             return;
@@ -5518,20 +5735,24 @@ void BlujayOverlay::toggle_mute_selected_tab()
 void BlujayOverlay::open_url_in_private_tab(URL::URL const& url)
 {
     auto session_key = next_private_session_key();
+    QPointer<Tab> placeholder = (m_window.tab_count() == 1 && is_untouched_blank_tab(m_window.current_tab())) ? m_window.current_tab() : nullptr;
     if (isVisible())
         close();
     set_task_scope_folder({});
     (void)m_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab(), WebView::IsPrivate::Yes, AK::move(session_key));
+    cleanup_untouched_blank_placeholder(placeholder);
     show_toast(tr("Opened in Private tab"));
 }
 
 void BlujayOverlay::open_url_in_isolated_tab(URL::URL const& url)
 {
     auto container_id = next_isolated_container_id();
+    QPointer<Tab> placeholder = (m_window.tab_count() == 1 && is_untouched_blank_tab(m_window.current_tab())) ? m_window.current_tab() : nullptr;
     if (isVisible())
         close();
     set_task_scope_folder({});
     (void)m_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab(), WebView::IsPrivate::No, AK::move(container_id));
+    cleanup_untouched_blank_placeholder(placeholder);
     schedule_persist_tab_tree();
     show_toast(tr("Opened in Isolated tab"));
 }
@@ -5592,12 +5813,13 @@ Tab* BlujayOverlay::reopen_tab_in_session(Tab& source_tab, WebView::IsPrivate is
 {
     auto url = source_tab.url();
     auto custom_title = m_tab_tree.custom_title(&source_tab);
-    bool was_active = (&source_tab == m_window.current_tab());
+    auto& owner_window = source_tab.browser_window() ? *source_tab.browser_window() : m_window;
+    bool was_active = (&source_tab == owner_window.current_tab());
 
     Tab* replacement = nullptr;
     {
         TemporaryChange restoring(m_is_restoring_undo, true);
-        auto& created = m_window.new_tab_from_url(url, was_active ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, BrowserWindow::TabLocation::after_tab(source_tab), is_private, AK::move(session_key));
+        auto& created = owner_window.new_tab_from_url(url, was_active ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, BrowserWindow::TabLocation::after_tab(source_tab), is_private, AK::move(session_key));
         replacement = &created;
     }
     if (custom_title.has_value())
@@ -5687,6 +5909,7 @@ void BlujayOverlay::set_desk_folder_mode(BlujayTabTree::DeskFolderId folder_id, 
         set_task_scope_folder(new_folder_id);
     schedule_persist_tab_tree();
     rebuild_rows_keeping_current_item();
+    notify_desk_changed();
     if (target_mode == BlujayTabTree::FolderMode::Private)
         show_toast(tr("Folder set to Private (erased from history)"));
     else if (target_mode == BlujayTabTree::FolderMode::Isolated)
@@ -5728,13 +5951,15 @@ void BlujayOverlay::open_shelf_url(URL::URL const& url, bool force_new_tab, Shel
     } else if (item_session.mode == BlujayTabTree::FolderMode::Isolated && item_session.container_id.has_value()) {
         if (!force_new_tab) {
             if (auto* existing = find_open_tab_with_url(url, WebView::IsPrivate::No, item_session.container_id)) {
-                m_window.tab_widget().set_current_tab(existing);
+                activate_desk_tab(existing);
                 close();
                 return;
             }
         }
+        QPointer<Tab> placeholder = (m_window.tab_count() == 1 && is_untouched_blank_tab(m_window.current_tab())) ? m_window.current_tab() : nullptr;
         close();
         (void)m_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab(), WebView::IsPrivate::No, item_session.container_id);
+        cleanup_untouched_blank_placeholder(placeholder);
         schedule_persist_tab_tree();
         return;
     }
@@ -5750,7 +5975,7 @@ void BlujayOverlay::open_shelf_url(URL::URL const& url, bool force_new_tab, Shel
     // If this Shelf favorite is already open on the Desk in the matching session, jump straight to it unless Ctrl+Enter forced a new tab.
     if (!force_new_tab && m_pending_new_tab_mode == BlujayTabTree::FolderMode::Default) {
         if (auto* existing = find_open_tab_with_url(url, want_private, want_session_key, m_task_scope_folder_id)) {
-            m_window.tab_widget().set_current_tab(existing);
+            activate_desk_tab(existing);
             close();
             return;
         }
@@ -5804,6 +6029,7 @@ void BlujayOverlay::open_shelf_folder_all(String const& folder_id)
     }
 
     // Clear any prior task scope first so new_tab_from_url doesn't attach these pages into an unrelated folder.
+    QPointer<Tab> placeholder = (m_window.tab_count() == 1 && is_untouched_blank_tab(m_window.current_tab())) ? m_window.current_tab() : nullptr;
     m_task_scope_folder_id.clear();
     close();
 
@@ -5815,9 +6041,11 @@ void BlujayOverlay::open_shelf_folder_all(String const& folder_id)
         auto& tab = m_window.new_tab_from_url(urls[i], activate, BrowserWindow::TabLocation::after_current_tab(), tab_private, session_key);
         opened_tabs.append(&tab);
     }
+    cleanup_untouched_blank_placeholder(placeholder);
     auto desk_folder_id = m_tab_tree.create_folder(folder_title, opened_tabs, false, folder_mode, session_key);
     set_task_scope_folder(desk_folder_id != 0 ? Optional<BlujayTabTree::DeskFolderId> { desk_folder_id } : Optional<BlujayTabTree::DeskFolderId> {});
     schedule_persist_tab_tree();
+    notify_desk_changed();
     if (folder_mode == BlujayTabTree::FolderMode::Private) {
         show_toast(urls.size() == 1
                 ? tr("Opened Private folder (1 tab)")
@@ -5843,7 +6071,13 @@ void BlujayOverlay::navigate_to(URL::URL const& url, bool in_new_tab)
     }
     clear_pending_pasted_link();
     auto const pending_mode = m_pending_new_tab_mode;
-    bool const open_in_new_tab = in_new_tab || m_mode == Mode::NewTab || pending_mode != BlujayTabTree::FolderMode::Default || !tab;
+    QPointer<Tab> blank_placeholder = (!in_new_tab && m_window.tab_count() == 1 && is_untouched_blank_tab(m_window.current_tab())) ? m_window.current_tab() : nullptr;
+    bool const reuse_blank_placeholder = blank_placeholder
+        && pending_mode == BlujayTabTree::FolderMode::Default
+        && !is_in_private_scope()
+        && !is_in_isolated_scope()
+        && (!m_edit_target_tab || m_edit_target_tab == blank_placeholder);
+    bool const open_in_new_tab = !reuse_blank_placeholder && (in_new_tab || m_mode == Mode::NewTab || pending_mode != BlujayTabTree::FolderMode::Default || !tab);
     Optional<WebView::IsPrivate> new_tab_private;
     Optional<String> new_tab_session_key;
     if (open_in_new_tab) {
@@ -5867,11 +6101,14 @@ void BlujayOverlay::navigate_to(URL::URL const& url, bool in_new_tab)
         if (pending_title.has_value()) {
             m_tab_tree.set_custom_title(&new_tab, *pending_title);
         }
+        cleanup_untouched_blank_placeholder(blank_placeholder);
         schedule_persist_tab_tree();
         return;
     }
+    if (reuse_blank_placeholder)
+        tab = blank_placeholder.data();
     if (tab != m_window.current_tab())
-        m_window.tab_widget().set_current_tab(tab);
+        activate_desk_tab(tab);
     if (pending_title.has_value()) {
         m_tab_tree.set_custom_title(tab, *pending_title);
         schedule_persist_tab_tree();
@@ -5887,7 +6124,7 @@ void BlujayOverlay::open_page(StringView url)
         auto const want_private = is_in_private_scope() ? WebView::IsPrivate::Yes : WebView::IsPrivate::No;
         auto const want_session_key = scoped_folder_session_key();
         if (auto* existing = find_open_tab_with_url(*parsed, want_private, want_session_key, m_task_scope_folder_id)) {
-            m_window.tab_widget().set_current_tab(existing);
+            activate_desk_tab(existing);
             close();
             return;
         }
@@ -5900,7 +6137,7 @@ Tab* BlujayOverlay::selected_tab() const
     auto* item = m_desk_rows->currentItem();
     if (m_active_pane != Pane::Desk || !item || static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt()) != RowKind::OpenTab)
         return nullptr;
-    return m_window.tab_at(item->data(ROW_TAB_INDEX_ROLE).toInt());
+    return tab_from_item(item);
 }
 
 Optional<BlujayTabTree::DeskFolderId> BlujayOverlay::selected_desk_folder_id() const
@@ -6118,8 +6355,7 @@ void BlujayOverlay::navigate_out()
     if (auto* parent = parent_tab_of(tab)) {
         for (int i = 0; i < m_desk_rows->count(); ++i) {
             auto* candidate = m_desk_rows->item(i);
-            if (candidate->data(ROW_TAB_INDEX_ROLE).isValid()
-                && m_window.tab_at(candidate->data(ROW_TAB_INDEX_ROLE).toInt()) == parent) {
+            if (tab_from_item(candidate) == parent) {
                 select_row(m_desk_rows, i);
                 return;
             }
@@ -6261,13 +6497,7 @@ void BlujayOverlay::save_branch_to_shelf(Tab* root, Optional<String> const& targ
     if (!root)
         return;
 
-    Vector<void*> all_tabs;
-    all_tabs.ensure_capacity(m_window.tab_count());
-    for (int i = 0; i < m_window.tab_count(); ++i) {
-        if (auto* t = m_window.tab_at(i))
-            all_tabs.append(t);
-    }
-
+    auto all_tabs = all_window_tabs();
     auto branch = m_tab_tree.subtree_preorder(root, all_tabs);
     Vector<Tab*> savable;
     for (auto* raw : branch) {
@@ -6619,9 +6849,9 @@ void BlujayOverlay::cancel_inline_edit()
         reclaim_focus();
 }
 
-void BlujayOverlay::handle_desk_drop_on_desk(int dragged_tab_index, QListWidgetItem* target_item, DropPlacement placement)
+void BlujayOverlay::handle_desk_drop_on_desk(quintptr dragged_tab_ptr, QListWidgetItem* target_item, DropPlacement placement)
 {
-    auto* dragged = m_window.tab_at(dragged_tab_index);
+    auto* dragged = tab_from_pointer_value(dragged_tab_ptr);
     if (!dragged)
         return;
 
@@ -6704,7 +6934,7 @@ void BlujayOverlay::handle_desk_drop_on_desk(int dragged_tab_index, QListWidgetI
     if (target_kind != RowKind::OpenTab)
         return;
 
-    auto* target = m_window.tab_at(target_item->data(ROW_TAB_INDEX_ROLE).toInt());
+    auto* target = tab_from_item(target_item);
     if (!target || target == dragged)
         return;
 
@@ -6745,9 +6975,9 @@ void BlujayOverlay::handle_desk_drop_on_desk(int dragged_tab_index, QListWidgetI
     rebuild_rows_keeping_current_item();
 }
 
-void BlujayOverlay::handle_desk_drop_on_shelf(int dragged_tab_index, QListWidgetItem* target_item, DropPlacement placement)
+void BlujayOverlay::handle_desk_drop_on_shelf(quintptr dragged_tab_ptr, QListWidgetItem* target_item, DropPlacement placement)
 {
-    auto* dragged = m_window.tab_at(dragged_tab_index);
+    auto* dragged = tab_from_pointer_value(dragged_tab_ptr);
     if (!dragged)
         return;
 
@@ -6852,7 +7082,7 @@ void BlujayOverlay::rebuild_rows_keeping_current_item()
     auto url = item ? item->data(ROW_URL_ROLE) : QVariant {};
     auto shelf_id = item ? item->data(ROW_SHELF_ID_ROLE) : QVariant {};
     auto desk_folder_id = item ? item->data(ROW_DESK_FOLDER_ID_ROLE) : QVariant {};
-    auto tab_index = item ? item->data(ROW_TAB_INDEX_ROLE) : QVariant {};
+    auto tab_ptr = item ? item->data(ROW_TAB_PTR_ROLE) : QVariant {};
     auto is_verbatim_search = item ? item->data(ROW_IS_VERBATIM_SEARCH_ROLE) : QVariant {};
     rebuild_rows();
     if (!kind.isValid())
@@ -6879,7 +7109,7 @@ void BlujayOverlay::rebuild_rows_keeping_current_item()
             restore(row);
             return;
         }
-        if (tab_index.isValid() && candidate->data(ROW_TAB_INDEX_ROLE) == tab_index) {
+        if (tab_ptr.isValid() && candidate->data(ROW_TAB_PTR_ROLE) == tab_ptr) {
             restore(row);
             return;
         }
@@ -6904,10 +7134,11 @@ void BlujayOverlay::rebuild_rows_keeping_selection()
 Vector<void*> BlujayOverlay::all_window_tabs() const
 {
     Vector<void*> all_tabs;
-    all_tabs.ensure_capacity(m_window.tab_count());
-    for (int i = 0; i < m_window.tab_count(); ++i) {
-        if (auto* tab = m_window.tab_at(i))
-            all_tabs.append(tab);
+    for (auto* window : desk_windows()) {
+        for (int i = 0; i < window->tab_count(); ++i) {
+            if (auto* tab = window->tab_at(i))
+                all_tabs.append(tab);
+        }
     }
     return all_tabs;
 }
@@ -6945,7 +7176,7 @@ void BlujayOverlay::activate_tab_number(int number)
         if (entry.kind != BlujayTabTree::DeskEntry::Kind::Tab || !entry.tab)
             continue;
         if (++seen == number) {
-            m_window.tab_widget().set_current_tab(static_cast<Tab*>(entry.tab));
+            activate_desk_tab(static_cast<Tab*>(entry.tab));
             if (isVisible())
                 close();
             return;
@@ -6958,7 +7189,7 @@ void BlujayOverlay::go_to_tab_number(int number)
     int seen = 0;
     for (int row = 0; row < m_desk_rows->count(); ++row) {
         auto* item = m_desk_rows->item(row);
-        if (static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt()) != RowKind::OpenTab || !item->data(ROW_TAB_INDEX_ROLE).isValid())
+        if (static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt()) != RowKind::OpenTab || !item->data(ROW_TAB_PTR_ROLE).isValid())
             continue;
         if (++seen == number) {
             set_active_pane(Pane::Desk, false);
@@ -7346,7 +7577,7 @@ void BlujayOverlay::close_desk_folder(BlujayTabTree::DeskFolderId folder_id)
     bool closed_any = false;
     bool all_closed = true;
     for (auto const& ptr : ordered_pointers) {
-        if (ptr && m_window.tab_index(ptr) >= 0)
+        if (ptr && is_live_desk_tab(ptr))
             all_closed = false;
         else
             closed_any = true;
@@ -7360,7 +7591,7 @@ void BlujayOverlay::close_desk_folder(BlujayTabTree::DeskFolderId folder_id)
         filtered.closed_whole_folder = false;
         HashMap<size_t, size_t> remapped_indices;
         for (size_t i = 0; i < ordered_pointers.size(); ++i) {
-            if (ordered_pointers[i] && m_window.tab_index(ordered_pointers[i]) >= 0)
+            if (ordered_pointers[i] && is_live_desk_tab(ordered_pointers[i]))
                 continue;
             auto snapshot = AK::move(undo_entry.tabs[i]);
             if (snapshot.parent_snapshot_index.has_value()) {
@@ -7523,7 +7754,7 @@ void BlujayOverlay::close_selected_branch()
 
     size_t closed_count = 0;
     for (auto const& ptr : ordered_pointers) {
-        if (!ptr || m_window.tab_index(ptr) < 0)
+        if (!ptr || !is_live_desk_tab(ptr))
             ++closed_count;
     }
     if (closed_count == 0)
@@ -7586,9 +7817,9 @@ void BlujayOverlay::undo()
                     restored_folder_id = m_tab_tree.create_folder(*closed.folder_title, folder_roots.span(), closed.folder_collapsed, closed.folder_mode, closed.session_key);
                 } else if (!restored_tabs.is_empty()) {
                     auto* root_tab = restored_tabs[0];
-                    if (closed.external_parent_tab && m_window.tab_index(closed.external_parent_tab) >= 0) {
+                    if (closed.external_parent_tab && is_live_desk_tab(closed.external_parent_tab)) {
                         m_tab_tree.attach_child(root_tab, closed.external_parent_tab, BlujayTabTree::InsertPosition::First);
-                        if (auto* trail = m_window.blujay_history_trail())
+                        if (auto* trail = m_window.blujay_history_trail(); trail && closed.external_parent_tab->browser_window() == &m_window)
                             trail->did_open_child_tab(*root_tab, *closed.external_parent_tab);
                     } else if (closed.existing_folder_id.has_value() && m_tab_tree.has_folder(*closed.existing_folder_id)) {
                         m_tab_tree.add_to_folder(root_tab, *closed.existing_folder_id, BlujayTabTree::InsertPosition::First);
@@ -7596,7 +7827,7 @@ void BlujayOverlay::undo()
                         restored_folder_id = m_tab_tree.create_folder(*closed.folder_title, folder_roots.span(), closed.folder_collapsed, closed.folder_mode, closed.session_key);
                     }
                     for (auto const& child : closed.adopted_children) {
-                        if (child && child != root_tab && m_window.tab_index(child) >= 0)
+                        if (child && child != root_tab && is_live_desk_tab(child))
                             m_tab_tree.attach_child(child, root_tab, BlujayTabTree::InsertPosition::Last);
                     }
                 }
@@ -7663,13 +7894,13 @@ void BlujayOverlay::undo()
                 } else if (!restored_tabs.is_empty()) {
                     for (int i = 0; i < m_desk_rows->count(); ++i) {
                         auto* candidate = m_desk_rows->item(i);
-                        if (candidate->data(ROW_TAB_INDEX_ROLE).isValid()
-                            && m_window.tab_at(candidate->data(ROW_TAB_INDEX_ROLE).toInt()) == restored_tabs[0]) {
+                        if (tab_from_item(candidate) == restored_tabs[0]) {
                             select_row(m_desk_rows, i);
                             break;
                         }
                     }
                 }
+                notify_desk_changed();
 
                 if (closed.closed_whole_folder && closed.folder_title.has_value()) {
                     auto title = qstring_from_ak_string(*closed.folder_title);
@@ -7715,11 +7946,12 @@ void BlujayOverlay::undo()
                 return true;
             },
             [&](UndoRenamedDeskTab& renamed) -> bool {
-                if (!renamed.tab || m_window.tab_index(renamed.tab) < 0)
+                if (!renamed.tab || !is_live_desk_tab(renamed.tab))
                     return false;
                 m_tab_tree.set_custom_title(renamed.tab, renamed.previous_title);
                 schedule_persist_tab_tree();
                 rebuild_rows_keeping_current_item();
+                notify_desk_changed();
                 show_toast(tr("Undid tab rename"));
                 return true;
             },

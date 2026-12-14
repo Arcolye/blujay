@@ -125,6 +125,9 @@ public:
     void did_detach_tab(Tab&);
     void did_replace_tab(Tab& old_tab, Tab& new_tab);
     Tab* preferred_tab_after_closing(Tab const& closing_tab) const;
+    Tab* find_hidden_desk_tab_for_viewport() const;
+    bool is_untouched_blank_tab(Tab const*) const;
+    void notify_desk_changed();
     void restore_tab_tree();
     static Optional<String> saved_session_key_for_tab(i64 session_tab_id);
     BlujayTabTree const& tab_tree() const { return m_tab_tree; }
@@ -241,6 +244,32 @@ private:
 
     using UndoEntry = Variant<UndoClosedTabs, UndoRemovedShelfItem, UndoRenamedDeskTab, UndoRenamedDeskFolder, UndoRenamedShelfItem>;
 
+    struct SharedState {
+        AK_ALLOC_WITH_KMALLOC;
+        BlujayTabTree tab_tree;
+        Vector<QPointer<Tab>> recent_tabs;
+        Vector<QPointer<Tab>> activation_history;
+        Vector<ClosedTabParent> closed_tab_parents;
+        Vector<UndoEntry> undo_stack;
+        HashTable<String> collapsed_shelf_folders;
+        HashMap<String, ShelfFolderSession> shelf_folder_sessions;
+        bool shelf_state_loaded { false };
+        bool tab_tree_persist_is_pending { false };
+        bool suppress_single_tab_undo_capture { false };
+        bool is_restoring_undo { false };
+        u64 next_private_session_counter { 0 };
+    };
+    static SharedState& shared_desk_state();
+
+    bool shares_desk() const;
+    Vector<BrowserWindow*> desk_windows() const;
+    bool is_live_desk_tab(Tab const*) const;
+    bool is_tab_visible_in_other_window(Tab const*) const;
+    Tab* tab_from_pointer_value(quintptr) const;
+    Tab* tab_from_item(QListWidgetItem const*) const;
+    void activate_desk_tab(Tab*);
+    void cleanup_untouched_blank_placeholder(Tab* placeholder);
+
     BlujayOverlayList* active_list() const;
     BlujayOverlayList* list_for_pane(Pane) const;
     void set_active_pane(Pane, bool ensure_selection = true);
@@ -354,8 +383,8 @@ private:
     void commit_inline_edit();
     void cancel_inline_edit();
 
-    void handle_desk_drop_on_desk(int dragged_tab_index, QListWidgetItem* target_item, DropPlacement);
-    void handle_desk_drop_on_shelf(int dragged_tab_index, QListWidgetItem* target_item, DropPlacement);
+    void handle_desk_drop_on_desk(quintptr dragged_tab_ptr, QListWidgetItem* target_item, DropPlacement);
+    void handle_desk_drop_on_shelf(quintptr dragged_tab_ptr, QListWidgetItem* target_item, DropPlacement);
     void handle_desk_folder_drop_on_shelf(BlujayTabTree::DeskFolderId, QListWidgetItem* target_item, DropPlacement);
     void handle_shelf_drop_on_shelf(String const& dragged_id, QListWidgetItem* target_item, DropPlacement);
 
@@ -401,6 +430,8 @@ private:
 #endif
 
     BrowserWindow& m_window;
+    OwnPtr<SharedState> m_owned_shared_state;
+    SharedState& m_shared;
     BlujayOverlayColors m_colors;
     bool m_has_applied_theme { false };
     bool m_is_applying_theme { false };
@@ -410,7 +441,7 @@ private:
     bool m_is_editing { false };
     bool m_rows_refresh_is_pending { false };
     bool m_tab_change_refresh_is_pending { false };
-    bool m_tab_tree_persist_is_pending { false };
+    bool& m_tab_tree_persist_is_pending;
     QPointer<Tab> m_tab_under_overlay;
     // The tab whose address is being edited, when editing started from a highlighted Desk tab.
     QPointer<Tab> m_edit_target_tab;
@@ -421,20 +452,17 @@ private:
     // Title supplied by a pasted single Markdown link, applied if the user navigates to that URL.
     Optional<URL::URL> m_pending_pasted_url;
     Optional<String> m_pending_pasted_title;
-    // Most recently activated first, plus freshly forked background tabs at index 1 for Ctrl+Tab.
-    Vector<QPointer<Tab>> m_recent_tabs;
-    // Strictly tabs the user actually visited, most recent first, used to return to the prior page on close.
-    Vector<QPointer<Tab>> m_activation_history;
-    BlujayTabTree m_tab_tree;
-    // Remembers the parent of recently closed child tabs so Shift+T can put them back under the same parent.
-    Vector<ClosedTabParent> m_closed_tab_parents;
-    Vector<UndoEntry> m_undo_stack;
-    bool m_suppress_single_tab_undo_capture { false };
-    bool m_is_restoring_undo { false };
-    // Collapsed Shelf folder IDs and Shelf folder session modes, persisted to BlujayShelfState.json.
-    HashTable<String> m_collapsed_shelf_folders;
-    HashMap<String, ShelfFolderSession> m_shelf_folder_sessions;
-    u64 m_next_private_session_counter { 0 };
+    // Reference aliases into m_shared so every regular window shares one Desk & Shelf seamlessly.
+    Vector<QPointer<Tab>>& m_recent_tabs;
+    Vector<QPointer<Tab>>& m_activation_history;
+    BlujayTabTree& m_tab_tree;
+    Vector<ClosedTabParent>& m_closed_tab_parents;
+    Vector<UndoEntry>& m_undo_stack;
+    bool& m_suppress_single_tab_undo_capture;
+    bool& m_is_restoring_undo;
+    HashTable<String>& m_collapsed_shelf_folders;
+    HashMap<String, ShelfFolderSession>& m_shelf_folder_sessions;
+    u64& m_next_private_session_counter;
     BlujayTabTree::FolderMode m_pending_new_tab_mode { BlujayTabTree::FolderMode::Default };
 
     // Inline editor state (new Desk/Shelf folder bar + floating in-place rename editor over rows/headers).

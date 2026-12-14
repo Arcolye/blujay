@@ -1767,8 +1767,15 @@ void Application::open_new_tab()
 
 void Application::open_new_window(WebView::IsPrivate is_private)
 {
-    // FIXME: Create a new tab page specific to private windows.
-    new_window({ Application::settings().new_tab_page_url() }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private);
+    auto& window = new_window({ Application::settings().new_tab_page_url() }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private);
+    if (is_private == WebView::IsPrivate::No) {
+        QTimer::singleShot(0, &window, [window = QPointer<BrowserWindow>(&window)] {
+            if (!window)
+                return;
+            if (auto* overlay = window->blujay_overlay(); overlay && !overlay->is_open())
+                overlay->open(BlujayOverlay::Mode::NewTab);
+        });
+    }
 }
 
 void Application::restart_private_browsing_session()

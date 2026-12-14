@@ -178,13 +178,15 @@ public:
 
     WebContentView& view() const { return m_current_tab->view(); }
     WebView::IsPrivate is_private() const { return m_is_private; }
+    IsPopupWindow is_popup_window() const { return m_is_popup_window; }
+    bool is_closing() const { return m_is_closing; }
     SessionStore& session() const;
     Optional<WebView::HistoryEntry> history_entry_for_url(URL::URL const&) const;
     QIcon favicon_for_unloaded_tab(URL::URL const&, Optional<WebView::HistoryEntry> const&) const;
     Optional<SessionWindowId> session_window_id() const { return m_session_window_id; }
 
-    int tab_count() { return m_tabs_container->count(); }
-    int tab_index(Tab*);
+    int tab_count() const { return m_tabs_container->count(); }
+    int tab_index(Tab*) const;
     Tab* tab_at(int index) const { return m_tabs_container->tab(index); }
     TabWidget& tab_widget() const { return *m_tabs_container; }
     WindowToolbar& toolbar() const { return m_tabs_container->toolbar(); }
@@ -274,7 +276,9 @@ public:
     };
     BrowserWindow& detach_tab_to_new_window(int index, QPoint global_position, DetachedWindowFollowsPointer = DetachedWindowFollowsPointer::No);
     void move_tab_to_window(int index, BrowserWindow& target_window, int target_index);
-    void adopt_tab(Tab&, int index);
+    void adopt_tab(Tab&, int index, Web::HTML::ActivateTab = Web::HTML::ActivateTab::Yes);
+    // Transfers a tab between regular Blujay viewport windows without detaching it from the shared Desk.
+    bool transfer_tab_to_viewport(Tab&, BrowserWindow& target_window, Web::HTML::ActivateTab = Web::HTML::ActivateTab::Yes);
 
     // A download that failed marks the downloads button until the downloads are looked at.
     void set_failed_download_count(size_t);
@@ -437,6 +441,7 @@ private:
     WindowCloseCoordinator m_window_close_coordinator;
     Function<void(bool approved)> m_window_close_preflight_on_complete;
     bool m_window_close_approved { false };
+    bool m_is_closing { false };
 
     ExclusiveAccessToast* m_toast { nullptr };
     FullscreenMode* m_fullscreen_mode { nullptr };

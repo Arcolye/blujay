@@ -13,8 +13,9 @@
 
 - [ ] Investigate screen usage on other resolutions/scales. Looks great on my Omarchy at 3x scale.
 - [ ] Change "Private" to "Ghost" in UI? Conveys ephemeral nature of session.
-- [ ] Asymmetrical: "+Tab" on desk header, "+Folder" on shelf header, even though you can make folders on desk, and the URL bar already has a "+" to the right of it.
+- [ ] Asymmetrical: "+Tab" on desk header, "+Folder" on shelf header, even though you can make folders on desk, and the URL bar already has a "+" to the right of it. Not sure what to do there.
 - [ ] Add energy saver option: overlay live blur or snapshot blur or depends on power source. Background: I think the live blur (at least on linux) is CPU intensive, so we can save energy by capturing and blurring the page once on opening the overlay.
+- [ ] Make default page zoom 110% the initial setting
 
 ## Features
 
@@ -25,10 +26,12 @@
 - [x] **Media in the overlay** (`m`): the list marks tabs that are playing or muted, and `m` mutes or unmutes the selected one
 - [x] **Downloads** (`j`): opens `about:downloads`, as Ctrl+J does in other browsers (a key rather than a button)
 - [x] **Renaming tabs**: give a tab your own title in the overlay list
-- [ ] Remove irrelevant Ladybird settings
 - [x] Use SVG from worktree (may need to recreate it from original white background image) *(replaced all logo PNGs with pure vector `blujay.svg`, vector freedesktop/macOS AppIcon SVGs, and SVG-rendered PNG sizes)*
 - [x] "Trails" as a term to better convey the reality of "Tabs" was smart, but after 20 years of using the word "Tab" to describe a...tab, well I think we should completely eliminate the word "trail" and stick with the word "tab" in the UI, and in the code to the extent Ladybird uses that term. Also "trail" adds an incongruent metaphor to our Desk & Shelf analogy.
 - [ ] **Rebindable keys**: pick your own keys in `about:shortcuts`; the overlay and the page already read one table, in `UI/Qt/BlujayKeymap.cpp`
+- [ ] Onboarding: don't start with customization. Just show the New Tab page, with instructions: "Tap Ctrl / Right Click"
+- [ ] Remove irrelevant Ladybird menu bar items
+- [ ] Remove irrelevant Ladybird settings
 
 ## Page Modification
 
@@ -46,7 +49,7 @@
 - [x] Need more mouse controls on the overlay: right click context menus, new tab, ...
 - [x] Export tabs and folders as markdown
 - [x] Import text/markdown as tabs on desk (paste into URL bar)
-- [ ] All Blujay windows have the same desk and shelf tabs? New window is for new window, not new session. We have folder "tasks" for sessions
+- [x] All Blujay windows have the same desk and shelf tabs? New window is for new window, not new session. We have folder "tasks" for sessions *(all regular Blujay windows now act as viewports onto one shared Desk & Shelf, transferring/swapping tabs seamlessly across windows and migrating tabs to a surviving window on close)*
 - [x] Better first suggestion - When typing in the URL bar, I don't want the first suggestion to be "Go to <input>" until it really starts to look like a valid URL.
 - [ ] **Skip Search Result Page ("I'm Feeling Lucky")**: typing a site name you've never visited (e.g. `hacker n`) suggests the direct destination (`Hacker News` — `https://news.ycombinator.com`) so you can jump straight there without going through a search results page.
 - [x] 'U' for undo (after closing a tab, after...anything else?) *(undoes closed Desk tabs, whole Desk folders, tab branches, removed Shelf bookmarks/folders, and renames; deduplicated with `Shift+T`)*
@@ -57,6 +60,7 @@
 - Other ideas for undo:
   - [ ] Graduating a tab to a folder space
 - [ ] **Command Palette?**
+- [ ] Shortcut numbers change to Shelf side when you tab over to the shelf side
 
 ## Rejected features from Arc
 

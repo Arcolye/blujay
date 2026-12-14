@@ -124,6 +124,19 @@ static int visible_browser_window_count()
     return count;
 }
 
+static BrowserWindow* find_surviving_desk_window(BrowserWindow const& closing)
+{
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        auto* window = as_if<BrowserWindow>(widget);
+        if (!window || window == &closing || window->is_closing() || !window->isVisible())
+            continue;
+        if (window->is_private() == WebView::IsPrivate::Yes || window->is_popup_window() == BrowserWindow::IsPopupWindow::Yes)
+            continue;
+        return window;
+    }
+    return nullptr;
+}
+
 FullscreenMode::FullscreenMode(BrowserWindow* window, ExclusiveAccessToast* toast)
     : QObject(window)
     , m_window(window)
@@ -1238,7 +1251,7 @@ void BrowserWindow::uninitialize_tab(Tab* tab)
         QObject::disconnect(&tab->view(), nullptr, this, nullptr);
 }
 
-void BrowserWindow::adopt_tab(Tab& tab, int index)
+void BrowserWindow::adopt_tab(Tab& tab, int index, Web::HTML::ActivateTab activate_tab)
 {
     cancel_window_close_preflight();
 
@@ -1277,7 +1290,57 @@ void BrowserWindow::adopt_tab(Tab& tab, int index)
         tab.view().set_display_metadata(m_screen_observer->display_id(), m_screen_observer->refresh_rate(), m_screen_observer->high_dynamic_range_headroom());
     }
 
-    m_tabs_container->set_current_tab(&tab);
+    if (activate_tab == Web::HTML::ActivateTab::Yes || m_tabs_container->count() == 1)
+        m_tabs_container->set_current_tab(&tab);
+}
+
+bool BrowserWindow::transfer_tab_to_viewport(Tab& tab, BrowserWindow& target_window, Web::HTML::ActivateTab activate_tab)
+{
+    auto index = m_tabs_container->index_of(&tab);
+    if (index < 0)
+        return false;
+
+    if (&target_window == this) {
+        if (activate_tab == Web::HTML::ActivateTab::Yes)
+            m_tabs_container->set_current_tab(&tab);
+        return true;
+    }
+
+    if (is_private() != target_window.is_private())
+        return false;
+
+    cancel_window_close_preflight();
+
+    if (&tab == m_current_tab && m_tabs_container->count() > 1) {
+        Tab* fallback = nullptr;
+        if (m_blujay_overlay) {
+            if (auto* preferred = m_blujay_overlay->preferred_tab_after_closing(tab); preferred && preferred != &tab && m_tabs_container->index_of(preferred) >= 0)
+                fallback = preferred;
+        }
+        if (!fallback) {
+            for (int i = 0; i < m_tabs_container->count(); ++i) {
+                if (auto* candidate = m_tabs_container->tab(i); candidate && candidate != &tab) {
+                    fallback = candidate;
+                    break;
+                }
+            }
+        }
+        if (fallback) {
+            m_tabs_container->set_current_tab(fallback);
+            index = m_tabs_container->index_of(&tab);
+        }
+    }
+
+    if (tab.is_loaded())
+        tab.view().prepare_for_window_move();
+    uninitialize_tab(&tab);
+    m_tabs_container->take_tab(index);
+    if (m_current_tab == &tab)
+        set_current_tab(m_tabs_container->count() > 0 ? m_tabs_container->tab(m_tabs_container->current_index()) : nullptr);
+
+    target_window.adopt_tab(tab, target_window.tab_count(), activate_tab);
+    sync_session_tab_order();
+    return true;
 }
 
 void BrowserWindow::move_tab_to_window(int index, BrowserWindow& target_window, int target_index)
@@ -1486,8 +1549,13 @@ bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for
     auto* tab = m_tabs_container->tab(index);
     if (tab == m_current_tab && m_blujay_overlay) {
         if (auto* next_tab = m_blujay_overlay->preferred_tab_after_closing(*tab); next_tab && next_tab != tab) {
-            m_tabs_container->set_current_tab(next_tab);
-            index = m_tabs_container->index_of(tab);
+            if (auto* owner = next_tab->browser_window(); owner == this) {
+                m_tabs_container->set_current_tab(next_tab);
+                index = m_tabs_container->index_of(tab);
+            } else if (owner && owner->current_tab() != next_tab) {
+                owner->transfer_tab_to_viewport(*next_tab, *this, Web::HTML::ActivateTab::Yes);
+                index = m_tabs_container->index_of(tab);
+            }
         }
     }
     m_tabs_container->remove_tab(index);
@@ -1509,8 +1577,16 @@ bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for
     Application::the().update_reopen_recently_closed_actions();
     tab->deleteLater();
 
-    if (m_tabs_container->count() == 0)
-        close();
+    if (m_tabs_container->count() == 0) {
+        if (m_is_private == WebView::IsPrivate::No && m_is_popup_window == IsPopupWindow::No && m_blujay_overlay) {
+            if (auto* replacement = m_blujay_overlay->find_hidden_desk_tab_for_viewport()) {
+                if (auto* owner = replacement->browser_window(); owner && owner != this)
+                    owner->transfer_tab_to_viewport(*replacement, *this, Web::HTML::ActivateTab::Yes);
+            }
+        }
+        if (m_tabs_container->count() == 0)
+            close();
+    }
 
     return true;
 }
@@ -1750,7 +1826,7 @@ void BrowserWindow::request_to_close_tab(int index)
     tab->request_close();
 }
 
-int BrowserWindow::tab_index(Tab* tab)
+int BrowserWindow::tab_index(Tab* tab) const
 {
     return m_tabs_container->index_of(tab);
 }
@@ -2739,6 +2815,29 @@ void BrowserWindow::wheelEvent(QWheelEvent* event)
 
 void BrowserWindow::closeEvent(QCloseEvent* event)
 {
+    // Blujay: A window is a viewport onto the shared Desk, not a separate session. Closing a non-last
+    // regular window migrates its live tabs silently into a surviving window instead of destroying them.
+    if (m_is_private == WebView::IsPrivate::No && m_is_popup_window == IsPopupWindow::No && !Application::the().is_quitting()) {
+        if (auto* survivor = find_surviving_desk_window(*this)) {
+            Vector<QPointer<Tab>> tabs_to_migrate;
+            tabs_to_migrate.ensure_capacity(m_tabs_container->count());
+            for (int i = 0; i < m_tabs_container->count(); ++i) {
+                if (auto* tab = m_tabs_container->tab(i)) {
+                    bool disposable_blank = survivor->tab_count() > 0 && m_blujay_overlay && m_blujay_overlay->is_untouched_blank_tab(tab);
+                    if (!disposable_blank)
+                        tabs_to_migrate.append(tab);
+                }
+            }
+            for (auto const& tab : tabs_to_migrate) {
+                if (tab && tab->browser_window() == this)
+                    transfer_tab_to_viewport(*tab, *survivor, Web::HTML::ActivateTab::No);
+            }
+            m_window_close_approved = true;
+            if (auto* overlay = survivor->blujay_overlay())
+                overlay->notify_desk_changed();
+        }
+    }
+
     if (!m_window_close_approved) {
         if (m_window_close_coordinator.is_running()) {
             event->ignore();
@@ -2758,6 +2857,8 @@ void BrowserWindow::closeEvent(QCloseEvent* event)
         event->ignore();
         return;
     }
+
+    m_is_closing = true;
 
     Vector<Function<void()>> close_requests;
     for_each_tab([&](auto& tab) {

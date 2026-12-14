@@ -163,6 +163,7 @@ public:
     Optional<Compositing::CompositorLayersDescription> const& compositor_layers() const { return m_compositor_layers; }
 
     void set_window(BrowserWindow&);
+    BrowserWindow* browser_window() const { return m_window; }
     void update_hover_label();
 
     void enter_report_review(Tab* tab_to_activate_on_close, Optional<QString> title = {});

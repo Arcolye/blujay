@@ -53,7 +53,7 @@ enum class BlujayCommand : u8 {
     SelectPageDown,
     SelectPageUp,
     Activate,
-    GoToTab,
+    GoToShelfItem,
     ToggleMute,
     SwitchPane,
     ToggleCollapse,
@@ -72,7 +72,7 @@ struct BlujayBinding {
     // Exactly the modifiers the key is pressed with, other than Ctrl, which is ignored: Ctrl+W does what W does.
     Qt::KeyboardModifiers modifiers { Qt::NoModifier };
     BlujayCommand command;
-    // Which tab GoToTab goes to, counting from 1.
+    // Which Shelf item GoToShelfItem opens, counting from 1.
     int argument { 0 };
     // How about:shortcuts shows the key, one entry per key to press together. Empty for a second key that does the same
     // as a listed one, such as = for +.

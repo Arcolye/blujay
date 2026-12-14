@@ -5,11 +5,14 @@
  */
 
 #include <LibTest/TestCase.h>
+#include <LibURL/Parser.h>
 #include <LibWebView/ContextMenuRequest.h>
+#include <UI/Qt/BlujayKeymap.h>
 #include <UI/Qt/BlujayOverlay.h>
 
 #include <QColor>
 #include <QImage>
+#include <QKeyEvent>
 
 using Ladybird::BlujayOverlay;
 
@@ -154,4 +157,84 @@ TEST_CASE(toast_position_anchors_near_click_and_clamps_to_viewport)
     // Tiny viewport does not underflow or invert clamping bounds.
     auto tiny_pos = BlujayOverlay::toast_position_for_viewport(QSize(60, 20), toast, QPoint(30, 10));
     EXPECT_EQ(tiny_pos, QPoint(0, 0));
+}
+
+TEST_CASE(number_shortcuts_target_visible_shelf_bookmarks)
+{
+    auto make_bookmark = [](StringView id, StringView url_string) {
+        return Ladybird::BookmarkItem {
+            .id = MUST(String::from_utf8(id)),
+            .date_added = {},
+            .last_modified = {},
+            .data = Ladybird::BookmarkItem::Bookmark {
+                .url = URL::Parser::basic_parse(url_string).release_value(),
+                .title = MUST(String::from_utf8(id)),
+                .favicon_hash = {},
+            },
+        };
+    };
+
+    auto make_folder = [](StringView id, Vector<Ladybird::BookmarkItem> children) {
+        return Ladybird::BookmarkItem {
+            .id = MUST(String::from_utf8(id)),
+            .date_added = {},
+            .last_modified = {},
+            .data = Ladybird::BookmarkItem::Folder {
+                .title = MUST(String::from_utf8(id)),
+                .children = move(children),
+            },
+        };
+    };
+
+    Vector<Ladybird::BookmarkItem> collapsed_children;
+    collapsed_children.append(make_bookmark("hidden-1"sv, "https://hidden1.example/"sv));
+    collapsed_children.append(make_bookmark("hidden-2"sv, "https://hidden2.example/"sv));
+
+    Vector<Ladybird::BookmarkItem> expanded_children;
+    expanded_children.append(make_bookmark("nested-1"sv, "https://nested1.example/"sv));
+    expanded_children.append(make_bookmark("nested-2"sv, "https://nested2.example/"sv));
+
+    Vector<Ladybird::BookmarkItem> root_items;
+    root_items.append(make_bookmark("top-1"sv, "https://top1.example/"sv));
+    root_items.append(make_folder("folder-collapsed"sv, move(collapsed_children)));
+    root_items.append(make_folder("folder-expanded"sv, move(expanded_children)));
+    root_items.append(make_bookmark("top-2"sv, "https://top2.example/"sv));
+
+    HashTable<String> collapsed_folders;
+    collapsed_folders.set("folder-collapsed"_string);
+
+    // Out-of-range numbers return nullptr.
+    EXPECT_EQ(BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 0), nullptr);
+    EXPECT_EQ(BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 10), nullptr);
+
+    // Folders themselves are skipped; collapsed folder children are skipped; expanded folder children are numbered in order.
+    auto const* first = BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 1);
+    auto const* second = BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 2);
+    auto const* third = BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 3);
+    auto const* fourth = BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 4);
+    auto const* fifth = BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 5);
+
+    VERIFY(first && second && third && fourth);
+    EXPECT_EQ(first->id, "top-1"_string);
+    EXPECT_EQ(second->id, "nested-1"_string);
+    EXPECT_EQ(third->id, "nested-2"_string);
+    EXPECT_EQ(fourth->id, "top-2"_string);
+    EXPECT_EQ(fifth, nullptr);
+
+    // Expanding the collapsed folder includes its bookmarks in visible order.
+    collapsed_folders.clear();
+    auto const* now_second = BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 2);
+    VERIFY(now_second);
+    EXPECT_EQ(now_second->id, "hidden-1"_string);
+}
+
+TEST_CASE(keymap_binds_number_keys_to_shelf_items)
+{
+    for (int number = 1; number <= 9; ++number) {
+        QKeyEvent event(QEvent::KeyPress, static_cast<Qt::Key>(Qt::Key_0 + number), Qt::NoModifier);
+        auto binding = Ladybird::blujay_binding_for(event);
+        VERIFY(binding.has_value());
+        EXPECT_EQ(binding->command, Ladybird::BlujayCommand::GoToShelfItem);
+        EXPECT_EQ(binding->argument, number);
+    }
 }

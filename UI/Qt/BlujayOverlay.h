@@ -104,8 +104,8 @@ public:
     void edit_address();
     // Copies the address of the current page, and says so for a moment over the page.
     void copy_current_url();
-    // Activates the 1-based tab at that position in the Desk list (no-op if out of range).
-    void activate_tab_number(int number);
+    // Activates (jumps to or opens) the 1-based numbered bookmark on the Shelf (no-op if out of range).
+    void activate_shelf_number(int number);
     // Dismisses the selected Desk tab/folder or removes the selected Shelf item/folder.
     void close_selected_tab();
     // Dismisses the selected Desk tab along with all of its forked children (or the whole Desk folder).
@@ -142,6 +142,8 @@ public:
     static void blur_backdrop_image(QImage&, int radius);
     // Computes the viewport-relative position for a page toast pill, anchored near a link click when available.
     static QPoint toast_position_for_viewport(QSize const& viewport_size, QSize const& toast_size, Optional<QPoint> anchor = {});
+    // Finds the 1-based visible Shelf bookmark in overlay order (skipping folders and collapsed folder contents).
+    static BookmarkItem const* find_numbered_shelf_bookmark(Vector<BookmarkItem> const& items, HashTable<String> const& collapsed_folders, int number);
 
 protected:
     virtual bool eventFilter(QObject*, QEvent*) override;
@@ -402,7 +404,7 @@ private:
     Tab* selected_tab() const;
     QString selected_shelf_id() const;
     QString selected_row_url() const;
-    void go_to_tab_number(int number);
+    void go_to_shelf_number(int number);
     void toggle_bookmark();
     void rebuild_rows_keeping_selection();
     // Rebuilds the lists with the same row selected, wherever it moved to, such as when history arrives after typing.

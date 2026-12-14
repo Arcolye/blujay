@@ -5,17 +5,18 @@
 - [x] **Search suggestions?**: I enabled search suggestions in Ladybird settings, but I don't see them in the Blujay URL bar
 - [x] V (paste) command should open new tab, not replace current tab
 - [x] "Draft" label never goes away, even after form submission or clear field *(removed Draft badge for now)*
-- [x] After switching back to Blujay with the overlay on, the overlay doesn't respond to keys until I close and re-open the overlay. 
+- [x] After switching back to Blujay with the overlay on, the overlay doesn't respond to keys until I close and re-open the overlay.
 - [x] After I close a window, it doesn't go back to a page I was on before that.
 - [ ] Still doesn't respond to keys properly after switching back to Blujay. Details: <details here>
+- [ ] After closing a 2nd window, the 1st window still shows the closed window's active tab as active in another window (dotted line indicator)
 
 ## Tweaks
 
-- [ ] Investigate screen usage on other resolutions/scales. Looks great on my Omarchy at 3x scale.
+- [ ] Investigate UI proportions on other resolutions/scales. Looks great on my Omarchy at 3x scale.
 - [ ] Change "Private" to "Ghost" in UI? Conveys ephemeral nature of session.
 - [ ] Asymmetrical: "+Tab" on desk header, "+Folder" on shelf header, even though you can make folders on desk, and the URL bar already has a "+" to the right of it. Not sure what to do there.
 - [ ] Add energy saver option: overlay live blur or snapshot blur or depends on power source. Background: I think the live blur (at least on linux) is CPU intensive, so we can save energy by capturing and blurring the page once on opening the overlay.
-- [ ] Make default page zoom 110% the initial setting
+- [ ] Make default page zoom 110% the initial setting. "Content-forward".
 
 ## Features
 

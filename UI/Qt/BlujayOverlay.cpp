@@ -106,7 +106,7 @@ static constexpr int AUDIO_STATE_MUTED = 2;
 static constexpr int TREE_INDENT_PX = 20;
 static constexpr int MAX_VISUAL_TREE_DEPTH = 4;
 static constexpr int LEFT_NUMBER_GUTTER_PX = 32;
-static constexpr int SHELF_LEFT_GUTTER_PX = 4;
+static constexpr int DESK_LEFT_GUTTER_PX = 4;
 static constexpr int CHEVRON_HIT_WIDTH_PX = 22;
 static constexpr int OVERLAY_CONTENT_MAX_WIDTH = 1320;
 static constexpr size_t MAX_CLOSED_TAB_PARENTS = 32;
@@ -820,7 +820,7 @@ static void draw_chevron(QPainter& painter, QPointF center, bool collapsed, QCol
 }
 
 // Custom-paints section headers, nested tree connectors, collapsible chevrons, faded states, live badges,
-// favicon badges, title typography, and Desk 1-9 shortcut keycaps.
+// favicon badges, title typography, and Shelf 1-9 shortcut keycaps.
 class OverlayRowDelegate final : public QStyledItemDelegate {
 public:
     AK_ALLOC_WITH_KMALLOC;
@@ -993,7 +993,7 @@ private:
 
         int const row_left = option.rect.left() + m_left_gutter;
 
-        // 1-9 shortcut keycap sits in the dedicated left gutter on the Desk.
+        // 1-9 shortcut keycap sits in the dedicated left gutter on the Shelf.
         if (m_left_gutter >= LEFT_NUMBER_GUTTER_PX && shortcut_number >= 1 && shortcut_number <= 9) {
             constexpr qreal cap_size = 21.0;
             QRectF cap_rect(option.rect.left() + 4.0, option.rect.center().y() - cap_size / 2.0 + 0.5, cap_size, cap_size);
@@ -1604,7 +1604,7 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing);
         auto accent = m_colors.accent.isValid() ? m_colors.accent : palette().color(QPalette::Highlight);
 
-        int gutter = m_pane == BlujayOverlay::Pane::Desk ? LEFT_NUMBER_GUTTER_PX : SHELF_LEFT_GUTTER_PX;
+        int gutter = m_pane == BlujayOverlay::Pane::Shelf ? LEFT_NUMBER_GUTTER_PX : DESK_LEFT_GUTTER_PX;
 
         if (m_drop_row >= 0 && m_drop_row < count()) {
             auto* target = item(m_drop_row);
@@ -1972,7 +1972,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     desk_layout->setContentsMargins(0, 0, 0, 0);
     desk_layout->setSpacing(6);
 
-    m_desk_header = new PaneHeaderWidget(tr("Desk"), LEFT_NUMBER_GUTTER_PX, m_desk_column);
+    m_desk_header = new PaneHeaderWidget(tr("Desk"), DESK_LEFT_GUTTER_PX, m_desk_column);
     m_desk_header->on_clicked = [this] { set_active_pane(Pane::Desk); };
     m_desk_header->on_back_clicked = [this] { step_out_of_task(); };
     m_desk_header->on_scope_clicked = [this] {
@@ -1995,7 +1995,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
 
     m_desk_rows = new BlujayOverlayList(Pane::Desk, m_desk_column);
     m_desk_rows->setObjectName("BlujayRows");
-    m_desk_delegate = new OverlayRowDelegate(LEFT_NUMBER_GUTTER_PX, m_desk_rows);
+    m_desk_delegate = new OverlayRowDelegate(DESK_LEFT_GUTTER_PX, m_desk_rows);
     m_desk_delegate->set_show_hover_close(true);
     m_desk_rows->setItemDelegate(m_desk_delegate);
     desk_layout->addWidget(m_desk_rows, 1);
@@ -2014,7 +2014,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     shelf_layout->setContentsMargins(0, 0, 0, 0);
     shelf_layout->setSpacing(6);
 
-    m_shelf_header = new PaneHeaderWidget(tr("Shelf"), SHELF_LEFT_GUTTER_PX, m_shelf_column);
+    m_shelf_header = new PaneHeaderWidget(tr("Shelf"), LEFT_NUMBER_GUTTER_PX, m_shelf_column);
     m_shelf_header->on_clicked = [this] { set_active_pane(Pane::Shelf); };
     m_shelf_header->on_action_clicked = [this] {
         start_new_folder_edit(Pane::Shelf);
@@ -2024,7 +2024,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
 
     m_shelf_rows = new BlujayOverlayList(Pane::Shelf, m_shelf_column);
     m_shelf_rows->setObjectName("BlujayRows");
-    m_shelf_delegate = new OverlayRowDelegate(SHELF_LEFT_GUTTER_PX, m_shelf_rows);
+    m_shelf_delegate = new OverlayRowDelegate(LEFT_NUMBER_GUTTER_PX, m_shelf_rows);
     m_shelf_rows->setItemDelegate(m_shelf_delegate);
     shelf_layout->addWidget(m_shelf_rows, 1);
 
@@ -4454,9 +4454,7 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
     QListWidgetItem* tabs_header = nullptr;
     int tabs_count = 0;
 
-    auto shows_numbers = !is_filtering && !is_switcher && !m_is_editing;
     auto shows_tree = nested_tabs_enabled() && !is_filtering && !is_switcher;
-    int tab_number = 0;
     auto live_tabs = all_window_tabs();
 
     auto ensure_section_header = [&]() {
@@ -4554,7 +4552,6 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
             mic_active = tab->view().tab_indicator_visible(WebView::TabIndicator::UsingMicrophone);
         }
 
-        int number = (shows_numbers && ++tab_number <= 9) ? tab_number : 0;
         bool in_other_window = is_tab_visible_in_other_window(tab);
 
         auto* item = new QListWidgetItem(tab->favicon(), display_title, m_desk_rows);
@@ -4566,7 +4563,6 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         item->setData(ROW_TITLE_ROLE, display_title);
         if (!shows_tree)
             item->setData(ROW_PARENT_PREFIX_ROLE, parent_prefix_for(tab));
-        item->setData(ROW_NUMBER_ROLE, number);
         item->setData(ROW_IS_CURRENT_ROLE, tab == m_tab_under_overlay);
         item->setData(ROW_IN_OTHER_WINDOW_ROLE, in_other_window);
         item->setData(ROW_IS_FADED_ROLE, !tab->is_loaded());
@@ -4932,6 +4928,9 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
         return best_match;
     }
 
+    auto shows_numbers = !is_filtering && !is_switcher && !m_is_editing;
+    int shelf_number = 0;
+
     auto walk_tree = [&](auto& self, Vector<BookmarkItem> const& items, int depth, QString const& parent_id) -> void {
         for (size_t i = 0; i < items.size(); ++i) {
             auto const& entry = items[i];
@@ -4958,6 +4957,7 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
                 auto url = qstring_from_ak_string(bookmark.url.serialize());
                 listed_urls.insert(url);
                 auto title = bookmark.title.has_value() && !bookmark.title->is_empty() ? qstring_from_ak_string(*bookmark.title) : url;
+                int number = (shows_numbers && ++shelf_number <= 9) ? shelf_number : 0;
 
                 auto direct_session = m_shelf_folder_sessions.get(entry.id).value_or(ShelfFolderSession {});
                 auto effective_session = shelf_item_session(entry.id);
@@ -4967,6 +4967,7 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
                 row_item->setData(ROW_URL_ROLE, url);
                 row_item->setData(ROW_TITLE_ROLE, title);
                 row_item->setData(ROW_DEPTH_ROLE, depth);
+                row_item->setData(ROW_NUMBER_ROLE, number);
                 row_item->setData(ROW_SHELF_ID_ROLE, qstring_from_ak_string(entry.id));
                 row_item->setData(ROW_SHELF_PARENT_ID_ROLE, parent_id);
                 row_item->setData(ROW_SHELF_SIBLING_INDEX_ROLE, static_cast<int>(i));
@@ -5982,7 +5983,7 @@ void BlujayOverlay::open_shelf_url(URL::URL const& url, bool force_new_tab, Shel
     }
 
     // Reuse a blank page if the user is sitting on one in the matching session; otherwise open a new tab so the previous page stays warm on the Desk.
-    auto* current = m_tab_under_overlay.data();
+    auto* current = m_tab_under_overlay ? m_tab_under_overlay.data() : m_window.current_tab();
     bool current_matches_session = current
         && m_pending_new_tab_mode == BlujayTabTree::FolderMode::Default
         && current->is_private() == want_private
@@ -6063,7 +6064,7 @@ void BlujayOverlay::open_shelf_folder_all(String const& folder_id)
 
 void BlujayOverlay::navigate_to(URL::URL const& url, bool in_new_tab)
 {
-    auto* tab = m_edit_target_tab ? m_edit_target_tab.data() : m_tab_under_overlay.data();
+    auto* tab = m_edit_target_tab ? m_edit_target_tab.data() : (m_tab_under_overlay ? m_tab_under_overlay.data() : m_window.current_tab());
     Optional<String> pending_title;
     if (m_pending_pasted_url.has_value() && *m_pending_pasted_url == url
         && m_pending_pasted_title.has_value() && !m_pending_pasted_title->is_empty()) {
@@ -6077,7 +6078,7 @@ void BlujayOverlay::navigate_to(URL::URL const& url, bool in_new_tab)
         && !is_in_private_scope()
         && !is_in_isolated_scope()
         && (!m_edit_target_tab || m_edit_target_tab == blank_placeholder);
-    bool const open_in_new_tab = !reuse_blank_placeholder && (in_new_tab || m_mode == Mode::NewTab || pending_mode != BlujayTabTree::FolderMode::Default || !tab);
+    bool const open_in_new_tab = !reuse_blank_placeholder && (in_new_tab || (isVisible() && m_mode == Mode::NewTab) || pending_mode != BlujayTabTree::FolderMode::Default || !tab);
     Optional<WebView::IsPrivate> new_tab_private;
     Optional<String> new_tab_session_key;
     if (open_in_new_tab) {
@@ -7167,36 +7168,56 @@ Vector<BlujayTabTree::DeskEntry> BlujayOverlay::ordered_desk_entries(bool includ
     return entries;
 }
 
-void BlujayOverlay::activate_tab_number(int number)
+BookmarkItem const* BlujayOverlay::find_numbered_shelf_bookmark(Vector<BookmarkItem> const& items, HashTable<String> const& collapsed_folders, int number)
 {
-    if (number < 1)
-        return;
+    if (number < 1 || number > 9)
+        return nullptr;
+
     int seen = 0;
-    for (auto const& entry : ordered_desk_entries(nested_tabs_enabled(), true)) {
-        if (entry.kind != BlujayTabTree::DeskEntry::Kind::Tab || !entry.tab)
-            continue;
-        if (++seen == number) {
-            activate_desk_tab(static_cast<Tab*>(entry.tab));
-            if (isVisible())
-                close();
-            return;
+    BookmarkItem const* target = nullptr;
+    auto walk = [&](auto& self, Vector<BookmarkItem> const& nodes) -> void {
+        for (auto const& entry : nodes) {
+            if (target)
+                return;
+            if (entry.is_folder()) {
+                if (!collapsed_folders.contains(entry.id))
+                    self(self, entry.folder().children);
+                continue;
+            }
+            if (++seen == number) {
+                target = &entry;
+                return;
+            }
         }
-    }
+    };
+    walk(walk, items);
+    return target;
 }
 
-void BlujayOverlay::go_to_tab_number(int number)
+void BlujayOverlay::activate_shelf_number(int number)
 {
-    int seen = 0;
-    for (int row = 0; row < m_desk_rows->count(); ++row) {
-        auto* item = m_desk_rows->item(row);
-        if (static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt()) != RowKind::OpenTab || !item->data(ROW_TAB_PTR_ROLE).isValid())
+    auto const* target = find_numbered_shelf_bookmark(Application::bookmark_store().root_items(), m_collapsed_shelf_folders, number);
+    if (!target)
+        return;
+
+    auto item_session = shelf_item_session(target->id);
+    m_pending_new_tab_mode = BlujayTabTree::FolderMode::Default;
+    m_mode = Mode::CurrentTab;
+    open_shelf_url(target->bookmark().url, false, item_session);
+}
+
+void BlujayOverlay::go_to_shelf_number(int number)
+{
+    if (number < 1 || number > 9)
+        return;
+    for (int row = 0; row < m_shelf_rows->count(); ++row) {
+        auto* item = m_shelf_rows->item(row);
+        if (item->data(ROW_NUMBER_ROLE).toInt() != number)
             continue;
-        if (++seen == number) {
-            set_active_pane(Pane::Desk, false);
-            select_row(m_desk_rows, row);
-            activate_selected_row(false);
-            return;
-        }
+        set_active_pane(Pane::Shelf, false);
+        select_row(m_shelf_rows, row);
+        activate_selected_row(false);
+        return;
     }
 }
 
@@ -7359,8 +7380,8 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
     case BlujayCommand::Activate:
         activate_selected_row(ctrl);
         return;
-    case BlujayCommand::GoToTab:
-        go_to_tab_number(binding.argument);
+    case BlujayCommand::GoToShelfItem:
+        go_to_shelf_number(binding.argument);
         return;
     case BlujayCommand::ToggleMute:
         toggle_mute_selected_tab();

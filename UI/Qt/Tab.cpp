@@ -175,10 +175,12 @@ public:
     Function<void()> on_reset;
 };
 
-Tab::Tab(BrowserWindow* window, Optional<u64> hub_view_id)
+Tab::Tab(BrowserWindow* window, Optional<u64> hub_view_id, Optional<WebView::IsPrivate> is_private, Optional<String> session_key)
     : QWidget(window)
     , WebView::SettingsObserver(Application::settings())
     , m_window(window)
+    , m_is_private(is_private.value_or(window ? window->is_private() : WebView::IsPrivate::No))
+    , m_session_key(AK::move(session_key))
 {
     create_tab_shell();
     initialize(hub_view_id);
@@ -192,6 +194,8 @@ Tab::Tab(BrowserWindow* window, DeferredTab deferred_tab)
     , m_favicon(deferred_tab.favicon)
     , m_session_tab_id(deferred_tab.session_tab_id)
     , m_deferred_tab(AK::move(deferred_tab))
+    , m_is_private(m_deferred_tab->is_private.value_or(window ? window->is_private() : WebView::IsPrivate::No))
+    , m_session_key(m_deferred_tab->session_key)
 {
     create_tab_shell();
 }
@@ -210,7 +214,8 @@ void Tab::initialize(Optional<u64> hub_view_id)
     auto* tab_layout = static_cast<QBoxLayout*>(layout());
 
     auto view_initial_state = WebContentViewInitialState {
-        .is_private = m_window->is_private(),
+        .is_private = m_is_private,
+        .session_key = m_session_key,
         .maximum_frames_per_second = m_window->refresh_rate(),
         .display_id = m_window->display_id(),
         .high_dynamic_range_headroom = m_window->high_dynamic_range_headroom(),
@@ -227,7 +232,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
     m_javascript_dialog->on_page_dim_change = [this](qreal dim) { m_view->set_page_dim(dim); };
 
     // The window's toolbar holds the address field while it shows this tab.
-    m_location_edit = new LocationEdit(this, Application::settings(), make<SuggestionProvider>(m_window->is_private()));
+    m_location_edit = new LocationEdit(this, Application::settings(), make<SuggestionProvider>(m_is_private));
     m_location_edit->hide();
     m_location_edit->installEventFilter(this);
 
@@ -1819,7 +1824,7 @@ void Tab::refresh_site_settings_popover()
 
 void Tab::show_private_session_popover()
 {
-    if (m_window->is_private() == WebView::IsPrivate::No)
+    if (m_is_private == WebView::IsPrivate::No)
         return;
 
     if (!m_private_session_popover) {

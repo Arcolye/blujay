@@ -256,7 +256,8 @@ static BlujayOverlayColors blujay_colors_from_ladybird_appearance()
 BlujayOverlayColors resolve_blujay_overlay_colors(QWidget const& window, bool is_private, WebView::Appearance const& appearance, Optional<OmarchyThemeColors> const& omarchy)
 {
     if (is_private) {
-        auto const& chrome = Theme::chrome(window);
+        (void)window;
+        auto const& chrome = Theme::private_chrome();
         auto accent = QColor(0x9b, 0x6b, 0xff);
         auto selection = QColor(0x6d, 0x42, 0xc7);
         return BlujayOverlayColors {

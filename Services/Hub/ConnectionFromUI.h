@@ -84,6 +84,8 @@ private:
     virtual void crash_compositor_process() override;
     virtual void launch_devtools_client() override;
     virtual void reset_private_browsing_session() override;
+    virtual void clear_session_site_data(WebView::IsPrivate, String session_key) override;
+    virtual void delete_isolated_session_storage(String session_key) override;
     virtual void notify_compositor_gpu_presentation_unavailable() override;
     virtual void ui_info_changed(Hub::UIInfo info) override;
     virtual Messages::HubServer::ProcessSnapshotsResponse process_snapshots() override;

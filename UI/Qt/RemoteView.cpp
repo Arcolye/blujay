@@ -40,6 +40,7 @@ RemoteView::RemoteView(QWidget& widget, Optional<u64> view_id, Hub::View::Initia
     : BookmarkStoreObserver(Application::bookmark_store())
     , m_widget(widget)
     , m_is_private(initial_state.is_private)
+    , m_session_key(initial_state.session_key)
     , m_device_pixel_ratio(initial_state.device_pixel_ratio)
     , m_display_id(initial_state.display_id)
 {
@@ -94,6 +95,7 @@ bool RemoteView::open_view(Hub::View::InitialState initial_state)
 #ifdef LADYBIRD_HUB_IN_OWN_PROCESS
     auto view = HubConnection::the().create_view({
         .is_private = initial_state.is_private,
+        .session_key = move(initial_state.session_key),
         .device_pixel_ratio = initial_state.device_pixel_ratio,
         .maximum_frames_per_second = initial_state.maximum_frames_per_second,
         .display_id = initial_state.display_id,

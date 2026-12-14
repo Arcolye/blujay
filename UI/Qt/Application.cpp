@@ -474,9 +474,9 @@ public:
             Application::the().open_new_window(WebView::IsPrivate::No);
         });
 
-        auto* new_private_window_action = m_dock_menu->addAction("New Private Window");
-        QObject::connect(new_private_window_action, &QAction::triggered, m_dock_menu, [] {
-            Application::the().open_new_window(WebView::IsPrivate::Yes);
+        auto* new_private_folder_action = m_dock_menu->addAction("New Private Folder");
+        QObject::connect(new_private_folder_action, &QAction::triggered, m_dock_menu, [] {
+            Application::the().new_private_window_action()->trigger();
         });
 
         m_dock_menu->setAsDockMenu();
@@ -2330,7 +2330,7 @@ BrowserWindow* Application::window_of_view(u64 view_id) const
 BrowserWindow* Application::window_for_new_tab(Optional<u64> source_view_id, WebView::IsPrivate is_private) const
 {
     if (source_view_id.has_value()) {
-        if (auto* window = window_of_view(*source_view_id); window && window->is_private() == is_private)
+        if (auto* window = window_of_view(*source_view_id))
             return window;
     }
     for (auto* window : visible_browser_windows_active_first(m_active_window)) {
@@ -2352,7 +2352,9 @@ void Application::open_view_in_new_tab(u64 view_id, Optional<u64> source_view_id
 {
     if (auto* window = window_for_new_tab(source_view_id, is_private)) {
         auto* parent_tab = tab_for_source_view(*window, source_view_id);
-        auto& tab = window->create_new_tab(activate_tab, view_id);
+        auto child_private = parent_tab ? parent_tab->is_private() : is_private;
+        auto child_session_key = parent_tab ? parent_tab->session_key() : Optional<String> {};
+        auto& tab = window->create_new_tab(activate_tab, view_id, child_private, AK::move(child_session_key));
         if (auto* overlay = window->blujay_overlay()) {
             if (parent_tab)
                 overlay->did_open_child_tab(tab, *parent_tab);
@@ -2375,7 +2377,9 @@ void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTa
     }
 
     auto* parent_tab = tab_for_source_view(*window, source_view_id);
-    auto& tab = window->new_tab_from_url(url, activate_tab, BrowserWindow::TabLocation::after_current_tab());
+    auto child_private = parent_tab ? parent_tab->is_private() : is_private;
+    auto child_session_key = parent_tab ? parent_tab->session_key() : Optional<String> {};
+    auto& tab = window->new_tab_from_url(url, activate_tab, BrowserWindow::TabLocation::after_current_tab(), child_private, AK::move(child_session_key));
     if (auto* overlay = window->blujay_overlay()) {
         if (parent_tab)
             overlay->did_open_child_tab(tab, *parent_tab);
@@ -2426,12 +2430,14 @@ void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescri
     }
 
     auto* parent_tab = tab_for_source_view(*window, source_view_id);
+    auto child_private = parent_tab ? parent_tab->is_private() : is_private;
+    auto child_session_key = parent_tab ? parent_tab->session_key() : Optional<String> {};
 
     // NB: Only a plain HTTP(S) GET waits to load in the background, as other navigations may need their source
     //     document, and a session restore or a duplicated tab could not repeat a POST.
     auto can_wait_to_load = navigation.url.scheme().is_one_of("http"sv, "https"sv) && navigation.document_resource.has<Empty>();
     if (activate_tab == Web::HTML::ActivateTab::No && can_wait_to_load) {
-        auto& tab = window->create_deferred_tab(move(navigation), BrowserWindow::TabLocation::after_current_tab());
+        auto& tab = window->create_deferred_tab(move(navigation), BrowserWindow::TabLocation::after_current_tab(), child_private, AK::move(child_session_key));
         if (auto* overlay = window->blujay_overlay()) {
             if (parent_tab)
                 overlay->did_open_child_tab(tab, *parent_tab);
@@ -2441,7 +2447,7 @@ void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescri
         background_tab_loader().enqueue(tab);
         return;
     }
-    auto& tab = window->create_new_tab(activate_tab, BrowserWindow::TabLocation::after_current_tab());
+    auto& tab = window->create_new_tab(activate_tab, BrowserWindow::TabLocation::after_current_tab(), {}, child_private, AK::move(child_session_key));
     tab.view().load(move(navigation));
 
     if (auto* overlay = window->blujay_overlay()) {

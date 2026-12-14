@@ -158,6 +158,7 @@ public:
     static Optional<ViewImplementation&> find_view_by_id(u64);
 
     IsPrivate is_private() const { return m_is_private; }
+    Optional<String> const& session_key() const { return m_session_key; }
     BrowsingSession& session() const { return *m_session; }
 
     // Asks the user, unless an identical prompt is already up, in which case its answer goes to every request for it.
@@ -934,7 +935,7 @@ protected:
     virtual Optional<ScreenRects> screen_rects() const { return {}; }
     void update_compositor_display_metadata(WebContentPage&);
 
-    explicit ViewImplementation(IsPrivate = IsPrivate::No);
+    explicit ViewImplementation(IsPrivate = IsPrivate::No, Optional<String> session_key = {});
 
     void set_owner_view(ViewImplementation& owner_view);
 
@@ -1074,6 +1075,7 @@ protected:
     bool m_accessibility_tree_requested { false };
 
     IsPrivate m_is_private { IsPrivate::No };
+    Optional<String> m_session_key;
     NonnullRefPtr<BrowsingSession> m_session;
 
     // A load the browser's UI started, whose URL the address bar shows while it is the ongoing navigation.

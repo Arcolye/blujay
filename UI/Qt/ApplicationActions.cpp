@@ -228,7 +228,18 @@ void Application::create_application_actions(PageOptions const& options)
     m_new_window_action = make_action("New &Window"sv, [this]() { open_new_window(WebView::IsPrivate::No); });
     m_new_window_action->setShortcuts(QKeySequence::keyBindings(QKeySequence::StandardKey::New));
 
-    m_new_private_window_action = make_action("New Pri&vate Window"sv, [this]() { open_new_window(WebView::IsPrivate::Yes); });
+    m_new_private_window_action = make_action("New Pri&vate Folder"sv, [this]() {
+        auto* window = active_window_if_any();
+        if (!window) {
+            auto& created = new_window({ Application::settings().new_tab_page_url() }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::No);
+            window = &created;
+        }
+        if (auto* overlay = window->blujay_overlay()) {
+            overlay->create_new_private_folder();
+            return;
+        }
+        open_new_window(WebView::IsPrivate::Yes);
+    });
     m_new_private_window_action->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N));
 
     m_reopen_recently_closed_tab_action = make_action("&Reopen Closed Tab"sv, [this, close_active_overlay]() {

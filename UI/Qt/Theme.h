@@ -84,6 +84,7 @@ void set_interface_theme(WebView::ThemePreference);
 void set_color_theme(WebView::ColorTheme);
 
 ChromeColors const& chrome();
+ChromeColors const& private_chrome();
 
 // A private window's chrome is violet-dark in either appearance, so it never looks like a normal window. The chrome
 // inside a window marked as private takes its colors from a palette marked as private.

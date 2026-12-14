@@ -445,3 +445,129 @@ TEST_CASE(desk_folder_replace_dissolve_and_session_persistence)
         restored.remove(tab);
     EXPECT(!restored.has_folder(*restored_folder_id));
 }
+
+TEST_CASE(private_desk_folder_mode_session_key_and_ephemeral_persistence)
+{
+    int tabs[4] {};
+    auto* priv_a = &tabs[0];
+    auto* priv_child = &tabs[1];
+    auto* normal_a = &tabs[2];
+    auto* normal_b = &tabs[3];
+
+    BlujayTabTree tree;
+    auto session_key = MUST(String::from_utf8("private-folder-test-1"sv));
+    Array<void*, 1> priv_roots { priv_a };
+    auto priv_folder = tree.create_folder(MUST(String::from_utf8("Private"sv)), priv_roots, true, BlujayTabTree::FolderMode::Private, session_key);
+    EXPECT(priv_folder != 0);
+    EXPECT(tree.is_folder_private(priv_folder));
+    EXPECT_EQ(tree.folder_mode(priv_folder), BlujayTabTree::FolderMode::Private);
+    EXPECT_EQ(tree.folder_session_key(priv_folder), Optional<String> { session_key });
+
+    // Forking a child from a tab inside the Private folder inherits folder membership.
+    tree.attach_child(priv_child, priv_a);
+    EXPECT_EQ(tree.folder_of(priv_child), Optional<BlujayTabTree::DeskFolderId> { priv_folder });
+
+    // Create a sibling Default folder.
+    Array<void*, 2> normal_roots { normal_a, normal_b };
+    auto normal_folder = tree.create_folder(MUST(String::from_utf8("Work"sv)), normal_roots, false);
+    EXPECT(!tree.is_folder_private(normal_folder));
+    EXPECT_EQ(tree.folder_mode(normal_folder), BlujayTabTree::FolderMode::Default);
+    EXPECT(!tree.folder_session_key(normal_folder).has_value());
+
+    // Ordered Desk entries expose folder_mode for Private folder rows.
+    Array<void*, 4> all_tabs { priv_a, priv_child, normal_a, normal_b };
+    Array<void*, 4> recent_tabs { priv_a, normal_a, priv_child, normal_b };
+    BlujayTabTree::DeskOrderOptions unscoped;
+    unscoped.respect_collapsed = true;
+    auto entries = tree.ordered_desk_entries(all_tabs, recent_tabs, unscoped);
+    EXPECT_EQ(entries[0].kind, BlujayTabTree::DeskEntry::Kind::Folder);
+    EXPECT_EQ(entries[0].folder_id, priv_folder);
+    EXPECT_EQ(entries[0].folder_mode, BlujayTabTree::FolderMode::Private);
+    EXPECT_EQ(entries[0].descendant_count, 2uz);
+
+    // Session persistence skips Private folders while retaining Default folders.
+    HashMap<void*, i64> id_for_tab;
+    id_for_tab.set(priv_a, 1);
+    id_for_tab.set(priv_child, 2);
+    id_for_tab.set(normal_a, 3);
+    id_for_tab.set(normal_b, 4);
+
+    BlujayTabTree::SessionState saved;
+    tree.collect_session_state([&](void* tab) { return id_for_tab.get(tab).copy(); }, saved);
+    EXPECT_EQ(saved.folders.size(), 1uz);
+    EXPECT_EQ(saved.folders[0].title, MUST(String::from_utf8("Work"sv)));
+}
+
+TEST_CASE(isolated_folder_and_standalone_tab_session_persistence_and_empty_folders)
+{
+    int tabs[4] {};
+    auto* iso_a = &tabs[0];
+    auto* iso_b = &tabs[1];
+    auto* standalone_iso = &tabs[2];
+    auto* standalone_priv = &tabs[3];
+
+    BlujayTabTree tree;
+    auto container_a = MUST(String::from_utf8("isolated-work-1"sv));
+    auto container_solo = MUST(String::from_utf8("isolated-solo-2"sv));
+    auto priv_key = MUST(String::from_utf8("blujay-private-3"sv));
+
+    // Empty newly created Desk folder stays alive when scoped and prunes cleanly when empty.
+    auto empty_folder = tree.create_empty_folder(MUST(String::from_utf8("Work"sv)), BlujayTabTree::FolderMode::Isolated, container_a);
+    EXPECT(tree.has_folder(empty_folder));
+    EXPECT(tree.is_folder_isolated(empty_folder));
+    EXPECT_EQ(tree.folder_session_key(empty_folder), Optional<String> { container_a });
+
+    Array<void*, 4> all_tabs { iso_a, iso_b, standalone_iso, standalone_priv };
+    Array<void*, 4> recent_tabs { iso_a, iso_b, standalone_iso, standalone_priv };
+    BlujayTabTree::DeskOrderOptions scoped;
+    scoped.scope_folder_id = empty_folder;
+    EXPECT_EQ(tree.ordered_desk_entries(all_tabs, recent_tabs, scoped).size(), 0uz);
+
+    tree.prune_folder_if_empty(empty_folder);
+    EXPECT(!tree.has_folder(empty_folder));
+
+    // Convert a standalone Isolated tab into a folder preserves Isolated mode & session_key.
+    tree.attach_child(iso_b, iso_a);
+    auto iso_folder = tree.convert_to_folder(iso_a, MUST(String::from_utf8("Work"sv)), BlujayTabTree::FolderMode::Isolated, container_a);
+    EXPECT(tree.is_folder_isolated(iso_folder));
+    EXPECT_EQ(tree.folder_session_key(iso_folder), Optional<String> { container_a });
+
+    // Convert a standalone Private tab into a folder preserves Private mode & session_key.
+    auto priv_folder = tree.convert_to_folder(standalone_priv, MUST(String::from_utf8("Private"sv)), BlujayTabTree::FolderMode::Private, priv_key);
+    EXPECT(tree.is_folder_private(priv_folder));
+    EXPECT_EQ(tree.folder_session_key(priv_folder), Optional<String> { priv_key });
+
+    // Persist and restore Isolated folder + standalone Isolated tab session key (skipping Private folder).
+    HashMap<void*, i64> id_for_tab;
+    id_for_tab.set(iso_a, 10);
+    id_for_tab.set(iso_b, 11);
+    id_for_tab.set(standalone_iso, 12);
+    id_for_tab.set(standalone_priv, 13);
+
+    BlujayTabTree::SessionState saved;
+    tree.collect_session_state([&](void* tab) { return id_for_tab.get(tab).copy(); }, saved);
+    saved.isolated_session_keys.set(10, container_a);
+    saved.isolated_session_keys.set(11, container_a);
+    saved.isolated_session_keys.set(12, container_solo);
+
+    auto json = BlujayTabTree::serialize_session_state(saved);
+    auto decoded = BlujayTabTree::deserialize_session_state(json);
+
+    EXPECT_EQ(decoded.folders.size(), 1uz);
+    EXPECT_EQ(decoded.folders[0].mode, BlujayTabTree::FolderMode::Isolated);
+    EXPECT_EQ(decoded.folders[0].session_key, Optional<String> { container_a });
+    EXPECT_EQ(decoded.isolated_session_keys.get(12).copy(), Optional<String> { container_solo });
+
+    int restored_tabs[3] {};
+    HashMap<i64, void*> tab_for_id;
+    tab_for_id.set(10, &restored_tabs[0]);
+    tab_for_id.set(11, &restored_tabs[1]);
+    tab_for_id.set(12, &restored_tabs[2]);
+
+    BlujayTabTree restored;
+    restored.restore_from_session_state(decoded, tab_for_id);
+    auto restored_folder = restored.folder_of(&restored_tabs[0]);
+    EXPECT(restored_folder.has_value());
+    EXPECT(restored.is_folder_isolated(*restored_folder));
+    EXPECT_EQ(restored.folder_session_key(*restored_folder), Optional<String> { container_a });
+}

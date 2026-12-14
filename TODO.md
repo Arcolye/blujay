@@ -7,8 +7,16 @@
 - [x] "Draft" label never goes away, even after form submission or clear field *(removed Draft badge for now)*
 - [x] After switching back to Blujay with the overlay on, the overlay doesn't respond to keys until I close and re-open the overlay. 
 - [x] After I close a window, it doesn't go back to a page I was on before that.
+- [ ] Still doesn't respond to keys properly after switching back to Blujay. Details: <details here>
 
-## Easy
+## Tweaks
+
+- [ ] Investigate screen usage on other resolutions/scales. Looks great on my Omarchy at 3x scale.
+- [ ] Change "Private" to "Ghost" in UI? Conveys ephemeral nature of session.
+- [ ] Asymmetrical: "+Tab" on desk header, "+Folder" on shelf header, even though you can make folders on desk, and the URL bar already has a "+" to the right of it.
+- [ ] Add energy saver option: overlay live blur or snapshot blur or depends on power source. Background: I think the live blur (at least on linux) is CPU intensive, so we can save energy by capturing and blurring the page once on opening the overlay.
+
+## Features
 
 - [x] Make tab favicons fill the badge. Why shouldn't we make the visually interesting part bigger?
 - [x] **History in the search**: typing in the overlay matches history after tabs and bookmarks, ranked by Ladybird's own autocomplete
@@ -20,18 +28,13 @@
 - [ ] Remove irrelevant Ladybird settings
 - [x] Use SVG from worktree (may need to recreate it from original white background image) *(replaced all logo PNGs with pure vector `blujay.svg`, vector freedesktop/macOS AppIcon SVGs, and SVG-rendered PNG sizes)*
 - [x] "Trails" as a term to better convey the reality of "Tabs" was smart, but after 20 years of using the word "Tab" to describe a...tab, well I think we should completely eliminate the word "trail" and stick with the word "tab" in the UI, and in the code to the extent Ladybird uses that term. Also "trail" adds an incongruent metaphor to our Desk & Shelf analogy.
-
-
-## Medium: real features, but self-contained
-
-- [ ] **Command Palette?**
 - [ ] **Rebindable keys**: pick your own keys in `about:shortcuts`; the overlay and the page already read one table, in `UI/Qt/BlujayKeymap.cpp`
 
-## Harder or uncertain
+## Page Modification
 
 - [ ] **Boosts**: your own CSS and JS per site (depends on Ladybird supporting injected styles and scripts)
-- [ ] **Profiles per space**: separate logins per space (Ladybird seems to have only private windows and one profile. Maybe we wait for Ladybird to support this.)
 - [ ] **Hide element**
+- [ ] Togglable content mode (reader mode, zen mode): small local llm (or something programmatic) finds the primary content in a webpage and renders it simple and large. Nav links negotiable.
 
 ## Ideas: parked, still thinking
 
@@ -41,21 +44,19 @@
 - [x] Position the "forked" pill where where the link (if any) was clicked, not center top.
 - [x] Similarly, indicate within the page or the cursor styling on hover when an ordinary left-click will open a new page *(implemented as a click-anchored "New tab ↗" pill whenever a link opens a foreground child tab, covering both `target="_blank"` and JS `window.open()`)*
 - [x] Need more mouse controls on the overlay: right click context menus, new tab, ...
-- [ ] Togglable content mode (reader mode, zen mode): small local llm finds the primary content in a webpage and renders it simple and large.
 - [x] Export tabs and folders as markdown
 - [x] Import text/markdown as tabs on desk (paste into URL bar)
 - [ ] All Blujay windows have the same desk and shelf tabs? New window is for new window, not new session. We have folder "tasks" for sessions
 - [x] Better first suggestion - When typing in the URL bar, I don't want the first suggestion to be "Go to <input>" until it really starts to look like a valid URL.
 - [ ] **Skip Search Result Page ("I'm Feeling Lucky")**: typing a site name you've never visited (e.g. `hacker n`) suggests the direct destination (`Hacker News` — `https://news.ycombinator.com`) so you can jump straight there without going through a search results page.
 - [x] 'U' for undo (after closing a tab, after...anything else?) *(undoes closed Desk tabs, whole Desk folders, tab branches, removed Shelf bookmarks/folders, and renames; deduplicated with `Shift+T`)*
-- [ ] Treat each folder as having its own options: private? self-contained cookies? You don't need private mode if you can have private folders. Isolation.
+- [x] Treat each folder as having its own options: private? self-contained cookies? You don't need private mode if you can have private folders. Isolation. *(unified Normal / Isolated / Private session modes for both folders and standalone tabs on Desk and Shelf, with persistent per-container cookies/storage/cache and Private windows replaced by Private folders)*
 - [x] In tab history navigation, source tab's history is also prepended. If we nav back to the beginning, to the point where this tab was forked from another, there's a "Close tab?" node there that offers one keypress of resistance before closing the tab and returning to the source tab. (what if source tab has been closed?) *(severs the fork link if the source tab closes; also shows the trail HUD transiently for mouse Back/Forward, trackpad swipe, and Back/Forward actions)*
 - [x] Should navving back from a new tab close the tab (so you're back on the original page)? *(yes for forked child tabs, gated behind the one-step "Close tab?" node)*
 - [ ] When forking a tab, switch parent<->child if the child's URL is a higher level on the same domain name?
-
-## Free thanks to Hyprland
-
-- [x] **Split view**: two Blujay windows, tiled side by side
+- Other ideas for undo:
+  - [ ] Graduating a tab to a folder space
+- [ ] **Command Palette?**
 
 ## Rejected features from Arc
 

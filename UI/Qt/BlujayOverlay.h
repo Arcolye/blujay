@@ -112,6 +112,8 @@ public:
     void close_selected_branch();
     // Undoes the last close, Shelf removal, or rename.
     void undo();
+    // Creates a fresh Private Desk folder (isolated ephemeral BrowsingSession) and steps into it.
+    void create_new_private_folder(Optional<URL::URL> initial_url = {}, Optional<String> title = {});
     // A link opened in a new tab behind the current one, as with a middle click or Ctrl+click.
     void did_create_tab(Tab&);
     void did_open_background_tab(Tab&, Tab* source_tab = nullptr);
@@ -124,6 +126,7 @@ public:
     void did_replace_tab(Tab& old_tab, Tab& new_tab);
     Tab* preferred_tab_after_closing(Tab const& closing_tab) const;
     void restore_tab_tree();
+    static Optional<String> saved_session_key_for_tab(i64 session_tab_id);
     BlujayTabTree const& tab_tree() const { return m_tab_tree; }
     bool is_open() const { return isVisible(); }
 
@@ -158,6 +161,7 @@ private:
 
     enum class InlineEditKind : u8 {
         None,
+        NewDeskFolder,
         NewShelfFolder,
         RenameShelfItem,
         RenameDeskTask,
@@ -198,16 +202,24 @@ private:
         Optional<BlujayTabTree::DeskFolderId> existing_folder_id;
         Optional<BlujayTabTree::DeskFolderId> original_folder_id;
         Optional<String> folder_title;
+        BlujayTabTree::FolderMode folder_mode { BlujayTabTree::FolderMode::Default };
+        Optional<String> session_key;
         Optional<size_t> recency_index;
         bool folder_collapsed { false };
         bool was_scoped { false };
         bool closed_whole_folder { false };
     };
 
+    struct ShelfFolderSession {
+        BlujayTabTree::FolderMode mode { BlujayTabTree::FolderMode::Default };
+        Optional<String> container_id;
+    };
+
     struct UndoRemovedShelfItem {
         BookmarkItem item;
         Optional<String> parent_folder_id;
         size_t index { 0 };
+        ShelfFolderSession session {};
     };
 
     struct UndoRenamedDeskTab {
@@ -287,13 +299,38 @@ private:
     void toggle_mute_selected_tab();
     bool is_dead_space_for_right_click(QPoint const& overlay_pos) const;
     void navigate_to(URL::URL const&, bool in_new_tab);
-    void open_shelf_url(URL::URL const&, bool force_new_tab);
+    void open_shelf_url(URL::URL const& url, bool force_new_tab) { open_shelf_url(url, force_new_tab, ShelfFolderSession {}); }
+    void open_shelf_url(URL::URL const&, bool force_new_tab, ShelfFolderSession const&);
     void open_shelf_folder_all(String const& folder_id);
+    void open_url_in_private_tab(URL::URL const&);
+    void open_url_in_isolated_tab(URL::URL const&);
     void open_page(StringView url);
+    bool is_in_private_scope() const;
+    bool is_in_isolated_scope() const;
+    BlujayTabTree::FolderMode scoped_folder_mode() const;
+    bool is_private_context() const;
+    Optional<String> scoped_folder_session_key() const;
+    String next_private_session_key();
+    String next_isolated_container_id();
+    void set_task_scope_folder(Optional<BlujayTabTree::DeskFolderId>);
+    ShelfFolderSession shelf_folder_session(String const& folder_id) const;
+    ShelfFolderSession shelf_item_session(String const& item_id) const;
+    void set_shelf_item_mode(String const& item_id, BlujayTabTree::FolderMode, bool is_folder);
+    void set_desk_folder_mode(BlujayTabTree::DeskFolderId, BlujayTabTree::FolderMode);
+    void clear_session_site_data(WebView::IsPrivate, String const& session_key, QString const& toast_message);
+    void close_tab_and_erase_history(Tab*);
+    void close_desk_folder_and_erase_history(BlujayTabTree::DeskFolderId);
+    Tab* reopen_tab_in_session(Tab& source_tab, WebView::IsPrivate, Optional<String> session_key, bool erase_history);
+    WebView::Autocomplete& active_autocomplete();
+    Tab* find_open_tab_with_url(URL::URL const&, WebView::IsPrivate, Optional<String> const& session_key, Optional<BlujayTabTree::DeskFolderId> scope_folder_id = {}) const;
+    static BlujayTabTree::FolderMode mode_of_tab(Tab const*);
+    void start_new_folder_edit(Pane);
+    void set_inline_edit_mode(BlujayTabTree::FolderMode);
+    void cycle_inline_edit_mode(int delta = 1);
+    void start_editing(Mode, bool keep_address, BlujayTabTree::FolderMode new_tab_mode = BlujayTabTree::FolderMode::Default);
     void update_navigation_buttons();
     bool handle_overlay_key(QKeyEvent&);
     void run_command(BlujayBinding const&, bool ctrl);
-    void start_editing(Mode, bool keep_address);
     void paste_into_address();
     bool try_import_pasted_markdown(QString const& text, bool from_command_mode = false);
     void clear_pending_pasted_link();
@@ -394,11 +431,15 @@ private:
     Vector<UndoEntry> m_undo_stack;
     bool m_suppress_single_tab_undo_capture { false };
     bool m_is_restoring_undo { false };
-    // Collapsed Shelf folder IDs, persisted to BlujayShelfState.json.
+    // Collapsed Shelf folder IDs and Shelf folder session modes, persisted to BlujayShelfState.json.
     HashTable<String> m_collapsed_shelf_folders;
+    HashMap<String, ShelfFolderSession> m_shelf_folder_sessions;
+    u64 m_next_private_session_counter { 0 };
+    BlujayTabTree::FolderMode m_pending_new_tab_mode { BlujayTabTree::FolderMode::Default };
 
-    // Inline editor state (new Shelf folder bar + floating in-place rename editor over rows/headers).
+    // Inline editor state (new Desk/Shelf folder bar + floating in-place rename editor over rows/headers).
     InlineEditKind m_inline_edit_kind { InlineEditKind::None };
+    BlujayTabTree::FolderMode m_inline_edit_mode { BlujayTabTree::FolderMode::Default };
     bool m_inline_edit_is_in_place { false };
     bool m_forwarding_key_event { false };
     QString m_inline_edit_shelf_id;
@@ -418,6 +459,9 @@ private:
     QWidget* m_inline_edit_bar { nullptr };
     QLabel* m_inline_edit_label { nullptr };
     QLineEdit* m_inline_edit { nullptr };
+    QToolButton* m_inline_mode_normal { nullptr };
+    QToolButton* m_inline_mode_isolated { nullptr };
+    QToolButton* m_inline_mode_private { nullptr };
     QLineEdit* m_in_place_edit { nullptr };
 
     QToolButton* m_back_button { nullptr };
@@ -434,6 +478,7 @@ private:
 
     // The history and search suggestion matches for the typing, from Ladybird's autocomplete engine.
     OwnPtr<WebView::Autocomplete> m_autocomplete;
+    OwnPtr<WebView::Autocomplete> m_private_autocomplete;
     u64 m_history_query_id { 0 };
     // The typing m_history and m_search_suggestions match. Until matches for newer typing arrive, rows that still match stay visible.
     QString m_history_query;

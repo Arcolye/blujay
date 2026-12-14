@@ -135,7 +135,9 @@ void RequestServerManager::for_each_instance(Function<IterationDecision(RequestS
 
 ErrorOr<NonnullRefPtr<RequestServerInstance>> RequestServerManager::launch(NonnullRefPtr<BrowsingSession> session, Optional<Utf16String> site)
 {
-    auto cache_path = site.has_value() ? cache_path_for_site(*site) : Application::request_server_options().cache_path;
+    auto cache_path = site.has_value()
+        ? cache_path_for_site(*session, *site)
+        : session->cache_directory.value_or(Application::request_server_options().cache_path);
     auto instance = adopt_ref(*new RequestServerInstance(session, move(site), move(cache_path)));
     TRY(launch_process(*instance));
     m_instances.append(instance);
@@ -245,7 +247,9 @@ void RequestServerManager::client_disconnected(RequestServerInstance& instance, 
     instance.m_navigation_clients.remove(client_id);
     auto retires_without_delay = instance.m_client_ids_retiring_without_delay.remove(client_id);
 
-    if (!instance.site().has_value() || !instance.m_client_ids.is_empty())
+    bool const is_default_browser_instance = !instance.site().has_value()
+        && &instance.session() == &Application::default_session();
+    if (is_default_browser_instance || !instance.m_client_ids.is_empty())
         return;
 
     // NB: This runs inside a message handler of the instance's control connection, which retiring the instance drops.
@@ -395,9 +399,11 @@ ByteString RequestServerManager::sites_directory() const
 
 // The sandbox of a RequestServer does not stop it from asking whether a path exists, so a name that it could work out
 // itself would tell it which other sites the user has visited.
-ByteString RequestServerManager::cache_path_for_site(Utf16String const& site) const
+ByteString RequestServerManager::cache_path_for_site(BrowsingSession const& session, Utf16String const& site) const
 {
-    auto site_bytes = site.to_byte_string();
+    auto site_bytes = session.storage_key().has_value()
+        ? ByteString::formatted("{}\n{}", *session.storage_key(), site.to_byte_string())
+        : site.to_byte_string();
     auto digest = MUST(Crypto::Authentication::hmac(Crypto::Hash::HashKind::SHA256, m_site_cache_key, site_bytes.bytes()));
     return LexicalPath::join(sites_directory(), encode_hex(digest.bytes())).string();
 }
@@ -535,6 +541,22 @@ NonnullRefPtr<Core::Promise<Empty>> RequestServerManager::clear_cache(UnixDateTi
     settle();
 
     return clearing->promise;
+}
+
+void RequestServerManager::clear_cache_for_session(BrowsingSession& session)
+{
+    for (auto& instance : m_instances) {
+        if (instance->m_session.ptr() == &session)
+            (void)instance->control_client().clear_cache(UnixDateTime::earliest());
+    }
+}
+
+void RequestServerManager::retire_all_for_session(BrowsingSession& session)
+{
+    for (auto& instance : Vector { m_instances }) {
+        if (instance->m_session.ptr() == &session)
+            retire(*instance);
+    }
 }
 
 HashMap<ByteString, RequestServerManager::DormantSiteCache>& RequestServerManager::dormant_site_caches()

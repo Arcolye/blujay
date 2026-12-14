@@ -113,7 +113,7 @@ static ChromeColors const dark_chrome {
     .active_tab_edge = Qt::transparent,
 };
 
-static ChromeColors const private_chrome {
+static ChromeColors const s_private_chrome {
     .strip = rgb(0x110a20),
     .toolbar = rgb(0x2f2347),
     .sidebar = rgb(0x2f2347),
@@ -369,23 +369,28 @@ void mark_private_window(QWidget& window)
     window.setProperty(PRIVATE_WINDOW_PROPERTY, true);
 }
 
+ChromeColors const& private_chrome()
+{
+    return s_private_chrome;
+}
+
 // NB: A palette is marked as private by its color for visited links, which nothing in the chrome uses.
 QPalette chrome_palette(QWidget const& widget)
 {
     auto palette = widget.palette();
     if (auto const* window = widget.window(); window && window->property(PRIVATE_WINDOW_PROPERTY).toBool())
-        palette.setColor(QPalette::LinkVisited, private_chrome.strip);
+        palette.setColor(QPalette::LinkVisited, s_private_chrome.strip);
     return palette;
 }
 
 bool is_private(QPalette const& palette)
 {
-    return palette.color(QPalette::LinkVisited) == private_chrome.strip;
+    return palette.color(QPalette::LinkVisited) == s_private_chrome.strip;
 }
 
 ChromeColors const& chrome(QPalette const& palette)
 {
-    return is_private(palette) ? private_chrome : chrome();
+    return is_private(palette) ? s_private_chrome : chrome();
 }
 
 ChromeColors const& chrome(QWidget const& widget)

@@ -17,6 +17,8 @@ namespace Ladybird {
 static constexpr auto s_command_bindings = to_array<BlujayBinding>({
     { Qt::Key_L, Qt::NoModifier, BlujayCommand::EditAddress, 0, "L"sv, "Edit the address of the selected page"sv },
     { Qt::Key_T, Qt::NoModifier, BlujayCommand::NewTabAddress, 0, "T"sv, "Jump to a tab or Shelf item, or open a new tab"sv },
+    { Qt::Key_P, Qt::NoModifier, BlujayCommand::NewPrivateTab, 0, "P"sv, "Open a new private tab"sv },
+    { Qt::Key_I, Qt::NoModifier, BlujayCommand::NewIsolatedTab, 0, "I"sv, "Open a new isolated tab"sv },
     { Qt::Key_Slash, Qt::NoModifier, BlujayCommand::Search, 0, "/"sv, "Same as T: jump to a tab, Shelf item, or open a new tab"sv },
     { Qt::Key_Tab, Qt::NoModifier, BlujayCommand::SwitchPane, 0, "Tab"sv, "Switch focus between Desk and Shelf"sv },
     { Qt::Key_Backtab, Qt::ShiftModifier, BlujayCommand::SwitchPane, 0, {}, {} },
@@ -26,7 +28,7 @@ static constexpr auto s_command_bindings = to_array<BlujayBinding>({
     { Qt::Key_Backspace, Qt::NoModifier, BlujayCommand::NavigateOut, 0, "Backspace"sv, "Step out of a Desk folder"sv },
     { Qt::Key_S, Qt::NoModifier, BlujayCommand::SaveToShelf, 0, "S"sv, "Save the selected Desk tab to the Shelf"sv },
     { Qt::Key_S, Qt::ShiftModifier, BlujayCommand::SaveBranchToShelf, 0, "Shift S"sv, "Save the selected tab and its children as a Shelf folder"sv },
-    { Qt::Key_G, Qt::NoModifier, BlujayCommand::NewShelfFolder, 0, "G"sv, "Create a new folder on the Shelf"sv },
+    { Qt::Key_G, Qt::NoModifier, BlujayCommand::NewFolder, 0, "G"sv, "Create a new folder on the Desk or Shelf"sv },
     { Qt::Key_E, Qt::NoModifier, BlujayCommand::RenameItem, 0, "E"sv, "Rename the selected Desk task or Shelf item"sv },
     { Qt::Key_F2, Qt::NoModifier, BlujayCommand::RenameItem, 0, {}, {} },
     { Qt::Key_W, Qt::NoModifier, BlujayCommand::CloseTab, 0, "W"sv, "Dismiss the selected tab or folder, or remove the selected Shelf item"sv },
@@ -47,7 +49,7 @@ static constexpr auto s_command_bindings = to_array<BlujayBinding>({
     { Qt::Key_J, Qt::NoModifier, BlujayCommand::Downloads, 0, "J"sv, "Downloads"sv },
     { Qt::Key_Comma, Qt::NoModifier, BlujayCommand::Settings, 0, ","sv, "Settings"sv },
     { Qt::Key_N, Qt::NoModifier, BlujayCommand::NewWindow, 0, "N"sv, "New window"sv },
-    { Qt::Key_N, Qt::ShiftModifier, BlujayCommand::NewPrivateWindow, 0, "Shift N"sv, "New private window"sv },
+    { Qt::Key_N, Qt::ShiftModifier, BlujayCommand::NewPrivateFolder, 0, "Shift N"sv, "New private folder"sv },
     { Qt::Key_Plus, Qt::NoModifier, BlujayCommand::ZoomIn, 0, "+"sv, "Zoom in"sv },
     { Qt::Key_Equal, Qt::NoModifier, BlujayCommand::ZoomIn, 0, {}, {} },
     { Qt::Key_Minus, Qt::NoModifier, BlujayCommand::ZoomOut, 0, "-"sv, "Zoom out"sv },
@@ -127,6 +129,7 @@ static constexpr auto s_page_shortcuts = to_array<ListedShortcut>({
     { "⌃ Tab"sv, "Recent tabs: keep holding Ctrl and press Tab to move, let go to switch"sv },
     { "⌃ Shift Tab"sv, "Recent tabs, starting from the least recent"sv },
     { "⌘ Shift C"sv, "Copy the address of this page"sv },
+    { "⌘ Shift N"sv, "New private folder"sv },
     { "⌘ Click"sv, "Open a link in a background tab (so does a middle click)"sv },
     { "⌘ Shift Click"sv, "Open a link in a new tab, and go to it"sv },
 #else
@@ -140,6 +143,7 @@ static constexpr auto s_page_shortcuts = to_array<ListedShortcut>({
     { "Ctrl Tab"sv, "Recent tabs: keep holding Ctrl and press Tab to move, let go to switch"sv },
     { "Ctrl Shift Tab"sv, "Recent tabs, starting from the least recent"sv },
     { "Ctrl Shift C"sv, "Copy the address of this page"sv },
+    { "Ctrl Shift N"sv, "New private folder"sv },
     { "Ctrl Click"sv, "Open a link in a background tab (so does a middle click)"sv },
     { "Ctrl Shift Click"sv, "Open a link in a new tab, and go to it"sv },
 #endif

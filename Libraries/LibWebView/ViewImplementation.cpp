@@ -123,9 +123,10 @@ void ViewImplementation::did_leave_owners_tab(Badge<PictureInPictureWindow>)
     });
 }
 
-ViewImplementation::ViewImplementation(IsPrivate is_private)
+ViewImplementation::ViewImplementation(IsPrivate is_private, Optional<String> session_key)
     : m_is_private(is_private)
-    , m_session(Application::session_for_new_view(is_private))
+    , m_session_key(move(session_key))
+    , m_session(Application::session_for_new_view(is_private, m_session_key))
     , m_document_cookie_version_buffer(Core::create_shared_version_buffer())
     , m_view_id(s_view_count++)
 {
@@ -4163,14 +4164,19 @@ void ViewImplementation::handle_resize()
 
 ErrorOr<void> ViewImplementation::initialize_tab(Web::HTML::VisibilityState system_visibility_state, Optional<CanonicalTraversable&> traversable)
 {
-    if (!traversable.has_value()) {
-        auto page = TRY(Application::the().open_page_for_new_tab(m_is_private));
+    bool const opened_fresh_page = !traversable.has_value();
+    if (opened_fresh_page) {
+        auto page = TRY(Application::the().open_page_for_new_tab(*m_session));
         traversable = page->traversable();
     }
     display_traversable(*traversable, system_visibility_state);
     // The launched process's initial page, or the page the opener's process opened for the tab, displays it.
     VERIFY(page().is_open());
     VERIFY(page().client().is_private() == m_is_private);
+    if (opened_fresh_page)
+        VERIFY(&page().client().session() == m_session.ptr());
+    else
+        m_session = page().client().session();
 
     if (m_window_handle.is_empty()) {
         m_window_handle = generate_random_uuid();

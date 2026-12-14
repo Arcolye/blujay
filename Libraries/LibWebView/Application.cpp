@@ -1292,18 +1292,186 @@ Web::HTML::CrossProcessId Application::allocate_ui_process_cross_process_id()
     return m_ui_process_cross_process_id_allocator.allocate();
 }
 
-NonnullRefPtr<BrowsingSession> Application::session_for_new_view(IsPrivate is_private)
+static ByteString sanitized_container_directory_name(String const& session_key)
 {
-    if (is_private == IsPrivate::No)
-        return *the().m_default_session;
+    StringBuilder builder;
+    size_t count = 0;
+    for (auto ch : session_key.bytes_as_string_view()) {
+        if (count >= 96)
+            break;
+        if (is_ascii_alphanumeric(ch) || ch == '-' || ch == '_')
+            builder.append(ch);
+        else
+            builder.append('_');
+        ++count;
+    }
+    auto result = builder.to_byte_string();
+    if (result.is_empty() || result == "."sv || result == ".."sv)
+        return "container"sv;
+    return result;
+}
+
+static ByteString container_data_directory(String const& session_key)
+{
+    return LexicalPath::join(Application::profile().paths().data, "Containers"sv, sanitized_container_directory_name(session_key)).string();
+}
+
+static ByteString container_cache_directory(String const& session_key)
+{
+    return LexicalPath::join(Application::request_server_options().cache_path, "Containers"sv, sanitized_container_directory_name(session_key)).string();
+}
+
+NonnullRefPtr<BrowsingSession> Application::session_for_new_view(IsPrivate is_private, Optional<String> const& session_key)
+{
+    auto create_private_session = []() -> NonnullRefPtr<BrowsingSession> {
+        auto session = BrowsingSession::create(IsPrivate::Yes);
+        session->permission_manager = PermissionManager::create_for_private_session(*the().m_default_session->permission_manager);
+        session->permission_manager->register_observer(*the().m_permission_manager_observer);
+        session->permission_manager->on_deadlines_changed = [] { the().schedule_permission_expiry(); };
+        return session;
+    };
+
+    if (is_private == IsPrivate::No) {
+        if (!session_key.has_value() || session_key->is_empty())
+            return *the().m_default_session;
+
+        auto& isolated_sessions = the().m_isolated_sessions_by_key;
+        if (auto existing = isolated_sessions.get(*session_key); existing.has_value() && *existing)
+            return **existing;
+        isolated_sessions.remove_all_matching([](auto const&, auto const& weak_session) { return weak_session.is_null(); });
+
+        auto session = BrowsingSession::create(IsPrivate::No);
+        session->set_storage_key(*session_key);
+
+        auto data_dir = container_data_directory(*session_key);
+        auto cache_dir = container_cache_directory(*session_key);
+        session->cache_directory = cache_dir;
+
+        auto& app = the();
+        auto might_share_profile = app.m_browser_options.headless_mode.has_value()
+            || app.m_browser_options.webdriver_browser_endpoint.has_value()
+            || app.m_stats_log;
+        bool use_sql_database = app.m_browser_options.disable_sql_database == DisableSQLDatabase::No;
+
+        if (use_sql_database) {
+            (void)Core::Directory::create(data_dir, Core::Directory::CreateDirectories::Yes);
+            (void)Core::Directory::create(cache_dir, Core::Directory::CreateDirectories::Yes);
+
+            if (auto database_or_error = Database::Database::create(data_dir, "Browser"sv); !database_or_error.is_error()) {
+                auto database = database_or_error.release_value();
+                if (auto busy_result = database->set_busy_timeout(browsing_database_busy_timeout_ms); busy_result.is_error())
+                    warnln("Unable to set busy timeout on isolated container database '{}': {}", *session_key, busy_result.error());
+                auto migrate_all = [&]() -> ErrorOr<bool> {
+                    if (TRY(CookieJar::migrate_schema(*database, Database::MigrationMode::CheckOnly)) != Database::MigrationOutcome::Success)
+                        return false;
+                    if (TRY(HSTSStore::migrate_schema(*database, Database::MigrationMode::CheckOnly)) != Database::MigrationOutcome::Success)
+                        return false;
+                    if (TRY(StorageJar::migrate_schema(*database, Database::MigrationMode::CheckOnly)) != Database::MigrationOutcome::Success)
+                        return false;
+                    if (TRY(IndexedDBStore::migrate_schema(*database, Database::MigrationMode::CheckOnly)) != Database::MigrationOutcome::Success)
+                        return false;
+                    if (TRY(ServiceWorkerStore::migrate_schema(*database, Database::MigrationMode::CheckOnly)) != Database::MigrationOutcome::Success)
+                        return false;
+
+                    if (TRY(CookieJar::migrate_schema(*database)) != Database::MigrationOutcome::Success)
+                        return false;
+                    if (TRY(HSTSStore::migrate_schema(*database)) != Database::MigrationOutcome::Success)
+                        return false;
+                    if (TRY(StorageJar::migrate_schema(*database)) != Database::MigrationOutcome::Success)
+                        return false;
+                    if (TRY(IndexedDBStore::migrate_schema(*database)) != Database::MigrationOutcome::Success)
+                        return false;
+                    if (TRY(ServiceWorkerStore::migrate_schema(*database)) != Database::MigrationOutcome::Success)
+                        return false;
+                    return true;
+                };
+
+                if (auto migrated = migrate_all(); !migrated.is_error() && migrated.value()) {
+                    session->database = database;
+                    if (auto jar = CookieJar::create(*database); !jar.is_error())
+                        session->cookie_jar = jar.release_value();
+                    else
+                        warnln("Unable to open isolated container cookie jar '{}': {}", *session_key, jar.error());
+                    if (auto hsts = HSTSStore::create(*database); !hsts.is_error())
+                        session->hsts_store = hsts.release_value();
+                    else
+                        warnln("Unable to open isolated container HSTS store '{}': {}", *session_key, hsts.error());
+                    if (auto storage = StorageJar::create(*database); !storage.is_error())
+                        session->storage_jar = storage.release_value();
+                    else
+                        warnln("Unable to open isolated container storage jar '{}': {}", *session_key, storage.error());
+                    if (!might_share_profile) {
+                        if (auto idb = IndexedDBStore::create(*database); !idb.is_error())
+                            session->indexed_db_store = idb.release_value();
+                        else
+                            warnln("Unable to open isolated container IndexedDB store '{}': {}", *session_key, idb.error());
+                        auto sw_dir = LexicalPath::join(data_dir, "ServiceWorkers"sv).string();
+                        if (auto sw = ServiceWorkerStore::create(*database, sw_dir); !sw.is_error())
+                            session->service_worker_store = sw.release_value();
+                        else
+                            warnln("Unable to open isolated container ServiceWorker store '{}': {}", *session_key, sw.error());
+                        if (auto sw_cache = ServiceWorkerCacheStore::create(*database, sw_dir); !sw_cache.is_error())
+                            session->service_worker_cache_store = sw_cache.release_value();
+                        else
+                            warnln("Unable to open isolated container ServiceWorker cache store '{}': {}", *session_key, sw_cache.error());
+                        if (session->service_worker_store)
+                            session->service_worker_registry->load_stored_registrations();
+                        if (session->service_worker_cache_store)
+                            session->service_worker_registry->load_stored_caches();
+                    }
+                } else if (migrated.is_error()) {
+                    warnln("Unable to migrate isolated container database '{}': {}", *session_key, migrated.error());
+                } else {
+                    warnln("Isolated container database '{}' was created by a newer version; site data will not persist", *session_key);
+                }
+            } else {
+                warnln("Unable to open isolated container database '{}': {}", *session_key, database_or_error.error());
+            }
+        }
+
+        if (!session->cookie_jar)
+            session->cookie_jar = CookieJar::create();
+        if (!session->hsts_store)
+            session->hsts_store = HSTSStore::create();
+        if (!session->storage_jar)
+            session->storage_jar = StorageJar::create();
+        session->blob_url_store = make<BlobURLStore>();
+
+        auto file_system_store = use_sql_database
+            ? FileSystemStore::create(LexicalPath::join(data_dir, "FileSystem"sv).string())
+            : FileSystemStore::create_temporary();
+        if (file_system_store.is_error() && use_sql_database)
+            file_system_store = FileSystemStore::create_temporary();
+        if (!file_system_store.is_error())
+            session->file_system_store = file_system_store.release_value();
+
+        auto permissions_path = use_sql_database
+            ? LexicalPath::join(data_dir, "Permissions.json"sv).string()
+            : ByteString {};
+        session->permission_manager = use_sql_database
+            ? PermissionManager::create_for_ordinary_session(permissions_path)
+            : PermissionManager::create_for_private_session(*app.m_default_session->permission_manager);
+        session->permission_manager->register_observer(*app.m_permission_manager_observer);
+        session->permission_manager->on_deadlines_changed = [] { the().schedule_permission_expiry(); };
+
+        isolated_sessions.set(*session_key, session);
+        return session;
+    }
+
+    if (session_key.has_value() && !session_key->is_empty()) {
+        auto& keyed_sessions = the().m_private_sessions_by_key;
+        if (auto existing = keyed_sessions.get(*session_key); existing.has_value() && *existing)
+            return **existing;
+        keyed_sessions.remove_all_matching([](auto const&, auto const& weak_session) { return weak_session.is_null(); });
+        auto session = create_private_session();
+        keyed_sessions.set(*session_key, session);
+        return session;
+    }
 
     if (auto session = the().m_private_session.strong_ref())
         return *session;
 
-    auto session = BrowsingSession::create(IsPrivate::Yes);
-    session->permission_manager = PermissionManager::create_for_private_session(*the().m_default_session->permission_manager);
-    session->permission_manager->register_observer(*the().m_permission_manager_observer);
-    session->permission_manager->on_deadlines_changed = [] { the().schedule_permission_expiry(); };
+    auto session = create_private_session();
     the().m_private_session = session;
     return session;
 }
@@ -1448,7 +1616,77 @@ void Application::reset_private_browsing_session()
     // NB: Those views own the session until they are deleted, so let go of it here. The private window opened next
     //     starts a new one rather than picking up what this was asked to clear.
     m_private_session.clear();
+    m_private_sessions_by_key.clear();
     WorkerAgentManager::the().remove_private_workers_without_owners();
+}
+
+void Application::clear_session_site_data(IsPrivate is_private, String const& session_key)
+{
+    if (session_key.is_empty())
+        return;
+
+    auto clear_live_session = [](BrowsingSession& session) {
+        auto since = UnixDateTime::earliest();
+        session.cookie_jar->expire_cookies_accessed_since(since);
+        session.storage_jar->remove_items_accessed_since(since);
+        session.hsts_store->remove_policies_observed_since(since);
+        if (auto& store = session.file_system_store)
+            store->remove_storage_keys_modified_since(since);
+        IndexedDBRegistry::the().clear_site_data_since(session, since);
+        session.service_worker_registry->clear_site_data_since(since);
+        RequestServerManager::the().clear_cache_for_session(session);
+        ViewImplementation::for_each_view([&](ViewImplementation& view) {
+            if (view.session().id() == session.id())
+                view.debug_request("clear-cache"sv);
+            return IterationDecision::Continue;
+        });
+    };
+
+    if (is_private == IsPrivate::Yes) {
+        if (auto existing = m_private_sessions_by_key.get(session_key); existing.has_value() && *existing)
+            clear_live_session(**existing);
+        return;
+    }
+
+    if (auto existing = m_isolated_sessions_by_key.get(session_key); existing.has_value() && *existing) {
+        clear_live_session(**existing);
+        return;
+    }
+
+    // Dormant isolated container on disk: wipe its container directories cleanly.
+    delete_isolated_session_storage(session_key);
+}
+
+void Application::delete_isolated_session_storage(String const& session_key)
+{
+    if (session_key.is_empty())
+        return;
+    if (auto existing = m_isolated_sessions_by_key.get(session_key); existing.has_value() && *existing) {
+        RefPtr<BrowsingSession> session = *existing;
+        if (session) {
+            bool has_live_view = false;
+            ViewImplementation::for_each_view([&](ViewImplementation& view) {
+                if (view.session().id() == session->id()) {
+                    has_live_view = true;
+                    return IterationDecision::Break;
+                }
+                return IterationDecision::Continue;
+            });
+            if (has_live_view)
+                return;
+            if (m_request_server_manager)
+                m_request_server_manager->retire_all_for_session(*session);
+        }
+        // Release local strong ref before checking whether anything else still holds the session open.
+        session = nullptr;
+        if (auto still_live = m_isolated_sessions_by_key.get(session_key); still_live.has_value() && *still_live)
+            return;
+    }
+    m_isolated_sessions_by_key.remove(session_key);
+    if (m_browser_options.disable_sql_database == DisableSQLDatabase::Yes)
+        return;
+    (void)FileSystem::remove(container_data_directory(session_key), FileSystem::RecursionMode::Allowed);
+    (void)FileSystem::remove(container_cache_directory(session_key), FileSystem::RecursionMode::Allowed);
 }
 
 Web::CompositorContextId Application::allocate_compositor_context_id()
@@ -1776,20 +2014,22 @@ bool Application::tabs_may_share_processes() const
         && tab_processes() != TabProcesses::PerTab;
 }
 
-ErrorOr<NonnullRefPtr<WebContentPage>> Application::open_page_for_new_tab(IsPrivate is_private)
+ErrorOr<NonnullRefPtr<WebContentPage>> Application::open_page_for_new_tab(BrowsingSession& session)
 {
     if (m_spare_web_content_process && !m_spare_web_content_process->is_open())
         m_spare_web_content_process = nullptr;
 
     RefPtr<WebContentClient> web_content_client;
-    if (is_private == IsPrivate::Yes) {
-        web_content_client = TRY(create_web_content_client(session_for_new_view(IsPrivate::Yes), allocate_page_id()));
-    } else if (m_spare_web_content_process) {
-        web_content_client = m_spare_web_content_process.release_nonnull();
-        launch_spare_web_content_process();
+    if (&session == m_default_session.ptr()) {
+        if (m_spare_web_content_process) {
+            web_content_client = m_spare_web_content_process.release_nonnull();
+            launch_spare_web_content_process();
+        } else {
+            launch_spare_web_content_process();
+            web_content_client = TRY(create_web_content_client(session, allocate_page_id()));
+        }
     } else {
-        launch_spare_web_content_process();
-        web_content_client = TRY(create_web_content_client(default_session(), allocate_page_id()));
+        web_content_client = TRY(create_web_content_client(session, allocate_page_id()));
     }
     return web_content_client->open_initial_page_for_new_top_level_traversable();
 }
@@ -1799,11 +2039,11 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::launch_web_content_process
     return create_web_content_client(session, allocate_page_id());
 }
 
-ErrorOr<Application::ChildFrameWebContentProcess> Application::launch_child_frame_web_content_process(IsPrivate is_private, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Web::HTML::CrossProcessId root_navigable_id, Web::HTML::SessionHistoryEntryDescriptor initial_history_entry, Web::HTML::VisibilityState system_visibility_state)
+ErrorOr<Application::ChildFrameWebContentProcess> Application::launch_child_frame_web_content_process(BrowsingSession& session, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Web::HTML::CrossProcessId root_navigable_id, Web::HTML::SessionHistoryEntryDescriptor initial_history_entry, Web::HTML::VisibilityState system_visibility_state)
 {
     auto page_id = allocate_page_id();
     auto initial_document_state_id = initial_history_entry.document_state.id;
-    auto client = TRY(create_web_content_client(session_for_new_view(is_private), page_id, root_navigable_id, initial_document_state_id, move(remote_navigables), move(initial_history_entry), system_visibility_state));
+    auto client = TRY(create_web_content_client(session, page_id, root_navigable_id, initial_document_state_id, move(remote_navigables), move(initial_history_entry), system_visibility_state));
     return ChildFrameWebContentProcess {
         .client = move(client),
         .page_id = page_id,
@@ -3044,14 +3284,24 @@ NonnullRefPtr<Core::Promise<Empty>> Application::clear_browsing_data(ClearBrowsi
         IndexedDBRegistry::the().clear_site_data_since(*m_default_session, options.since);
         m_default_session->service_worker_registry->clear_site_data_since(options.since);
 
-        if (auto private_session = m_private_session.strong_ref()) {
-            private_session->cookie_jar->expire_cookies_accessed_since(options.since);
-            private_session->storage_jar->remove_items_accessed_since(options.since);
-            private_session->hsts_store->remove_policies_observed_since(options.since);
-            if (auto& store = private_session->file_system_store)
+        auto clear_private_session = [&](BrowsingSession& private_session) {
+            private_session.cookie_jar->expire_cookies_accessed_since(options.since);
+            private_session.storage_jar->remove_items_accessed_since(options.since);
+            private_session.hsts_store->remove_policies_observed_since(options.since);
+            if (auto& store = private_session.file_system_store)
                 store->remove_storage_keys_modified_since(options.since);
-            IndexedDBRegistry::the().clear_site_data_since(*private_session, options.since);
-            private_session->service_worker_registry->clear_site_data_since(options.since);
+            IndexedDBRegistry::the().clear_site_data_since(private_session, options.since);
+            private_session.service_worker_registry->clear_site_data_since(options.since);
+        };
+        if (auto private_session = m_private_session.strong_ref())
+            clear_private_session(*private_session);
+        for (auto const& [_, weak_session] : m_private_sessions_by_key) {
+            if (auto private_session = weak_session.strong_ref())
+                clear_private_session(*private_session);
+        }
+        for (auto const& [_, weak_session] : m_isolated_sessions_by_key) {
+            if (auto isolated_session = weak_session.strong_ref())
+                clear_private_session(*isolated_session);
         }
     }
 
@@ -3259,6 +3509,14 @@ void Application::schedule_permission_expiry()
     consider(*m_default_session->permission_manager);
     if (auto private_session = m_private_session.strong_ref())
         consider(*private_session->permission_manager);
+    for (auto const& [_, weak_session] : m_private_sessions_by_key) {
+        if (auto private_session = weak_session.strong_ref())
+            consider(*private_session->permission_manager);
+    }
+    for (auto const& [_, weak_session] : m_isolated_sessions_by_key) {
+        if (auto isolated_session = weak_session.strong_ref())
+            consider(*isolated_session->permission_manager);
+    }
 
     if (!deadline.has_value()) {
         if (m_permission_expiry_timer)
@@ -3272,6 +3530,14 @@ void Application::schedule_permission_expiry()
             m_default_session->permission_manager->run_expiry();
             if (auto private_session = m_private_session.strong_ref())
                 private_session->permission_manager->run_expiry();
+            for (auto const& [_, weak_session] : m_private_sessions_by_key) {
+                if (auto private_session = weak_session.strong_ref())
+                    private_session->permission_manager->run_expiry();
+            }
+            for (auto const& [_, weak_session] : m_isolated_sessions_by_key) {
+                if (auto isolated_session = weak_session.strong_ref())
+                    isolated_session->permission_manager->run_expiry();
+            }
             schedule_permission_expiry();
         });
     }

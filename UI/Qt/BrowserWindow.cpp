@@ -789,18 +789,19 @@ void BrowserWindow::on_devtools_disabled()
     m_devtools_banner->hide();
 }
 
-Tab& BrowserWindow::new_tab_from_url(URL::URL const& url, Web::HTML::ActivateTab activate_tab, TabLocation location)
+Tab& BrowserWindow::new_tab_from_url(URL::URL const& url, Web::HTML::ActivateTab activate_tab, TabLocation location, Optional<WebView::IsPrivate> is_private, Optional<String> session_key)
 {
-    auto& tab = create_new_tab(activate_tab, location);
+    auto& tab = create_new_tab(activate_tab, location, {}, is_private, AK::move(session_key));
     tab.navigate(url);
     return tab;
 }
 
-Tab& BrowserWindow::new_deferred_tab_from_url(URL::URL const& url, Optional<String> title, TabLocation location)
+Tab& BrowserWindow::new_deferred_tab_from_url(URL::URL const& url, Optional<String> title, TabLocation location, Optional<WebView::IsPrivate> is_private, Optional<String> session_key)
 {
     cancel_window_close_preflight();
 
-    auto entry = history_entry_for_url(url);
+    auto effective_private = is_private.value_or(m_is_private);
+    auto entry = effective_private == WebView::IsPrivate::No ? history_entry_for_url(url) : Optional<WebView::HistoryEntry> {};
     QString display_title;
     if (title.has_value() && !title->is_empty())
         display_title = qstring_from_ak_string(*title);
@@ -817,6 +818,8 @@ Tab& BrowserWindow::new_deferred_tab_from_url(URL::URL const& url, Optional<Stri
         .history = {},
         .discarded_tab_state_id = {},
         .first_load = url,
+        .is_private = effective_private,
+        .session_key = AK::move(session_key),
     };
     auto* tab = new Tab(this, AK::move(deferred_tab));
 
@@ -886,7 +889,7 @@ void BrowserWindow::duplicate_tab(Tab& source_tab, Web::HTML::ActivateTab activa
             fallback_url = WebView::display_url_for_session_history_entry(*top_level_entry);
     }
 
-    auto& duplicate = create_new_tab(activate_tab, TabLocation::after_tab(source_tab));
+    auto& duplicate = create_new_tab(activate_tab, TabLocation::after_tab(source_tab), {}, source_tab.is_private(), source_tab.session_key());
     if (m_blujay_overlay)
         m_blujay_overlay->did_duplicate_tab(duplicate, source_tab);
     if (!history.has_value() || duplicate.view().restore_session_history_from_snapshot(history.release_value()).is_error())
@@ -944,6 +947,9 @@ QIcon BrowserWindow::favicon_for_unloaded_tab(URL::URL const& url, Optional<WebV
 
 Tab& BrowserWindow::create_restored_tab(RestoredSessionTab const& restored, int index, bool defer)
 {
+    auto restored_session_key = m_is_private == WebView::IsPrivate::No
+        ? BlujayOverlay::saved_session_key_for_tab(restored.tab_id)
+        : Optional<String> {};
     if (defer) {
         // Until the tab loads, it shows what browsing history knows about its page.
         auto entry = history_entry_for_url(restored.url);
@@ -955,6 +961,8 @@ Tab& BrowserWindow::create_restored_tab(RestoredSessionTab const& restored, int 
             .history = {},
             .discarded_tab_state_id = {},
             .first_load = {},
+            .is_private = m_is_private,
+            .session_key = AK::move(restored_session_key),
         };
         auto* tab = new Tab(this, AK::move(deferred_tab));
         tab->set_pinned(restored.pinned);
@@ -964,7 +972,7 @@ Tab& BrowserWindow::create_restored_tab(RestoredSessionTab const& restored, int 
         return *tab;
     }
 
-    auto* tab = new Tab(this);
+    auto* tab = new Tab(this, {}, m_is_private, AK::move(restored_session_key));
     // The tab already has a row, so initialize_tab() doesn't register a new one.
     tab->set_session_tab_id(restored.tab_id);
     tab->set_pinned(restored.pinned);
@@ -980,13 +988,13 @@ Tab& BrowserWindow::create_restored_tab(RestoredSessionTab const& restored, int 
     return *tab;
 }
 
-Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, Optional<u64> hub_view_id)
+Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, Optional<u64> hub_view_id, Optional<WebView::IsPrivate> is_private, Optional<String> session_key)
 {
     cancel_window_close_preflight();
     if (!hub_view_id.has_value())
-        return create_new_tab(activate_tab, TabLocation::end());
+        return create_new_tab(activate_tab, TabLocation::end(), {}, is_private, AK::move(session_key));
 
-    auto* tab = new Tab(this, hub_view_id);
+    auto* tab = new Tab(this, hub_view_id, is_private, AK::move(session_key));
 
     // FIXME: Merge with other overload
     if (m_current_tab == nullptr) {
@@ -1052,17 +1060,18 @@ bool BrowserWindow::has_chrome_in_titlebar()
     return use_native_macos_window_controls() || uses_client_side_decorations();
 }
 
-Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, TabLocation location, Optional<SessionStore::ReopenedTab> reopened)
+Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, TabLocation location, Optional<SessionStore::ReopenedTab> reopened, Optional<WebView::IsPrivate> is_private, Optional<String> session_key)
 {
     cancel_window_close_preflight();
-    return insert_new_tab(*new Tab(this), activate_tab, location, AK::move(reopened));
+    return insert_new_tab(*new Tab(this, {}, is_private, AK::move(session_key)), activate_tab, location, AK::move(reopened));
 }
 
-Tab& BrowserWindow::create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNavigationDescriptor> first_load, TabLocation location)
+Tab& BrowserWindow::create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNavigationDescriptor> first_load, TabLocation location, Optional<WebView::IsPrivate> is_private, Optional<String> session_key)
 {
+    auto effective_private = is_private.value_or(m_is_private);
     // NB: The first tab of a window becomes its current tab, which loads at once.
     if (!m_current_tab) {
-        auto& tab = create_new_tab(Web::HTML::ActivateTab::Yes, location);
+        auto& tab = create_new_tab(Web::HTML::ActivateTab::Yes, location, {}, effective_private, AK::move(session_key));
         first_load.visit(
             [&](URL::URL const& url) { tab.navigate(url); },
             [&](Web::HTML::PreparedNavigationDescriptor& navigation) { tab.view().load(AK::move(navigation)); });
@@ -1075,8 +1084,8 @@ Tab& BrowserWindow::create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNav
         [](URL::URL const& url) { return url; },
         [](Web::HTML::PreparedNavigationDescriptor const& navigation) { return navigation.url; });
 
-    // Until the tab loads, it shows what browsing history knows about its page.
-    auto entry = history_entry_for_url(url);
+    // Until the tab loads, it shows what browsing history knows about its page (skipped for private tabs).
+    auto entry = effective_private == WebView::IsPrivate::No ? history_entry_for_url(url) : Optional<WebView::HistoryEntry> {};
     DeferredTab deferred_tab {
         .session_tab_id = {},
         .url = url,
@@ -1085,6 +1094,8 @@ Tab& BrowserWindow::create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNav
         .history = {},
         .discarded_tab_state_id = {},
         .first_load = AK::move(first_load),
+        .is_private = effective_private,
+        .session_key = AK::move(session_key),
     };
     auto& tab = insert_new_tab(*new Tab(this, AK::move(deferred_tab)), Web::HTML::ActivateTab::No, location, {});
     tab_title_changed(m_tabs_container->index_of(&tab), tab.title());
@@ -1139,7 +1150,7 @@ Tab& BrowserWindow::insert_new_tab(Tab& new_tab, Web::HTML::ActivateTab activate
 
 void BrowserWindow::initialize_tab(Tab* tab, Optional<SessionStore::ReopenedTab> reopened)
 {
-    if (m_session_window_id.has_value() && !tab->session_tab_id().has_value()) {
+    if (m_session_window_id.has_value() && !tab->session_tab_id().has_value() && tab->is_private() == WebView::IsPrivate::No) {
         auto insertion_index = tab_index(tab);
         SessionStore::TabOpened opened {
             .window_id = m_session_window_id,
@@ -1206,7 +1217,9 @@ void BrowserWindow::initialize_tab_view(Tab* tab)
             window.place_popup_window(hints, *screen());
             return;
         }
-        auto& new_tab = create_new_tab(activate_tab, hub_view_id);
+        auto child_private = parent_tab ? Optional<WebView::IsPrivate>(parent_tab->is_private()) : Optional<WebView::IsPrivate> {};
+        auto child_session_key = parent_tab ? parent_tab->session_key() : Optional<String> {};
+        auto& new_tab = create_new_tab(activate_tab, hub_view_id, child_private, AK::move(child_session_key));
         if (m_blujay_overlay) {
             if (parent_tab)
                 m_blujay_overlay->did_open_child_tab(new_tab, *parent_tab);
@@ -1535,6 +1548,8 @@ void BrowserWindow::discard_tab(Tab& tab)
         .history = tab.view().session_history_snapshot(),
         .discarded_tab_state_id = discarded_tab_state_id,
         .first_load = {},
+        .is_private = tab.is_private(),
+        .session_key = tab.session_key(),
     };
     auto* discarded_tab = new Tab(this, AK::move(deferred_tab));
     discarded_tab->set_needs_attention(tab.needs_attention());

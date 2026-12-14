@@ -130,6 +130,8 @@ public:
 
     NonnullRefPtr<Core::Promise<Requests::CacheSizes>> estimate_cache_size_accessed_since(UnixDateTime since);
     NonnullRefPtr<Core::Promise<Empty>> clear_cache(UnixDateTime since);
+    void clear_cache_for_session(BrowsingSession&);
+    void retire_all_for_session(BrowsingSession&);
 
     bool uses_site_request_servers() const { return m_maximum_site_instances > 0; }
 
@@ -146,7 +148,7 @@ private:
     void retire_idle_instances();
 
     ByteString sites_directory() const;
-    ByteString cache_path_for_site(Utf16String const& site) const;
+    ByteString cache_path_for_site(BrowsingSession const&, Utf16String const& site) const;
     ByteBuffer load_or_create_site_cache_key() const;
     bool is_live_cache_path(ByteString const&) const;
     Vector<ByteString> dormant_site_cache_paths();

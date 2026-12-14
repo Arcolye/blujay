@@ -114,6 +114,7 @@ struct WebView::ProcessSnapshot {
 // What it takes to make a view, which the UI asks for when the user opens a tab.
 struct Hub::NewViewRequest {
     WebView::IsPrivate is_private;
+    Optional<String> session_key;
     double device_pixel_ratio;
     double maximum_frames_per_second;
     Optional<u64> display_id;
@@ -155,6 +156,8 @@ endpoint HubServer
     crash_compositor_process() =|
     launch_devtools_client() =|
     reset_private_browsing_session() =|
+    clear_session_site_data(WebView::IsPrivate is_private, String session_key) =|
+    delete_isolated_session_storage(String session_key) =|
     notify_compositor_gpu_presentation_unavailable() =|
     ui_info_changed(Hub::UIInfo info) =|
 

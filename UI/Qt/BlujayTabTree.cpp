@@ -18,8 +18,11 @@ static constexpr StringView CHILDREN_KEY = "children"sv;
 static constexpr StringView COLLAPSED_KEY = "collapsed"sv;
 static constexpr StringView TITLES_KEY = "titles"sv;
 static constexpr StringView FOLDERS_KEY = "folders"sv;
+static constexpr StringView TAB_SESSIONS_KEY = "tab_sessions"sv;
 static constexpr StringView FOLDER_TITLE_KEY = "title"sv;
 static constexpr StringView FOLDER_COLLAPSED_KEY = "collapsed"sv;
+static constexpr StringView FOLDER_MODE_KEY = "mode"sv;
+static constexpr StringView FOLDER_SESSION_KEY = "session_key"sv;
 static constexpr StringView FOLDER_TABS_KEY = "tabs"sv;
 
 bool BlujayTabTree::is_ancestor(void* maybe_ancestor, void* node) const
@@ -416,7 +419,7 @@ void BlujayTabTree::set_custom_title(void* tab, Optional<String> title)
         m_custom_titles.remove(tab);
 }
 
-BlujayTabTree::DeskFolderId BlujayTabTree::convert_to_folder(void* root, String title)
+BlujayTabTree::DeskFolderId BlujayTabTree::convert_to_folder(void* root, String title, FolderMode mode, Optional<String> session_key)
 {
     if (!root)
         return 0;
@@ -448,6 +451,8 @@ BlujayTabTree::DeskFolderId BlujayTabTree::convert_to_folder(void* root, String 
         .id = folder_id,
         .title = AK::move(title),
         .is_collapsed = false,
+        .mode = mode,
+        .session_key = AK::move(session_key),
         .root_tabs = AK::move(peers),
     };
     for (auto* peer : folder.root_tabs)
@@ -456,7 +461,27 @@ BlujayTabTree::DeskFolderId BlujayTabTree::convert_to_folder(void* root, String 
     return folder_id;
 }
 
-BlujayTabTree::DeskFolderId BlujayTabTree::create_folder(String title, ReadonlySpan<void*> initial_tabs, bool collapsed)
+BlujayTabTree::DeskFolderId BlujayTabTree::create_empty_folder(String title, FolderMode mode, Optional<String> session_key)
+{
+    auto folder_id = m_next_folder_id++;
+    DeskFolder folder {
+        .id = folder_id,
+        .title = AK::move(title),
+        .is_collapsed = false,
+        .mode = mode,
+        .session_key = AK::move(session_key),
+        .root_tabs = {},
+    };
+    m_folders.append(AK::move(folder));
+    return folder_id;
+}
+
+void BlujayTabTree::prune_folder_if_empty(DeskFolderId folder_id)
+{
+    remove_folder_if_empty(folder_id);
+}
+
+BlujayTabTree::DeskFolderId BlujayTabTree::create_folder(String title, ReadonlySpan<void*> initial_tabs, bool collapsed, FolderMode mode, Optional<String> session_key)
 {
     Vector<void*> peers;
     peers.ensure_capacity(initial_tabs.size());
@@ -475,6 +500,8 @@ BlujayTabTree::DeskFolderId BlujayTabTree::create_folder(String title, ReadonlyS
         .id = folder_id,
         .title = AK::move(title),
         .is_collapsed = collapsed,
+        .mode = mode,
+        .session_key = AK::move(session_key),
         .root_tabs = AK::move(peers),
     };
     for (auto* peer : folder.root_tabs)
@@ -521,6 +548,38 @@ Optional<String> BlujayTabTree::folder_title(DeskFolderId folder_id) const
     if (auto const* folder = find_folder(folder_id))
         return folder->title;
     return {};
+}
+
+BlujayTabTree::FolderMode BlujayTabTree::folder_mode(DeskFolderId folder_id) const
+{
+    if (auto const* folder = find_folder(folder_id))
+        return folder->mode;
+    return FolderMode::Default;
+}
+
+bool BlujayTabTree::is_folder_isolated(DeskFolderId folder_id) const
+{
+    return folder_mode(folder_id) == FolderMode::Isolated;
+}
+
+bool BlujayTabTree::is_folder_private(DeskFolderId folder_id) const
+{
+    return folder_mode(folder_id) == FolderMode::Private;
+}
+
+Optional<String> BlujayTabTree::folder_session_key(DeskFolderId folder_id) const
+{
+    if (auto const* folder = find_folder(folder_id))
+        return folder->session_key;
+    return {};
+}
+
+void BlujayTabTree::set_folder_mode(DeskFolderId folder_id, FolderMode mode, Optional<String> session_key)
+{
+    if (auto* folder = find_folder_mut(folder_id)) {
+        folder->mode = mode;
+        folder->session_key = AK::move(session_key);
+    }
 }
 
 void BlujayTabTree::rename_folder(DeskFolderId folder_id, String title)
@@ -915,6 +974,7 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
             .depth = 0,
             .descendant_count = item.live_count,
             .is_collapsed = collapsed,
+            .folder_mode = folder->mode,
         });
         if (!collapsed) {
             for (auto* peer : folder->root_tabs) {
@@ -972,6 +1032,8 @@ void BlujayTabTree::collect_session_state(Function<Optional<i64>(void*)> const& 
             out.custom_titles.set(*id, title);
     }
     for (auto const& folder : m_folders) {
+        if (folder.mode == FolderMode::Private)
+            continue;
         Vector<i64> ids;
         for (auto* root_tab : folder.root_tabs) {
             if (auto id = session_id_for_tab(root_tab); id.has_value())
@@ -981,6 +1043,8 @@ void BlujayTabTree::collect_session_state(Function<Optional<i64>(void*)> const& 
             out.folders.append({
                 .title = folder.title,
                 .is_collapsed = folder.is_collapsed,
+                .mode = folder.mode,
+                .session_key = folder.session_key,
                 .root_tab_ids = AK::move(ids),
             });
         }
@@ -1001,13 +1065,15 @@ void BlujayTabTree::restore_from_session_state(SessionState const& state, HashMa
             m_custom_titles.set(*tab, title);
     }
     for (auto const& persisted : state.folders) {
+        if (persisted.mode == FolderMode::Private)
+            continue;
         Vector<void*> restored_roots;
         for (auto id : persisted.root_tab_ids) {
             if (auto tab = tab_for_session_id.get(id); tab.has_value() && *tab)
                 restored_roots.append(*tab);
         }
         if (!restored_roots.is_empty())
-            create_folder(persisted.title, restored_roots, persisted.is_collapsed);
+            create_folder(persisted.title, restored_roots, persisted.is_collapsed, persisted.mode, persisted.session_key);
     }
 }
 
@@ -1055,8 +1121,19 @@ JsonObject BlujayTabTree::serialize_session_state(SessionState const& state)
         JsonObject folder_object;
         folder_object.set(FOLDER_TITLE_KEY, folder.title);
         folder_object.set(FOLDER_COLLAPSED_KEY, folder.is_collapsed);
+        if (folder.mode == FolderMode::Isolated) {
+            folder_object.set(FOLDER_MODE_KEY, MUST(String::from_utf8("isolated"sv)));
+            if (folder.session_key.has_value() && !folder.session_key->is_empty())
+                folder_object.set(FOLDER_SESSION_KEY, *folder.session_key);
+        }
         folder_object.set(FOLDER_TABS_KEY, AK::move(tab_ids));
         folders_array.must_append(AK::move(folder_object));
+    }
+
+    JsonObject tab_sessions_object;
+    for (auto const& [id, session_key] : state.isolated_session_keys) {
+        if (!session_key.is_empty())
+            tab_sessions_object.set(String::number(id), session_key);
     }
 
     JsonObject root;
@@ -1068,6 +1145,8 @@ JsonObject BlujayTabTree::serialize_session_state(SessionState const& state)
         root.set(TITLES_KEY, AK::move(titles_object));
     if (!folders_array.is_empty())
         root.set(FOLDERS_KEY, AK::move(folders_array));
+    if (!tab_sessions_object.is_empty())
+        root.set(TAB_SESSIONS_KEY, AK::move(tab_sessions_object));
     return root;
 }
 
@@ -1117,6 +1196,13 @@ BlujayTabTree::SessionState BlujayTabTree::deserialize_session_state(JsonObject 
             auto const& obj = element.as_object();
             auto title = obj.get_string(FOLDER_TITLE_KEY).value_or(String {});
             bool collapsed = obj.get_bool(FOLDER_COLLAPSED_KEY).value_or(false);
+            auto mode_str = obj.get_string(FOLDER_MODE_KEY);
+            auto mode = (mode_str.has_value() && *mode_str == "isolated"sv) ? FolderMode::Isolated : FolderMode::Default;
+            Optional<String> session_key;
+            if (mode == FolderMode::Isolated) {
+                if (auto key = obj.get_string(FOLDER_SESSION_KEY); key.has_value() && !key->is_empty())
+                    session_key = *key;
+            }
             Vector<i64> tab_ids;
             if (auto tabs = obj.get_array(FOLDER_TABS_KEY); tabs.has_value()) {
                 tabs->for_each([&](JsonValue const& id_val) {
@@ -1128,9 +1214,22 @@ BlujayTabTree::SessionState BlujayTabTree::deserialize_session_state(JsonObject 
                 result.folders.append({
                     .title = AK::move(title),
                     .is_collapsed = collapsed,
+                    .mode = mode,
+                    .session_key = AK::move(session_key),
                     .root_tab_ids = AK::move(tab_ids),
                 });
             }
+        });
+    }
+
+    if (auto tab_sessions_object = root.get_object(TAB_SESSIONS_KEY); tab_sessions_object.has_value()) {
+        tab_sessions_object->for_each_member([&](String const& key, JsonValue const& value) {
+            auto id = key.to_number<i64>();
+            if (!id.has_value() || !value.is_string())
+                return;
+            auto session_key = value.as_string();
+            if (!session_key.is_empty())
+                result.isolated_session_keys.set(*id, AK::move(session_key));
         });
     }
 

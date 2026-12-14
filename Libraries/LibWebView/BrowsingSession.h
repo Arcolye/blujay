@@ -9,13 +9,16 @@
 #include <AK/ByteString.h>
 #include <AK/HashMap.h>
 #include <AK/NonnullOwnPtr.h>
+#include <AK/Optional.h>
 #include <AK/OwnPtr.h>
 #include <AK/RefCounted.h>
 #include <AK/RefPtr.h>
+#include <AK/String.h>
 #include <AK/Time.h>
 #include <AK/Types.h>
 #include <AK/Vector.h>
 #include <AK/Weakable.h>
+#include <LibDatabase/Forward.h>
 #include <LibRequests/CertificateError.h>
 #include <LibWebView/Export.h>
 #include <LibWebView/Forward.h>
@@ -43,9 +46,15 @@ public:
     ~BrowsingSession();
 
     IsPrivate is_private() const { return m_is_private; }
+    Optional<String> const& storage_key() const { return m_storage_key; }
+    void set_storage_key(String key) { m_storage_key = move(key); }
 
     // No two sessions of the application share an ID.
     u64 id() const { return m_id; }
+
+    // NB: Declared before the stores below so they flush and finalize statements before the database closes.
+    RefPtr<Database::Database> database;
+    Optional<ByteString> cache_directory;
 
     // NB: Null for the ordinary session until Application fills these in during startup.
     OwnPtr<CookieJar> cookie_jar;
@@ -89,6 +98,7 @@ private:
 
     u64 m_id { 0 };
     IsPrivate m_is_private { IsPrivate::No };
+    Optional<String> m_storage_key;
 };
 
 }

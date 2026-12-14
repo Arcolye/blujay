@@ -658,6 +658,7 @@ Messages::HubServer::CreateViewResponse ConnectionFromUI::create_view(Hub::NewVi
 {
     auto* view = Application::the().create_view_for_new_tab({
         .is_private = request.is_private,
+        .session_key = move(request.session_key),
         .device_pixel_ratio = request.device_pixel_ratio,
         .maximum_frames_per_second = request.maximum_frames_per_second,
         .display_id = request.display_id,
@@ -857,6 +858,16 @@ void ConnectionFromUI::launch_devtools_client()
 void ConnectionFromUI::reset_private_browsing_session()
 {
     Application::the().reset_private_browsing_session();
+}
+
+void ConnectionFromUI::clear_session_site_data(WebView::IsPrivate is_private, String session_key)
+{
+    Application::the().clear_session_site_data(is_private, session_key);
+}
+
+void ConnectionFromUI::delete_isolated_session_storage(String session_key)
+{
+    Application::the().delete_isolated_session_storage(session_key);
 }
 
 void ConnectionFromUI::notify_compositor_gpu_presentation_unavailable()

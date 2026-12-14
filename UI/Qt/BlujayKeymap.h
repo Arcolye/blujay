@@ -21,6 +21,8 @@ namespace Ladybird {
 // the Ctrl shortcut that does the same thing, as the overlay is opened by tapping Ctrl: tap Ctrl, then W, is Ctrl+W.
 enum class BlujayCommand : u8 {
     NewTabAddress,
+    NewPrivateTab,
+    NewIsolatedTab,
     EditAddress,
     Search,
     CloseTab,
@@ -40,7 +42,7 @@ enum class BlujayCommand : u8 {
     Downloads,
     Settings,
     NewWindow,
-    NewPrivateWindow,
+    NewPrivateFolder,
     ZoomIn,
     ZoomOut,
     ResetZoom,
@@ -59,7 +61,7 @@ enum class BlujayCommand : u8 {
     NavigateOut,
     SaveToShelf,
     SaveBranchToShelf,
-    NewShelfFolder,
+    NewFolder,
     RenameItem,
     ShowShortcuts,
     Close,

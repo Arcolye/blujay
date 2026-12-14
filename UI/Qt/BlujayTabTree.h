@@ -33,10 +33,18 @@ public:
         bool is_collapsed { false };
     };
 
+    enum class FolderMode : u8 {
+        Default,
+        Isolated,
+        Private,
+    };
+
     struct DeskFolder {
         DeskFolderId id { 0 };
         String title;
         bool is_collapsed { false };
+        FolderMode mode { FolderMode::Default };
+        Optional<String> session_key;
         Vector<void*> root_tabs;
     };
 
@@ -51,6 +59,7 @@ public:
         size_t depth { 0 };
         size_t descendant_count { 0 };
         bool is_collapsed { false };
+        FolderMode folder_mode { FolderMode::Default };
     };
 
     struct OrderOptions {
@@ -70,6 +79,8 @@ public:
     struct PersistedFolder {
         String title;
         bool is_collapsed { false };
+        FolderMode mode { FolderMode::Default };
+        Optional<String> session_key;
         Vector<i64> root_tab_ids;
     };
 
@@ -77,6 +88,7 @@ public:
         HashMap<i64, Vector<i64>> children_by_parent;
         HashTable<i64> collapsed_ids;
         HashMap<i64, String> custom_titles;
+        HashMap<i64, String> isolated_session_keys;
         Vector<PersistedFolder> folders;
     };
 
@@ -111,13 +123,21 @@ public:
     // Desk folders: proper named containers for tasks on the Desk.
     // Converts a tab (and its direct children, flattened 1 level) into a Desk folder. If the tab is already inside
     // a Desk folder, returns that existing folder's ID.
-    DeskFolderId convert_to_folder(void* root, String title);
+    DeskFolderId convert_to_folder(void* root, String title, FolderMode mode = FolderMode::Default, Optional<String> session_key = {});
     // Creates a new Desk folder populated with the given peer root tabs.
-    DeskFolderId create_folder(String title, ReadonlySpan<void*> initial_tabs, bool collapsed = false);
+    DeskFolderId create_folder(String title, ReadonlySpan<void*> initial_tabs, bool collapsed = false, FolderMode mode = FolderMode::Default, Optional<String> session_key = {});
+    // Creates a newly-named Desk folder with 0 initial tabs so the user can step into it and open the first tab directly.
+    DeskFolderId create_empty_folder(String title, FolderMode mode = FolderMode::Default, Optional<String> session_key = {});
+    void prune_folder_if_empty(DeskFolderId folder_id);
     void add_to_folder(void* tab, DeskFolderId folder_id, InsertPosition = InsertPosition::First);
     bool has_folder(DeskFolderId folder_id) const;
     Optional<DeskFolderId> folder_of(void* tab) const;
     Optional<String> folder_title(DeskFolderId folder_id) const;
+    FolderMode folder_mode(DeskFolderId folder_id) const;
+    bool is_folder_isolated(DeskFolderId folder_id) const;
+    bool is_folder_private(DeskFolderId folder_id) const;
+    Optional<String> folder_session_key(DeskFolderId folder_id) const;
+    void set_folder_mode(DeskFolderId folder_id, FolderMode mode, Optional<String> session_key = {});
     void rename_folder(DeskFolderId folder_id, String title);
     bool is_folder_collapsed(DeskFolderId folder_id) const;
     void set_folder_collapsed(DeskFolderId folder_id, bool collapsed);

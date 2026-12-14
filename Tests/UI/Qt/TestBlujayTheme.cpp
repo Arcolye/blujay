@@ -115,12 +115,15 @@ TEST_CASE(blujay_overlay_color_precedence_respects_private_ladybird_theme_and_om
     EXPECT_EQ(moss_resolved.selection_text, moss_resolved.text);
     EXPECT_EQ(moss_resolved.hover.alpha(), 255);
 
-    // 3. Private window overrides both Ladybird Color Theme and Omarchy.
+    // 3. Private window and private folder in a normal window both override Ladybird Color Theme and Omarchy.
     auto private_resolved = resolve_blujay_overlay_colors(private_window, true, settings, omarchy);
-    EXPECT_EQ(private_resolved.backdrop, Theme::chrome(private_window).toolbar);
+    EXPECT_EQ(private_resolved.backdrop, Theme::private_chrome().toolbar);
     EXPECT(!private_resolved.selection_border.isValid());
     EXPECT_EQ(private_resolved.hover.alpha(), 255);
     EXPECT(private_resolved.is_dark);
+
+    auto private_folder_in_normal_window = resolve_blujay_overlay_colors(normal_window, true, settings, omarchy);
+    EXPECT_EQ(private_folder_in_normal_window, private_resolved);
 
     // 4. Explicit Light mode in Ladybird with a dark Omarchy theme keeps neutral Light surfaces and Omarchy accent.
     settings.color_theme = WebView::ColorTheme::Neutral;

@@ -80,6 +80,7 @@ public:
         m_screen_observer = new WindowScreenObserver(*this);
         auto view_initial_state = WebContentViewInitialState {
             .is_private = owner_view.is_private(),
+            .session_key = owner_view.session_key(),
             .maximum_frames_per_second = m_screen_observer->refresh_rate(),
             .display_id = m_screen_observer->display_id(),
             .high_dynamic_range_headroom = m_screen_observer->high_dynamic_range_headroom(),

@@ -159,7 +159,7 @@ NonnullOwnPtr<CookieJar> CookieJar::create(IsPrivate is_private)
 
 CookieJar::CookieJar(Optional<PersistedStorage> persisted_storage, IsPrivate is_private)
     : m_persisted_storage(move(persisted_storage))
-    , m_transient_storage(is_private)
+    , m_transient_storage(*this, is_private)
 {
     if (!m_persisted_storage.has_value())
         return;
@@ -726,8 +726,9 @@ Vector<HTTP::Cookie::Cookie> CookieJar::get_matching_cookies(URL::URL const& url
     return cookie_list;
 }
 
-CookieJar::TransientStorage::TransientStorage(IsPrivate is_private)
-    : m_is_private(is_private)
+CookieJar::TransientStorage::TransientStorage(CookieJar const& owner, IsPrivate is_private)
+    : m_owner(owner)
+    , m_is_private(is_private)
 {
 }
 
@@ -834,7 +835,7 @@ Requests::CacheSizes CookieJar::TransientStorage::estimate_storage_size_accessed
 void CookieJar::TransientStorage::send_cookie_changed_notifications(ReadonlySpan<CookieEntry> cookies, bool inform_web_view_about_changed_domains)
 {
     ViewImplementation::for_each_view([&](ViewImplementation& view) {
-        if (view.is_private() != m_is_private)
+        if (view.session().cookie_jar.ptr() != &m_owner)
             return IterationDecision::Continue;
 
         auto retrieval_host_canonical = HTTP::Cookie::canonicalize_domain(view.url());

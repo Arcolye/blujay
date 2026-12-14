@@ -329,8 +329,9 @@ Messages::WebWorkerClient::RequestCompositorConnectionResponse WebWorkerClient::
 
 void WebWorkerClient::did_post_broadcast_channel_message(Web::HTML::PostedBroadcastChannelMessage message)
 {
-    if (auto settings = hosted_environment(message.environment_id); settings.has_value())
-        WorkerAgentManager::the().post_broadcast_channel_message(move(message), *settings, *this, m_is_private);
+    auto session = m_session.strong_ref();
+    if (auto settings = hosted_environment(message.environment_id); session && settings.has_value())
+        WorkerAgentManager::the().post_broadcast_channel_message(move(message), *settings, *this, session->id());
 }
 
 void WebWorkerClient::did_schedule_service_worker_job(Web::ServiceWorker::ServiceWorkerJobRequest request)

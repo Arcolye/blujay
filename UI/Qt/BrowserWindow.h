@@ -204,9 +204,9 @@ public:
     void unpin_tab(Tab&);
     void activate_first_unpinned_tab();
 
-    Tab& create_new_tab(Web::HTML::ActivateTab activate_tab, TabLocation, Optional<SessionStore::ReopenedTab> = {});
+    Tab& create_new_tab(Web::HTML::ActivateTab activate_tab, TabLocation, Optional<SessionStore::ReopenedTab> = {}, Optional<WebView::IsPrivate> = {}, Optional<String> session_key = {});
     // A tab opened in the background waits to load until it's selected, or until the background tab loader gets to it.
-    Tab& create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNavigationDescriptor> first_load, TabLocation);
+    Tab& create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNavigationDescriptor> first_load, TabLocation, Optional<WebView::IsPrivate> = {}, Optional<String> session_key = {});
     void duplicate_tab(Tab&, Web::HTML::ActivateTab = Web::HTML::ActivateTab::Yes, Optional<i32> history_step = {});
     void open_history_entry_in_new_tab(Tab&, int delta, Web::HTML::ActivateTab);
     void update_tab_audio_button(Tab&);
@@ -235,7 +235,7 @@ public:
     void bring_to_front();
     // The tab showing this view, if it's one of this window's.
     Tab* tab_for_view(RemoteView const&) const;
-    Tab& create_new_tab(Web::HTML::ActivateTab, Optional<u64> hub_view_id);
+    Tab& create_new_tab(Web::HTML::ActivateTab, Optional<u64> hub_view_id, Optional<WebView::IsPrivate> = {}, Optional<String> session_key = {});
     bool is_window_close_approved() const { return m_window_close_approved; }
     void report_activation_to_session_store();
     void cancel_window_close_preflight();
@@ -297,8 +297,8 @@ public slots:
     void tab_title_changed(int index, QString const&);
     void tab_favicon_changed(int index, QIcon const& icon);
     void tab_audio_state_changed(int index);
-    Tab& new_tab_from_url(URL::URL const&, Web::HTML::ActivateTab, TabLocation);
-    Tab& new_deferred_tab_from_url(URL::URL const&, Optional<String> title = {}, TabLocation = TabLocation::end());
+    Tab& new_tab_from_url(URL::URL const&, Web::HTML::ActivateTab, TabLocation, Optional<WebView::IsPrivate> = {}, Optional<String> session_key = {});
+    Tab& new_deferred_tab_from_url(URL::URL const&, Optional<String> title = {}, TabLocation = TabLocation::end(), Optional<WebView::IsPrivate> = {}, Optional<String> session_key = {});
     void open_new_tab();
     void activate_tab(int index);
     bool definitely_close_tab(int index);

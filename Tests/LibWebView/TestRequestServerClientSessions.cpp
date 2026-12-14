@@ -9,12 +9,14 @@
 #include <LibCore/EventLoop.h>
 #include <LibCore/System.h>
 #include <LibGfx/SystemTheme.h>
+#include <LibHTTP/Cookie/ParsedCookie.h>
 #include <LibRequests/RequestClient.h>
 #include <LibRequests/RequestControlClient.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/BrowsingSession.h>
+#include <LibWebView/CookieJar.h>
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/HelperProcess.h>
@@ -22,7 +24,10 @@
 #include <LibWebView/ProcessSnapshot.h>
 #include <LibWebView/RequestServerManager.h>
 #include <LibWebView/RequestServerSiteBindings.h>
+#include <LibWebView/StorageJar.h>
 #include <LibWebView/Utilities.h>
+#include <LibWebView/WebContentClient.h>
+#include <LibWebView/WebContentPage.h>
 #include <LibWebView/WorkerAgentManager.h>
 
 namespace {
@@ -243,4 +248,175 @@ TEST_CASE(request_server_clients_look_up_known_hsts_hosts_of_their_session)
     auto& on_look_up = normal_instance->control_client().on_look_up_known_hsts_host;
     EXPECT(!on_look_up(client_id_of(*normal_client), "unknown.test"_string));
     EXPECT(on_look_up(client_id_of(*private_client), "unknown.test"_string));
+}
+
+namespace {
+
+class PersistentTestApplication : public Test::HeadlessApplication {
+    WEB_VIEW_APPLICATION(PersistentTestApplication)
+
+public:
+    explicit PersistentTestApplication(Optional<ByteString> ladybird_binary_path)
+        : Test::HeadlessApplication(move(ladybird_binary_path))
+    {
+    }
+
+    virtual void create_platform_options(WebView::BrowserOptions& browser_options, WebView::RequestServerOptions&, WebView::WebContentOptions&) override
+    {
+        browser_options.headless_mode = WebView::HeadlessMode::Test;
+        browser_options.disable_sql_database = WebView::DisableSQLDatabase::No;
+        browser_options.allow_popups = WebView::AllowPopups::Yes;
+    }
+};
+
+class KeyedTestView final : public WebView::ViewImplementation {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    static OwnPtr<KeyedTestView> create(Core::AnonymousBuffer theme, WebView::IsPrivate is_private, Optional<String> session_key)
+    {
+        auto view = adopt_own(*new KeyedTestView(move(theme), is_private, move(session_key)));
+        MUST(view->initialize_tab(Web::HTML::VisibilityState::Visible));
+        return view;
+    }
+
+private:
+    KeyedTestView(Core::AnonymousBuffer theme, WebView::IsPrivate is_private, Optional<String> session_key)
+        : ViewImplementation(is_private, move(session_key))
+        , m_theme(move(theme))
+    {
+    }
+
+    virtual Core::AnonymousBuffer system_theme() override { return m_theme; }
+    virtual Web::DevicePixelSize viewport_size() const override { return { 800, 600 }; }
+    virtual Gfx::IntPoint to_content_position(Gfx::IntPoint p) const override { return p; }
+    virtual Gfx::IntPoint to_widget_position(Gfx::IntPoint p) const override { return p; }
+
+    Core::AnonymousBuffer m_theme;
+};
+
+}
+
+TEST_CASE(isolated_and_keyed_private_sessions_bind_initial_page_and_persist_container_storage)
+{
+    Test::HeadlessTestEnvironment environment { "TestIsolatedSessions"sv };
+    auto profile_arg = environment.directory();
+    auto extra_args = Array { "--profile-path"sv, profile_arg.view() };
+    auto app = TRY_OR_FAIL(environment.create_application<PersistentTestApplication>(extra_args));
+
+    auto theme = TRY_OR_FAIL(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
+    auto url = URL::Parser::basic_parse("https://example.com/"sv).release_value();
+    auto storage_key = "https://example.com"_string;
+
+    auto container_a = "isolated-container-a"_string;
+    auto container_b = "isolated-container-b"_string;
+    auto private_a = "private-folder-a"_string;
+    auto private_b = "private-folder-b"_string;
+
+    // 1. Keyed private views must get distinct private sessions on their initial page (never the default or shared private session).
+    {
+        auto priv_view_a = KeyedTestView::create(theme, WebView::IsPrivate::Yes, private_a);
+        auto priv_view_b = KeyedTestView::create(theme, WebView::IsPrivate::Yes, private_b);
+        auto priv_view_a2 = KeyedTestView::create(theme, WebView::IsPrivate::Yes, private_a);
+
+        EXPECT_EQ(&priv_view_a->page().client().session(), &priv_view_a->session());
+        EXPECT_EQ(&priv_view_b->page().client().session(), &priv_view_b->session());
+        EXPECT_EQ(&priv_view_a2->page().client().session(), &priv_view_a->session());
+        EXPECT_NE(&priv_view_a->session(), &priv_view_b->session());
+        EXPECT_NE(&priv_view_a->session(), &WebView::Application::default_session());
+    }
+
+    // 2. An isolated view's initial page must bind to its isolated BrowsingSession (not default_session() or a spare process),
+    //    and cookies + localStorage written in that container must persist across destroying and recreating the session.
+    u64 first_session_id = 0;
+    {
+        // Trigger a normal tab first so a spare default_session() WebContent process is queued/present.
+        auto normal_view = KeyedTestView::create(theme, WebView::IsPrivate::No, {});
+        EXPECT_EQ(&normal_view->page().client().session(), &WebView::Application::default_session());
+
+        auto isolated_a = KeyedTestView::create(theme, WebView::IsPrivate::No, container_a);
+        auto& session_a = isolated_a->page().client().session();
+        EXPECT_EQ(&session_a, &isolated_a->session());
+        EXPECT_NE(&session_a, &WebView::Application::default_session());
+        EXPECT_EQ(session_a.storage_key(), Optional<String> { container_a });
+        first_session_id = session_a.id();
+
+        HTTP::Cookie::ParsedCookie persistent_cookie {
+            .name = "c_user"_string,
+            .value = "account_a"_string,
+            .expiry_time_from_expires_attribute = UnixDateTime::now() + AK::Duration::from_seconds(3600),
+        };
+        HTTP::Cookie::ParsedCookie session_cookie {
+            .name = "xs"_string,
+            .value = "token_a"_string,
+        };
+        session_a.cookie_jar->set_cookie(url, persistent_cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+        session_a.cookie_jar->set_cookie(url, session_cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+        session_a.storage_jar->set_item(WebView::StorageEndpointType::LocalStorage, storage_key, "logged_in_as"_utf16, "user_a"_utf16);
+
+        // Neither default_session() nor another isolated container sees container A's state.
+        EXPECT(WebView::Application::default_session().cookie_jar->get_cookie(url, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site()).is_empty());
+        EXPECT(!WebView::Application::default_session().storage_jar->get_item(WebView::StorageEndpointType::LocalStorage, storage_key, "logged_in_as"_utf16).has_value());
+
+        auto isolated_b = KeyedTestView::create(theme, WebView::IsPrivate::No, container_b);
+        auto& session_b = isolated_b->page().client().session();
+        EXPECT_EQ(&session_b, &isolated_b->session());
+        EXPECT_NE(&session_b, &session_a);
+        EXPECT(session_b.cookie_jar->get_cookie(url, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site()).is_empty());
+        EXPECT(!session_b.storage_jar->get_item(WebView::StorageEndpointType::LocalStorage, storage_key, "logged_in_as"_utf16).has_value());
+
+        // Retire RequestServer instances for container A as the view drops so the BrowsingSession destroys and flushes to disk.
+        auto session_a_ref = NonnullRefPtr { session_a };
+        isolated_a = nullptr;
+        WebView::Application::request_server_manager().retire_all_for_session(*session_a_ref);
+    }
+
+    // Spin the event loop until the WebContent process for container A exits and releases its BrowsingSession reference.
+    Core::EventLoop::current().spin_until([&] {
+        bool still_has_client = false;
+        WebView::WebContentClient::for_each_client([&](WebView::WebContentClient& client) {
+            if (client.session().id() == first_session_id) {
+                still_has_client = true;
+                return IterationDecision::Break;
+            }
+            return IterationDecision::Continue;
+        });
+        return !still_has_client;
+    });
+
+    // 3. Reopening container A (like clicking the saved Shelf bookmark after closing the Desk folder) must reload its persisted cookies & storage from disk.
+    {
+        auto reopened_a = KeyedTestView::create(theme, WebView::IsPrivate::No, container_a);
+        auto& session_a = reopened_a->page().client().session();
+        EXPECT_EQ(&session_a, &reopened_a->session());
+        EXPECT_NE(session_a.id(), first_session_id);
+
+        auto cookie_header = session_a.cookie_jar->get_cookie(url, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+        EXPECT(cookie_header.contains("c_user=account_a"sv));
+        EXPECT(cookie_header.contains("xs=token_a"sv));
+        EXPECT_EQ(session_a.storage_jar->get_item(WebView::StorageEndpointType::LocalStorage, storage_key, "logged_in_as"_utf16), Optional<Utf16String> { "user_a"_utf16 });
+
+        auto reopened_session_id = session_a.id();
+        reopened_a = nullptr;
+        Core::EventLoop::current().spin_until([&] {
+            bool still_has_client = false;
+            WebView::WebContentClient::for_each_client([&](WebView::WebContentClient& client) {
+                if (client.session().id() == reopened_session_id) {
+                    still_has_client = true;
+                    return IterationDecision::Break;
+                }
+                return IterationDecision::Continue;
+            });
+            return !still_has_client;
+        });
+    }
+
+    // 4. Deleting container A's storage wipes its disk database so reopening starts clean.
+    app->delete_isolated_session_storage(container_a);
+    {
+        auto fresh_a = KeyedTestView::create(theme, WebView::IsPrivate::No, container_a);
+        auto& session_a = fresh_a->page().client().session();
+        EXPECT(session_a.cookie_jar->get_cookie(url, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site()).is_empty());
+        EXPECT(!session_a.storage_jar->get_item(WebView::StorageEndpointType::LocalStorage, storage_key, "logged_in_as"_utf16).has_value());
+    }
 }

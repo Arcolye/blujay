@@ -116,20 +116,6 @@ static auto const MIME_DESK_TAB = QStringLiteral("application/x-blujay-desk-tab"
 static auto const MIME_DESK_FOLDER = QStringLiteral("application/x-blujay-desk-folder");
 static auto const MIME_SHELF_ITEM = QStringLiteral("application/x-blujay-shelf-item");
 
-#if defined(AK_OS_MACOS)
-// Layered over NSVisualEffectView's HUDWindow frosted glass tint (~40-48%) so the blurred page reads clearly through
-// Blujay's own theme color with ~81-83% combined tint opacity.
-static constexpr qreal MACOS_OVERLAY_TINT_OPACITY = 0.68;
-#else
-// Cap live backdrop refreshes at 20 Hz while the page animates; static pages do zero refreshes after opening.
-static constexpr int BACKDROP_REFRESH_INTERVAL_MS = 50;
-static constexpr int BACKDROP_DOWNSCALE_DIVISOR = 4;
-static constexpr int BACKDROP_MIN_DIMENSION = 32;
-static constexpr int BACKDROP_MAX_DIMENSION = 480;
-static constexpr qreal BACKDROP_LOGICAL_BLUR_SIGMA = 10.0;
-static constexpr qreal OVERLAY_TINT_OPACITY = 0.9;
-#endif
-
 static QColor with_alpha(QColor color, qreal alpha)
 {
     color.setAlphaF(alpha);
@@ -1823,6 +1809,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     , m_collapsed_shelf_folders(m_shared.collapsed_shelf_folders)
     , m_shelf_folder_sessions(m_shared.shelf_folder_sessions)
     , m_next_private_session_counter(m_shared.next_private_session_counter)
+    , m_backdrop(*this, m_window)
 {
     setObjectName("BlujayOverlay");
     setAttribute(Qt::WA_StyledBackground, false);
@@ -2168,16 +2155,6 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
 #endif
 
 #if !defined(AK_OS_MACOS)
-    m_backdrop_refresh_timer = new QTimer(this);
-    m_backdrop_refresh_timer->setSingleShot(true);
-    connect(m_backdrop_refresh_timer, &QTimer::timeout, this, [this] {
-        if (!isVisible() || !m_backdrop_frame_dirty)
-            return;
-        m_backdrop_frame_dirty = false;
-        refresh_blurred_backdrop();
-        update();
-    });
-
     m_ctrl_tap_timer = new QTimer(this);
     m_ctrl_tap_timer->setSingleShot(true);
     m_ctrl_tap_timer->setInterval(CTRL_TAP_SETTLE_MS);
@@ -2650,168 +2627,17 @@ void BlujayOverlay::mousePressEvent(QMouseEvent* event)
 }
 #endif
 
-void BlujayOverlay::blur_backdrop_image(QImage& image, int radius)
-{
-    if (image.isNull() || radius <= 0 || image.width() <= 0 || image.height() <= 0)
-        return;
-
-    if (image.format() != QImage::Format_RGB32 && image.format() != QImage::Format_ARGB32 && image.format() != QImage::Format_ARGB32_Premultiplied)
-        image = image.convertToFormat(QImage::Format_RGB32);
-
-    int const width = image.width();
-    int const height = image.height();
-    int const diameter = radius * 2 + 1;
-    int const half = diameter / 2;
-
-    QImage scratch(width, height, QImage::Format_RGB32);
-    Vector<int> column_sum_r;
-    Vector<int> column_sum_g;
-    Vector<int> column_sum_b;
-    column_sum_r.resize(width);
-    column_sum_g.resize(width);
-    column_sum_b.resize(width);
-
-    auto run_horizontal = [&](QImage const& src, QImage& dst) {
-        for (int y = 0; y < height; ++y) {
-            auto const* in = reinterpret_cast<QRgb const*>(src.constScanLine(y));
-            auto* out = reinterpret_cast<QRgb*>(dst.scanLine(y));
-            auto first = in[0];
-            int sum_r = qRed(first) * (radius + 1);
-            int sum_g = qGreen(first) * (radius + 1);
-            int sum_b = qBlue(first) * (radius + 1);
-            for (int k = 1; k <= radius; ++k) {
-                auto pixel = in[min(k, width - 1)];
-                sum_r += qRed(pixel);
-                sum_g += qGreen(pixel);
-                sum_b += qBlue(pixel);
-            }
-            for (int x = 0; x < width; ++x) {
-                out[x] = qRgb((sum_r + half) / diameter, (sum_g + half) / diameter, (sum_b + half) / diameter);
-                auto entering = in[min(x + radius + 1, width - 1)];
-                auto leaving = in[max(x - radius, 0)];
-                sum_r += qRed(entering) - qRed(leaving);
-                sum_g += qGreen(entering) - qGreen(leaving);
-                sum_b += qBlue(entering) - qBlue(leaving);
-            }
-        }
-    };
-
-    auto run_vertical = [&](QImage const& src, QImage& dst) {
-        auto const* first_row = reinterpret_cast<QRgb const*>(src.constScanLine(0));
-        for (int x = 0; x < width; ++x) {
-            column_sum_r[x] = qRed(first_row[x]) * (radius + 1);
-            column_sum_g[x] = qGreen(first_row[x]) * (radius + 1);
-            column_sum_b[x] = qBlue(first_row[x]) * (radius + 1);
-        }
-        for (int k = 1; k <= radius; ++k) {
-            auto const* row = reinterpret_cast<QRgb const*>(src.constScanLine(min(k, height - 1)));
-            for (int x = 0; x < width; ++x) {
-                column_sum_r[x] += qRed(row[x]);
-                column_sum_g[x] += qGreen(row[x]);
-                column_sum_b[x] += qBlue(row[x]);
-            }
-        }
-        for (int y = 0; y < height; ++y) {
-            auto* out = reinterpret_cast<QRgb*>(dst.scanLine(y));
-            auto const* entering_row = reinterpret_cast<QRgb const*>(src.constScanLine(min(y + radius + 1, height - 1)));
-            auto const* leaving_row = reinterpret_cast<QRgb const*>(src.constScanLine(max(y - radius, 0)));
-            for (int x = 0; x < width; ++x) {
-                out[x] = qRgb((column_sum_r[x] + half) / diameter, (column_sum_g[x] + half) / diameter, (column_sum_b[x] + half) / diameter);
-                column_sum_r[x] += qRed(entering_row[x]) - qRed(leaving_row[x]);
-                column_sum_g[x] += qGreen(entering_row[x]) - qGreen(leaving_row[x]);
-                column_sum_b[x] += qBlue(entering_row[x]) - qBlue(leaving_row[x]);
-            }
-        }
-    };
-
-    // Three clamped box passes approximate a smooth Gaussian blur with no edge darkening.
-    for (int pass = 0; pass < 3; ++pass) {
-        run_horizontal(image, scratch);
-        run_vertical(scratch, image);
-    }
-}
-
 void BlujayOverlay::attach_to_tab_under_overlay(Tab* tab)
 {
     m_tab_under_overlay = tab;
-    if (!tab) {
-#if !defined(AK_OS_MACOS)
-        m_blurred_backdrop = {};
-#endif
-        return;
-    }
-
-#if defined(AK_OS_MACOS)
-    tab->view().add_floating_surface(*this);
-#else
-    tab->view().add_floating_surface(*this, WebContentView::FloatingSurfaceCoverage::OpaqueFullView);
-    m_backdrop_frame_connection = connect(&tab->view(), &WebContentView::frame_presented, this, [this] {
-        schedule_backdrop_refresh();
-    });
-    m_backdrop_frame_dirty = false;
-    m_backdrop_refresh_timer->stop();
-    refresh_blurred_backdrop();
-#endif
+    m_backdrop.attach(tab);
 }
 
 void BlujayOverlay::detach_from_tab_under_overlay()
 {
-#if !defined(AK_OS_MACOS)
-    QObject::disconnect(m_backdrop_frame_connection);
-    m_backdrop_frame_connection = {};
-    m_backdrop_frame_dirty = false;
-    if (m_backdrop_refresh_timer)
-        m_backdrop_refresh_timer->stop();
-    m_blurred_backdrop = {};
-#endif
-    if (m_tab_under_overlay && m_tab_under_overlay->is_loaded())
-        m_tab_under_overlay->view().remove_floating_surface(*this);
+    m_backdrop.detach();
     m_tab_under_overlay = nullptr;
 }
-
-#if !defined(AK_OS_MACOS)
-void BlujayOverlay::refresh_blurred_backdrop()
-{
-    m_last_backdrop_refresh.restart();
-    if (!m_tab_under_overlay || !m_tab_under_overlay->is_loaded()) {
-        m_blurred_backdrop = {};
-        return;
-    }
-
-    auto logical_size = size().isEmpty() ? m_window.size() : size();
-    if (logical_size.width() <= 0 || logical_size.height() <= 0) {
-        m_blurred_backdrop = {};
-        return;
-    }
-
-    QSize max_target {
-        clamp(logical_size.width() / BACKDROP_DOWNSCALE_DIVISOR, BACKDROP_MIN_DIMENSION, BACKDROP_MAX_DIMENSION),
-        clamp(logical_size.height() / BACKDROP_DOWNSCALE_DIVISOR, BACKDROP_MIN_DIMENSION, BACKDROP_MAX_DIMENSION),
-    };
-    auto snapshot = m_tab_under_overlay->view().scaled_visible_snapshot(max_target);
-    if (snapshot.isNull()) {
-        m_blurred_backdrop = {};
-        return;
-    }
-
-    auto scaled_sigma = BACKDROP_LOGICAL_BLUR_SIGMA * static_cast<qreal>(snapshot.width()) / static_cast<qreal>(logical_size.width());
-    int radius = max(1, static_cast<int>(qRound(scaled_sigma - 0.5)));
-    blur_backdrop_image(snapshot, radius);
-    m_blurred_backdrop = AK::move(snapshot);
-}
-
-void BlujayOverlay::schedule_backdrop_refresh()
-{
-    if (!isVisible())
-        return;
-    m_backdrop_frame_dirty = true;
-    if (m_backdrop_refresh_timer->isActive())
-        return;
-    auto elapsed = m_last_backdrop_refresh.isValid() ? m_last_backdrop_refresh.elapsed() : BACKDROP_REFRESH_INTERVAL_MS;
-    auto delay = elapsed >= BACKDROP_REFRESH_INTERVAL_MS ? 0 : static_cast<int>(BACKDROP_REFRESH_INTERVAL_MS - elapsed);
-    m_backdrop_refresh_timer->start(delay);
-}
-#endif
 
 static QString qss_color(QColor const& color)
 {
@@ -2935,9 +2761,7 @@ void BlujayOverlay::apply_theme()
             .arg(qss_color(colors.selection), qss_color(colors.selection_text), toast_border));
 
     if (isVisible()) {
-#if defined(AK_OS_MACOS)
-        m_appkit_backdrop_blur.follow(*this, m_colors.is_dark);
-#endif
+        m_backdrop.sync_theme(m_colors.is_dark);
         m_desk_rows->viewport()->update();
         m_shelf_rows->viewport()->update();
         update();
@@ -2947,6 +2771,7 @@ void BlujayOverlay::apply_theme()
 void BlujayOverlay::appearance_changed()
 {
     apply_theme();
+    m_backdrop.on_appearance_changed(m_colors.is_dark);
 }
 
 void BlujayOverlay::search_engine_settings_changed()
@@ -2973,21 +2798,7 @@ void BlujayOverlay::paintEvent(QPaintEvent* event)
 {
     QPainter painter(this);
     auto background = m_colors.backdrop.isValid() ? m_colors.backdrop : palette().color(QPalette::Window);
-#if defined(AK_OS_MACOS)
-    painter.setCompositionMode(QPainter::CompositionMode_Source);
-    background.setAlphaF(MACOS_OVERLAY_TINT_OPACITY);
-    painter.fillRect(event->rect(), background);
-#else
-    (void)event;
-    if (!m_blurred_backdrop.isNull()) {
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.drawImage(rect(), m_blurred_backdrop);
-        background.setAlphaF(OVERLAY_TINT_OPACITY);
-    } else {
-        background.setAlphaF(1.0);
-    }
-    painter.fillRect(rect(), background);
-#endif
+    m_backdrop.paint(painter, rect(), event->rect(), background);
 }
 
 void BlujayOverlay::open(Mode mode, Focus focus)
@@ -3027,8 +2838,8 @@ void BlujayOverlay::open(Mode mode, Focus focus)
 
     show();
     raise();
+    m_backdrop.sync_theme(m_colors.is_dark);
 #if defined(AK_OS_MACOS)
-    m_appkit_backdrop_blur.follow(*this, m_colors.is_dark);
     ensure_appkit_window_is_exposed(*this);
     set_appkit_window_controls_visible(m_window, true);
     make_appkit_window_first_responder(*this);
@@ -3482,8 +3293,8 @@ void BlujayOverlay::close()
     m_shelf_rows->clear_middle_press();
     m_edit_target_tab = nullptr;
     hide();
+    m_backdrop.hide();
 #if defined(AK_OS_MACOS)
-    m_appkit_backdrop_blur.hide();
     set_appkit_window_controls_visible(m_window, false);
 #endif
     detach_from_tab_under_overlay();
@@ -8044,7 +7855,7 @@ void BlujayOverlay::refresh_after_tab_change()
         update_navigation_buttons();
 #if defined(AK_OS_MACOS)
         raise();
-        m_appkit_backdrop_blur.follow(*this, m_colors.is_dark);
+        m_backdrop.sync_theme(m_colors.is_dark);
 #endif
         update();
     }
@@ -8294,11 +8105,7 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
                 if (m_inline_edit_is_in_place)
                     cancel_inline_edit();
                 setGeometry(m_window.rect());
-#if defined(AK_OS_MACOS)
-                m_appkit_backdrop_blur.follow(*this, m_colors.is_dark);
-#else
-                schedule_backdrop_refresh();
-#endif
+                m_backdrop.on_resize(m_colors.is_dark);
             }
             return false;
         }

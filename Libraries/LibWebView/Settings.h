@@ -66,6 +66,13 @@ enum class ColorTheme : u8 {
 #undef __ENUMERATE_COLOR_THEME
 };
 
+// Whether the Blujay overlay continuously re-blurs animated pages behind it or holds a still frame on open.
+enum class OverlayBlurMode : u8 {
+    Auto,
+    Live,
+    Still,
+};
+
 struct Appearance {
     bool show_all_tabs_button { true };
     bool show_sidebar_button { true };
@@ -79,6 +86,7 @@ struct Appearance {
     ThemePreference interface_theme { ThemePreference::System };
     ThemePreference website_color_scheme { ThemePreference::System };
     ColorTheme color_theme { ColorTheme::Neutral };
+    OverlayBlurMode overlay_blur_mode { OverlayBlurMode::Auto };
 };
 
 enum class HostSetting : u8 {

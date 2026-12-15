@@ -9,6 +9,8 @@ const showBookmarksBar = document.querySelector("#show-bookmarks-bar");
 const interfaceTheme = document.querySelector("#interface-theme");
 const websiteColorScheme = document.querySelector("#website-color-scheme");
 const colorTheme = document.querySelector("#color-theme");
+const overlayBlurModeGroup = document.querySelector("#overlay-blur-mode-group");
+const overlayBlurMode = document.querySelector("#overlay-blur-mode");
 
 const WINDOW_DECORATIONS_VARIABLE = "ui.window.use_client_side_decorations";
 
@@ -24,6 +26,7 @@ let APPEARANCE = {};
 
 const loadFeatures = features => {
     showMenuBarGroup.classList.toggle("hidden", !features?.menuBar);
+    overlayBlurModeGroup.classList.toggle("hidden", !features?.overlayBlurMode);
 };
 
 const loadSettings = settings => {
@@ -49,6 +52,7 @@ const loadSettings = settings => {
     setSegmentedValue(interfaceTheme, APPEARANCE.interfaceTheme || "system");
     setSegmentedValue(websiteColorScheme, APPEARANCE.websiteColorScheme || "system");
     setSegmentedValue(colorTheme, APPEARANCE.colorTheme || "neutral");
+    setSegmentedValue(overlayBlurMode, APPEARANCE.overlayBlurMode || "auto");
 };
 
 function saveAppearance() {
@@ -99,6 +103,11 @@ colorTheme.addEventListener("change", () => {
 
 websiteColorScheme.addEventListener("change", () => {
     APPEARANCE.websiteColorScheme = segmentedValue(websiteColorScheme);
+    saveAppearance();
+});
+
+overlayBlurMode.addEventListener("change", () => {
+    APPEARANCE.overlayBlurMode = segmentedValue(overlayBlurMode);
     saveAppearance();
 });
 

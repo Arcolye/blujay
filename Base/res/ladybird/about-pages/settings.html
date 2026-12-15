@@ -1131,6 +1131,26 @@
                             </label>
                             <input id="nested-tabs-enabled" type="checkbox" switch />
                         </div>
+                        <div class="card-group inline-container hidden" id="overlay-blur-mode-group">
+                            <span>
+                                Overlay blur
+                                <p id="overlay-blur-mode-description" class="description">
+                                    Live lets motion show through. Still saves battery. Auto switches when you plug in
+                                    or unplug.
+                                </p>
+                            </span>
+                            <div
+                                id="overlay-blur-mode"
+                                class="segmented"
+                                role="radiogroup"
+                                aria-label="Overlay blur"
+                                aria-describedby="overlay-blur-mode-description"
+                            >
+                                <label><input type="radio" name="overlay-blur-mode" value="auto" />Auto</label>
+                                <label><input type="radio" name="overlay-blur-mode" value="live" />Live</label>
+                                <label><input type="radio" name="overlay-blur-mode" value="still" />Still</label>
+                            </div>
+                        </div>
                         <div class="card-group inline-container control-row">
                             <label for="show-all-tabs-button">Show tab search button</label>
                             <input id="show-all-tabs-button" type="checkbox" switch />

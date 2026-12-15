@@ -4,9 +4,12 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/JsonObject.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/ContextMenuRequest.h>
+#include <LibWebView/Settings.h>
+#include <UI/Qt/BlujayBackdrop.h>
 #include <UI/Qt/BlujayKeymap.h>
 #include <UI/Qt/BlujayOverlay.h>
 
@@ -14,6 +17,7 @@
 #include <QImage>
 #include <QKeyEvent>
 
+using Ladybird::BlujayBackdrop;
 using Ladybird::BlujayOverlay;
 
 TEST_CASE(blur_preserves_solid_color_without_edge_darkening)
@@ -21,7 +25,7 @@ TEST_CASE(blur_preserves_solid_color_without_edge_darkening)
     QImage image(64, 48, QImage::Format_RGB32);
     image.fill(QColor(180, 120, 60));
 
-    BlujayOverlay::blur_backdrop_image(image, 4);
+    BlujayBackdrop::blur_image(image, 4);
 
     for (int y = 0; y < image.height(); ++y) {
         for (int x = 0; x < image.width(); ++x) {
@@ -41,7 +45,7 @@ TEST_CASE(blur_smooths_sharp_step_monotonically)
             image.setPixel(x, y, x < 40 ? qRgb(0, 0, 0) : qRgb(240, 240, 240));
     }
 
-    BlujayOverlay::blur_backdrop_image(image, 3);
+    BlujayBackdrop::blur_image(image, 3);
 
     // Far left stays black, far right stays bright, and the transition across x=40 is smooth and monotonic.
     EXPECT_EQ(qRed(image.pixel(0, 20)), 0);
@@ -60,13 +64,13 @@ TEST_CASE(blur_handles_tiny_images_and_large_radius)
 {
     QImage one_pixel(1, 1, QImage::Format_RGB32);
     one_pixel.setPixel(0, 0, qRgb(42, 84, 126));
-    BlujayOverlay::blur_backdrop_image(one_pixel, 8);
+    BlujayBackdrop::blur_image(one_pixel, 8);
     EXPECT_EQ(one_pixel.pixel(0, 0), qRgb(42, 84, 126));
 
     QImage tiny(3, 2, QImage::Format_RGB32);
     tiny.fill(QColor(200, 100, 50));
     tiny.setPixel(0, 0, qRgb(20, 40, 60));
-    BlujayOverlay::blur_backdrop_image(tiny, 10);
+    BlujayBackdrop::blur_image(tiny, 10);
     EXPECT_EQ(tiny.size(), QSize(3, 2));
     EXPECT(qRed(tiny.pixel(0, 0)) > 20 && qRed(tiny.pixel(0, 0)) < 200);
 }
@@ -237,4 +241,83 @@ TEST_CASE(keymap_binds_number_keys_to_shelf_items)
         EXPECT_EQ(binding->command, Ladybird::BlujayCommand::GoToShelfItem);
         EXPECT_EQ(binding->argument, number);
     }
+}
+
+TEST_CASE(power_supply_battery_classification)
+{
+    using Reading = Ladybird::PowerSupplyReading;
+
+    // Desktop with no power supplies is on AC.
+    EXPECT(!BlujayBackdrop::is_on_battery_power({}));
+
+    // Desktop with only a wireless peripheral battery (scope=Device) is still on AC.
+    Array<Reading, 1> peripheral_only { {
+        { .type = "Battery"_string, .scope = "Device"_string, .status = "Discharging"_string, .online = true },
+    } };
+    EXPECT(!BlujayBackdrop::is_on_battery_power(peripheral_only));
+
+    // Laptop plugged into AC (even if battery reports Not charging due to charge threshold).
+    Array<Reading, 2> laptop_on_ac { {
+        { .type = "Mains"_string, .scope = {}, .status = {}, .online = true },
+        { .type = "Battery"_string, .scope = "System"_string, .status = "Not charging"_string, .online = {} },
+    } };
+    EXPECT(!BlujayBackdrop::is_on_battery_power(laptop_on_ac));
+
+    // Laptop plugged into USB-C charger.
+    Array<Reading, 2> laptop_on_usbc { {
+        { .type = "USB"_string, .scope = "System"_string, .status = {}, .online = true },
+        { .type = "Battery"_string, .scope = "System"_string, .status = "Charging"_string, .online = {} },
+    } };
+    EXPECT(!BlujayBackdrop::is_on_battery_power(laptop_on_usbc));
+
+    // Laptop on battery with Mains offline and battery discharging.
+    Array<Reading, 2> laptop_discharging { {
+        { .type = "Mains"_string, .scope = {}, .status = {}, .online = false },
+        { .type = "Battery"_string, .scope = "System"_string, .status = "Discharging"_string, .online = {} },
+    } };
+    EXPECT(BlujayBackdrop::is_on_battery_power(laptop_discharging));
+
+    // Laptop on battery where Mains is offline and battery status is Unknown.
+    Array<Reading, 2> laptop_unknown_status_unplugged { {
+        { .type = "Mains"_string, .scope = {}, .status = {}, .online = false },
+        { .type = "Battery"_string, .scope = {}, .status = "Unknown"_string, .online = {} },
+    } };
+    EXPECT(BlujayBackdrop::is_on_battery_power(laptop_unknown_status_unplugged));
+
+    // Battery-only driver: Discharging -> battery, Charging/Full -> AC.
+    Array<Reading, 1> battery_only_discharging { {
+        { .type = "Battery"_string, .scope = {}, .status = "Discharging"_string, .online = {} },
+    } };
+    EXPECT(BlujayBackdrop::is_on_battery_power(battery_only_discharging));
+
+    Array<Reading, 1> battery_only_charging { {
+        { .type = "Battery"_string, .scope = {}, .status = "Charging"_string, .online = {} },
+    } };
+    EXPECT(!BlujayBackdrop::is_on_battery_power(battery_only_charging));
+}
+
+TEST_CASE(overlay_blur_mode_resolution_and_parsing)
+{
+    EXPECT(BlujayBackdrop::should_use_live_backdrop(WebView::OverlayBlurMode::Live, false));
+    EXPECT(BlujayBackdrop::should_use_live_backdrop(WebView::OverlayBlurMode::Live, true));
+    EXPECT(!BlujayBackdrop::should_use_live_backdrop(WebView::OverlayBlurMode::Still, false));
+    EXPECT(!BlujayBackdrop::should_use_live_backdrop(WebView::OverlayBlurMode::Still, true));
+    EXPECT(BlujayBackdrop::should_use_live_backdrop(WebView::OverlayBlurMode::Auto, false));
+    EXPECT(!BlujayBackdrop::should_use_live_backdrop(WebView::OverlayBlurMode::Auto, true));
+
+    // Default appearance uses Auto.
+    WebView::Appearance default_appearance;
+    EXPECT_EQ(default_appearance.overlay_blur_mode, WebView::OverlayBlurMode::Auto);
+
+    JsonObject live_json;
+    live_json.set("overlayBlurMode"sv, "live"sv);
+    EXPECT_EQ(WebView::Settings::parse_appearance(live_json).overlay_blur_mode, WebView::OverlayBlurMode::Live);
+
+    JsonObject still_json;
+    still_json.set("overlayBlurMode"sv, "still"sv);
+    EXPECT_EQ(WebView::Settings::parse_appearance(still_json).overlay_blur_mode, WebView::OverlayBlurMode::Still);
+
+    JsonObject unknown_json;
+    unknown_json.set("overlayBlurMode"sv, "invalid"sv);
+    EXPECT_EQ(WebView::Settings::parse_appearance(unknown_json).overlay_blur_mode, WebView::OverlayBlurMode::Auto);
 }

@@ -239,14 +239,15 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 ---
 
 ### 2.12 Backdrop Blur & Compositing (Linux & macOS)
-- **Linux (`Libraries/LibGfx/VulkanImage.{h,cpp}`, `UI/Qt/WebContentViewLinux.cpp`, `UI/Qt/WebContentView.{h,cpp}`, `UI/Qt/BlujayOverlay.cpp`):**
-  - `read_linux_dmabuf_into_scaled_bitmap()` reads the page's Vulkan DMA-BUF directly into a downscaled CPU `Gfx::Bitmap` (avoiding expensive full-resolution readback), then `BlujayOverlay::blur_backdrop_image()` runs a fast clamped 3-pass separable box blur in place.
-  - The overlay registers itself with `WebContentView::add_floating_surface(*this, FloatingSurfaceCoverage::OpaqueFullView)` so `WebContentView` skips redundant full-resolution readbacks and Qt repaints underneath the opaque blurred overlay, while emitting `frame_presented()` to refresh the blur if the page updates.
-- **macOS (`UI/Qt/MacWindow.{h,mm}`, `UI/Qt/BlujayOverlay.cpp`):**
+- **Linux (`Libraries/LibGfx/VulkanImage.{h,cpp}`, `UI/Qt/WebContentViewLinux.cpp`, `UI/Qt/WebContentView.{h,cpp}`, `UI/Qt/BlujayBackdrop.{h,cpp}`):**
+  - `read_linux_dmabuf_into_scaled_bitmap()` reads the page's Vulkan DMA-BUF directly into a downscaled CPU `Gfx::Bitmap` (avoiding expensive full-resolution readback), then `BlujayBackdrop::blur_image()` runs a fast clamped 3-pass separable box blur in place.
+  - `BlujayBackdrop` registers the overlay with `WebContentView::add_floating_surface(overlay, FloatingSurfaceCoverage::OpaqueFullView)` so `WebContentView` skips redundant full-resolution readbacks and Qt repaints underneath the opaque blurred overlay, while emitting `frame_presented()` to refresh the blur if the page updates.
+  - **Overlay Blur Mode (`about:settings` → Appearance → Overlay blur):** `Auto` (default), `Live`, or `Still` (`WebView::Appearance::overlay_blur_mode`, hidden on macOS where `NSVisualEffectView` is GPU-composited). In `Still` mode—or `Auto` when Linux `/sys/class/power_supply` (ignoring `Device`-scoped peripheral batteries) reports battery power on overlay open—the overlay captures and blurs once on open (re-capturing once on window resize after a 150ms debounce) instead of re-reading and re-blurring animated pages at 20 Hz.
+- **macOS (`UI/Qt/MacWindow.{h,mm}`, `UI/Qt/BlujayBackdrop.{h,cpp}`):**
   - Uses a native GPU-composited `NSVisualEffectView` (`AppKitViewBackdropBlur`) positioned right beneath the overlay's native `NSView` so live web content blurs smoothly without smearing.
   - Manages native window traffic-light controls visibility (`set_appkit_window_controls_visible`) and native AppKit `Ctrl+Tab` interception (`set_appkit_control_tab_handler`).
 
-**Key files:** `Libraries/LibGfx/VulkanImage.{h,cpp}`, `UI/Qt/WebContentView.{h,cpp}`, `UI/Qt/WebContentViewLinux.cpp`, `UI/Qt/MacWindow.{h,mm}`, `UI/Qt/BlujayOverlay.cpp`, `Tests/UI/Qt/TestBlujayOverlayBlur.cpp`.
+**Key files:** `Libraries/LibGfx/VulkanImage.{h,cpp}`, `UI/Qt/WebContentView.{h,cpp}`, `UI/Qt/WebContentViewLinux.cpp`, `UI/Qt/MacWindow.{h,mm}`, `UI/Qt/BlujayBackdrop.{h,cpp}`, `UI/Qt/BlujayOverlay.cpp`, `Tests/UI/Qt/TestBlujayOverlayBlur.cpp`.
 
 ---
 

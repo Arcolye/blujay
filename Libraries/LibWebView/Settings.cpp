@@ -41,6 +41,7 @@ static constexpr auto SHOW_BOOKMARKS_BAR_KEY = "showBookmarksBar"sv;
 static constexpr auto INTERFACE_THEME_KEY = "interfaceTheme"sv;
 static constexpr auto WEBSITE_COLOR_SCHEME_KEY = "websiteColorScheme"sv;
 static constexpr auto COLOR_THEME_KEY = "colorTheme"sv;
+static constexpr auto OVERLAY_BLUR_MODE_KEY = "overlayBlurMode"sv;
 
 static constexpr auto WINDOW_SETTINGS_KEY = "window"sv;
 static constexpr auto WINDOW_POSITION_KEY = "position"sv;
@@ -332,6 +333,30 @@ static constexpr Optional<ThemePreference> theme_preference_from_string(StringVi
         return ThemePreference::Light;
     if (preference == "dark"sv)
         return ThemePreference::Dark;
+    return {};
+}
+
+static constexpr StringView overlay_blur_mode_to_string(OverlayBlurMode mode)
+{
+    switch (mode) {
+    case OverlayBlurMode::Auto:
+        return "auto"sv;
+    case OverlayBlurMode::Live:
+        return "live"sv;
+    case OverlayBlurMode::Still:
+        return "still"sv;
+    }
+    VERIFY_NOT_REACHED();
+}
+
+static constexpr Optional<OverlayBlurMode> overlay_blur_mode_from_string(StringView mode)
+{
+    if (mode == "auto"sv)
+        return OverlayBlurMode::Auto;
+    if (mode == "live"sv)
+        return OverlayBlurMode::Live;
+    if (mode == "still"sv)
+        return OverlayBlurMode::Still;
     return {};
 }
 
@@ -881,6 +906,7 @@ JsonValue Settings::serialize_json() const
     appearance.set(INTERFACE_THEME_KEY, theme_preference_to_string(m_appearance.interface_theme));
     appearance.set(WEBSITE_COLOR_SCHEME_KEY, theme_preference_to_string(m_appearance.website_color_scheme));
     appearance.set(COLOR_THEME_KEY, color_theme_to_string(m_appearance.color_theme));
+    appearance.set(OVERLAY_BLUR_MODE_KEY, overlay_blur_mode_to_string(m_appearance.overlay_blur_mode));
     settings.set(APPEARANCE_KEY, move(appearance));
 
     JsonObject zoom_per_host;
@@ -1192,6 +1218,10 @@ Appearance Settings::parse_appearance(JsonValue const& settings)
     if (auto color_theme = settings.as_object().get_string(COLOR_THEME_KEY); color_theme.has_value()) {
         if (auto parsed = color_theme_from_string(*color_theme); parsed.has_value())
             appearance.color_theme = *parsed;
+    }
+    if (auto overlay_blur_mode = settings.as_object().get_string(OVERLAY_BLUR_MODE_KEY); overlay_blur_mode.has_value()) {
+        if (auto parsed = overlay_blur_mode_from_string(*overlay_blur_mode); parsed.has_value())
+            appearance.overlay_blur_mode = *parsed;
     }
 
     return appearance;

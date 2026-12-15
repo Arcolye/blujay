@@ -17,17 +17,11 @@
 #include <LibURL/URL.h>
 #include <LibWebView/SessionHistory.h>
 #include <LibWebView/Settings.h>
+#include <UI/Qt/BlujayBackdrop.h>
 #include <UI/Qt/BlujayTabTree.h>
 #include <UI/Qt/BlujayTheme.h>
 #include <UI/Qt/BookmarkStore.h>
-#if defined(AK_OS_MACOS)
-#    include <UI/Qt/MacWindow.h>
-#endif
 
-#if !defined(AK_OS_MACOS)
-#    include <QElapsedTimer>
-#    include <QImage>
-#endif
 #include <QIcon>
 #include <QPointer>
 #include <QWidget>
@@ -138,8 +132,6 @@ public:
     static bool is_toggle_key(QKeyEvent const&);
     // Whether right-clicking the page should open the overlay instead of the standard context menu.
     static bool should_open_for_context_menu(WebView::ContextMenuRequest const&, Qt::CursorShape = Qt::ArrowCursor);
-    // Applies a clamped 3-pass separable box blur in place to an RGB32 backdrop image.
-    static void blur_backdrop_image(QImage&, int radius);
     // Computes the viewport-relative position for a page toast pill, anchored near a link click when available.
     static QPoint toast_position_for_viewport(QSize const& viewport_size, QSize const& toast_size, Optional<QPoint> anchor = {});
     // Finds the 1-based visible Shelf bookmark in overlay order (skipping folders and collapsed folder contents).
@@ -424,8 +416,6 @@ private:
     void detach_from_tab_under_overlay();
     QString address_of(Tab const*) const;
 #if !defined(AK_OS_MACOS)
-    void refresh_blurred_backdrop();
-    void schedule_backdrop_refresh();
     // Watches for a tap of left Ctrl, pressed and let go with nothing else in between, which toggles the overlay.
     void track_ctrl_tap(QEvent const&);
     void cancel_ctrl_tap();
@@ -523,15 +513,9 @@ private:
     QLabel* m_toast_label { nullptr };
     QTimer* m_toast_timer { nullptr };
 
-#if defined(AK_OS_MACOS)
-    AppKitViewBackdropBlur m_appkit_backdrop_blur;
-#else
-    QImage m_blurred_backdrop;
-    QTimer* m_backdrop_refresh_timer { nullptr };
-    QElapsedTimer m_last_backdrop_refresh;
-    bool m_backdrop_frame_dirty { false };
-    QMetaObject::Connection m_backdrop_frame_connection;
+    BlujayBackdrop m_backdrop;
 
+#if !defined(AK_OS_MACOS)
     // When left Ctrl went down, by the event's own clock, while it may still be a tap.
     Optional<u64> m_ctrl_tap_press_time;
     // Toggles the overlay a moment after a tap, unless another key comes first.

@@ -242,6 +242,11 @@ void SettingsUI::load_features()
     features.set("primaryPaste"_string, application.supports_clipboard_type(Application::ClipboardType::Selection));
     features.set("verticalTabs"_string, application.supports_vertical_tabs());
     features.set("geolocation"_string, Core::GeolocationProvider::is_available());
+#if defined(AK_OS_MACOS)
+    features.set("overlayBlurMode"_string, false);
+#else
+    features.set("overlayBlurMode"_string, true);
+#endif
 
     async_send_message("loadFeatures"sv, move(features));
 }

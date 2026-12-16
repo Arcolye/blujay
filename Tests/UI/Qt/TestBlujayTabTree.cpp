@@ -571,3 +571,188 @@ TEST_CASE(isolated_folder_and_standalone_tab_session_persistence_and_empty_folde
     EXPECT(restored.is_folder_isolated(*restored_folder));
     EXPECT_EQ(restored.folder_session_key(*restored_folder), Optional<String> { container_a });
 }
+
+TEST_CASE(nested_desk_folders_hierarchy_recency_and_session_inheritance)
+{
+    int tabs[6] {};
+    auto* work_direct = &tabs[0];
+    auto* pr_tab = &tabs[1];
+    auto* docs_tab = &tabs[2];
+    auto* secret_tab = &tabs[3];
+    auto* separate_iso_tab = &tabs[4];
+    auto* loose_tab = &tabs[5];
+
+    BlujayTabTree tree;
+    auto work_key = MUST(String::from_utf8("isolated-work"sv));
+    auto separate_key = MUST(String::from_utf8("isolated-admin"sv));
+    auto priv_key = MUST(String::from_utf8("blujay-private-1"sv));
+
+    Array<void*, 1> work_roots { work_direct };
+    auto work = tree.create_folder(MUST(String::from_utf8("Work"sv)), work_roots, false, BlujayTabTree::FolderMode::Isolated, work_key);
+
+    // Organizational subfolder inside Isolated parent inherits parent's Isolated session.
+    Array<void*, 1> pr_roots { pr_tab };
+    auto prs = tree.create_folder(MUST(String::from_utf8("PRs"sv)), pr_roots, false, BlujayTabTree::FolderMode::Default, {}, work);
+    EXPECT_EQ(tree.parent_folder_of(prs), Optional<BlujayTabTree::DeskFolderId> { work });
+    EXPECT_EQ(tree.own_folder_mode(prs), BlujayTabTree::FolderMode::Default);
+    EXPECT_EQ(tree.folder_mode(prs), BlujayTabTree::FolderMode::Isolated);
+    EXPECT_EQ(tree.folder_session_key(prs), Optional<String> { work_key });
+    EXPECT(!tree.own_folder_session_key(prs).has_value());
+    EXPECT(tree.is_folder_ancestor(work, prs));
+    EXPECT(!tree.is_folder_ancestor(prs, work));
+    EXPECT(tree.is_tab_in_folder(pr_tab, work));
+    EXPECT(tree.is_tab_in_folder(pr_tab, prs));
+
+    // Grandchild organizational folder still inherits Work's Isolated session; Private grandchild overrides it.
+    Array<void*, 1> docs_roots { docs_tab };
+    auto docs = tree.create_folder(MUST(String::from_utf8("Docs"sv)), docs_roots, true, BlujayTabTree::FolderMode::Default, {}, prs);
+    Array<void*, 1> secret_roots { secret_tab };
+    auto secret = tree.create_folder(MUST(String::from_utf8("Secret"sv)), secret_roots, false, BlujayTabTree::FolderMode::Private, priv_key, prs);
+    Array<void*, 1> admin_roots { separate_iso_tab };
+    auto admin = tree.create_folder(MUST(String::from_utf8("Admin"sv)), admin_roots, false, BlujayTabTree::FolderMode::Isolated, separate_key, work);
+
+    EXPECT_EQ(tree.folder_mode(docs), BlujayTabTree::FolderMode::Isolated);
+    EXPECT_EQ(tree.folder_session_key(docs), Optional<String> { work_key });
+    EXPECT_EQ(tree.own_folder_mode(secret), BlujayTabTree::FolderMode::Private);
+    EXPECT_EQ(tree.folder_mode(secret), BlujayTabTree::FolderMode::Private);
+    EXPECT_EQ(tree.folder_session_key(secret), Optional<String> { priv_key });
+    EXPECT_EQ(tree.own_folder_mode(admin), BlujayTabTree::FolderMode::Isolated);
+    EXPECT_EQ(tree.folder_session_key(admin), Optional<String> { separate_key });
+
+    // Breadcrumb ancestor chain runs top-down.
+    auto chain = tree.folder_ancestors_and_self(docs);
+    EXPECT_EQ(chain.size(), 3uz);
+    EXPECT_EQ(chain[0], work);
+    EXPECT_EQ(chain[1], prs);
+    EXPECT_EQ(chain[2], docs);
+
+    // Unscoped Desk ordering emits nested folders at depth 0, 1, 2 with total descendant tab counts.
+    Array<void*, 6> all_tabs { work_direct, pr_tab, docs_tab, secret_tab, separate_iso_tab, loose_tab };
+    Array<void*, 6> recent_tabs { docs_tab, loose_tab, separate_iso_tab, pr_tab, secret_tab, work_direct };
+    BlujayTabTree::DeskOrderOptions unscoped;
+    unscoped.respect_collapsed = true;
+    auto entries = tree.ordered_desk_entries(all_tabs, recent_tabs, unscoped);
+    // Work rises above loose_tab because docs_tab (deep inside Work) is most recent.
+    EXPECT_EQ(entries[0].kind, BlujayTabTree::DeskEntry::Kind::Folder);
+    EXPECT_EQ(entries[0].folder_id, work);
+    EXPECT_EQ(entries[0].depth, 0uz);
+    EXPECT_EQ(entries[0].descendant_count, 5uz);
+    EXPECT_EQ(entries[0].own_folder_mode, BlujayTabTree::FolderMode::Isolated);
+
+    // Inside Work: PRs (has most recent docs_tab) comes first at depth 1, then Docs (collapsed) at depth 2.
+    EXPECT_EQ(entries[1].kind, BlujayTabTree::DeskEntry::Kind::Folder);
+    EXPECT_EQ(entries[1].folder_id, prs);
+    EXPECT_EQ(entries[1].depth, 1uz);
+    EXPECT_EQ(entries[1].descendant_count, 3uz);
+    EXPECT_EQ(entries[1].folder_mode, BlujayTabTree::FolderMode::Isolated);
+    EXPECT_EQ(entries[1].own_folder_mode, BlujayTabTree::FolderMode::Default);
+
+    EXPECT_EQ(entries[2].kind, BlujayTabTree::DeskEntry::Kind::Folder);
+    EXPECT_EQ(entries[2].folder_id, docs);
+    EXPECT_EQ(entries[2].depth, 2uz);
+    EXPECT_EQ(entries[2].is_collapsed, true);
+    EXPECT_EQ(entries[2].descendant_count, 1uz);
+
+    // Scoped inside Work shows PRs, Admin, and work_direct at depth 0.
+    BlujayTabTree::DeskOrderOptions scoped_work;
+    scoped_work.scope_folder_id = work;
+    scoped_work.respect_collapsed = true;
+    auto scoped_entries = tree.ordered_desk_entries(all_tabs, recent_tabs, scoped_work);
+    EXPECT_EQ(scoped_entries[0].kind, BlujayTabTree::DeskEntry::Kind::Folder);
+    EXPECT_EQ(scoped_entries[0].folder_id, prs);
+    EXPECT_EQ(scoped_entries[0].depth, 0uz);
+
+    // Leaves-first closes nested subfolder tabs before parent's direct tabs.
+    auto leaves = tree.folder_tabs_leaves_first(work);
+    EXPECT_EQ(leaves.size(), 5uz);
+    EXPECT_EQ(leaves.last(), work_direct);
+}
+
+TEST_CASE(nested_desk_folders_convert_move_and_persistence_round_trip)
+{
+    int tabs[4] {};
+    auto* only_tab = &tabs[0];
+    auto* child_tab = &tabs[1];
+    auto* sibling_tab = &tabs[2];
+    auto* priv_tab = &tabs[3];
+
+    BlujayTabTree tree;
+    auto iso_key = MUST(String::from_utf8("isolated-project"sv));
+    auto priv_key = MUST(String::from_utf8("blujay-private-2"sv));
+
+    // Parent folder has a single tab with a child; converting that tab creates a subfolder without dissolving parent!
+    tree.attach_child(child_tab, only_tab);
+    Array<void*, 1> parent_roots { only_tab };
+    auto parent = tree.create_folder(MUST(String::from_utf8("Project"sv)), parent_roots, false, BlujayTabTree::FolderMode::Isolated, iso_key);
+
+    auto sub = tree.convert_to_folder(only_tab, MUST(String::from_utf8("Research"sv)));
+    EXPECT(sub != 0 && sub != parent);
+    EXPECT(tree.has_folder(parent));
+    EXPECT_EQ(tree.parent_folder_of(sub), Optional<BlujayTabTree::DeskFolderId> { parent });
+    EXPECT(tree.direct_folder_root_tabs(parent).is_empty());
+    EXPECT_EQ(tree.folder_of(only_tab), Optional<BlujayTabTree::DeskFolderId> { sub });
+    EXPECT_EQ(tree.folder_of(child_tab), Optional<BlujayTabTree::DeskFolderId> { sub });
+    EXPECT_EQ(tree.folder_mode(sub), BlujayTabTree::FolderMode::Isolated);
+    EXPECT_EQ(tree.folder_session_key(sub), Optional<String> { iso_key });
+
+    // Cycle check: moving parent into its own descendant subfolder is rejected.
+    tree.move_folder(parent, sub);
+    EXPECT_EQ(tree.parent_folder_of(parent), Optional<BlujayTabTree::DeskFolderId> {});
+    EXPECT_EQ(tree.parent_folder_of(sub), Optional<BlujayTabTree::DeskFolderId> { parent });
+
+    // Add a Private subfolder and a Normal sibling folder; move sibling into parent.
+    Array<void*, 1> priv_roots { priv_tab };
+    auto priv_sub = tree.create_folder(MUST(String::from_utf8("Scratch"sv)), priv_roots, false, BlujayTabTree::FolderMode::Private, priv_key, parent);
+    EXPECT(tree.is_folder_private(priv_sub));
+
+    Array<void*, 1> sib_roots { sibling_tab };
+    auto sib_folder = tree.create_folder(MUST(String::from_utf8("Notes"sv)), sib_roots, true);
+    tree.move_folder(sib_folder, parent);
+    EXPECT_EQ(tree.parent_folder_of(sib_folder), Optional<BlujayTabTree::DeskFolderId> { parent });
+
+    // Persist and restore: parent (0 direct tabs, 2 non-private subfolders) round-trips; Private subfolder is omitted.
+    HashMap<void*, i64> id_for_tab;
+    id_for_tab.set(only_tab, 1);
+    id_for_tab.set(child_tab, 2);
+    id_for_tab.set(sibling_tab, 3);
+    id_for_tab.set(priv_tab, 4);
+
+    BlujayTabTree::SessionState saved;
+    tree.collect_session_state([&](void* tab) { return id_for_tab.get(tab).copy(); }, saved);
+    EXPECT_EQ(saved.folders.size(), 1uz);
+    EXPECT_EQ(saved.folders[0].title, MUST(String::from_utf8("Project"sv)));
+    EXPECT(saved.folders[0].root_tab_ids.is_empty());
+    EXPECT_EQ(saved.folders[0].child_folders.size(), 2uz);
+
+    auto json = BlujayTabTree::serialize_session_state(saved);
+    auto decoded = BlujayTabTree::deserialize_session_state(json);
+
+    int restored_tabs[3] {};
+    HashMap<i64, void*> tab_for_id;
+    tab_for_id.set(1, &restored_tabs[0]);
+    tab_for_id.set(2, &restored_tabs[1]);
+    tab_for_id.set(3, &restored_tabs[2]);
+
+    BlujayTabTree restored;
+    restored.restore_from_session_state(decoded, tab_for_id);
+    auto restored_sub = restored.folder_of(&restored_tabs[0]);
+    EXPECT(restored_sub.has_value());
+    EXPECT_EQ(restored.folder_title(*restored_sub), Optional<String> { MUST(String::from_utf8("Research"sv)) });
+    auto restored_parent = restored.parent_folder_of(*restored_sub);
+    EXPECT(restored_parent.has_value());
+    EXPECT_EQ(restored.folder_title(*restored_parent), Optional<String> { MUST(String::from_utf8("Project"sv)) });
+    EXPECT_EQ(restored.own_folder_mode(*restored_parent), BlujayTabTree::FolderMode::Isolated);
+    EXPECT_EQ(restored.folder_session_key(*restored_sub), Optional<String> { iso_key });
+
+    auto restored_notes = restored.folder_of(&restored_tabs[2]);
+    EXPECT(restored_notes.has_value());
+    EXPECT_EQ(restored.parent_folder_of(*restored_notes), restored_parent);
+    EXPECT_EQ(restored.is_folder_collapsed(*restored_notes), true);
+
+    // Moving the only tab out of Research into Project dissolves Research while keeping Project alive.
+    restored.remove(&restored_tabs[1]);
+    restored.add_to_folder(&restored_tabs[0], *restored_parent);
+    EXPECT(!restored.has_folder(*restored_sub));
+    EXPECT(restored.has_folder(*restored_parent));
+    EXPECT_EQ(restored.folder_of(&restored_tabs[0]), restored_parent);
+}

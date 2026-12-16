@@ -24,6 +24,7 @@ static constexpr StringView FOLDER_COLLAPSED_KEY = "collapsed"sv;
 static constexpr StringView FOLDER_MODE_KEY = "mode"sv;
 static constexpr StringView FOLDER_SESSION_KEY = "session_key"sv;
 static constexpr StringView FOLDER_TABS_KEY = "tabs"sv;
+static constexpr StringView FOLDER_CHILDREN_KEY = "folders"sv;
 
 bool BlujayTabTree::is_ancestor(void* maybe_ancestor, void* node) const
 {
@@ -52,14 +53,37 @@ BlujayTabTree::DeskFolder const* BlujayTabTree::find_folder(DeskFolderId folder_
     return nullptr;
 }
 
-void BlujayTabTree::remove_folder_if_empty(DeskFolderId folder_id)
+bool BlujayTabTree::is_protected_folder(DeskFolderId candidate, Optional<DeskFolderId> protected_folder_id) const
 {
+    if (!protected_folder_id.has_value())
+        return false;
+    return candidate == *protected_folder_id || is_folder_ancestor(candidate, *protected_folder_id);
+}
+
+void BlujayTabTree::remove_folder_if_empty(DeskFolderId folder_id, bool cascade_parents, Optional<DeskFolderId> protected_folder_id)
+{
+    if (is_protected_folder(folder_id, protected_folder_id))
+        return;
+
+    Optional<DeskFolderId> parent_id;
+    bool removed = false;
     for (size_t i = 0; i < m_folders.size(); ++i) {
         if (m_folders[i].id == folder_id) {
-            if (m_folders[i].root_tabs.is_empty())
-                m_folders.remove(i);
-            return;
+            if (!m_folders[i].root_tabs.is_empty() || !m_folders[i].child_folders.is_empty())
+                return;
+            parent_id = m_folders[i].parent_folder_id;
+            m_folders.remove(i);
+            removed = true;
+            break;
         }
+    }
+    if (!removed || !parent_id.has_value())
+        return;
+
+    if (auto* parent = find_folder_mut(*parent_id)) {
+        parent->child_folders.remove_all_matching([&](DeskFolderId candidate) { return candidate == folder_id; });
+        if (cascade_parents)
+            remove_folder_if_empty(*parent_id, true, protected_folder_id);
     }
 }
 
@@ -75,14 +99,14 @@ void BlujayTabTree::detach_from_parent(void* tab)
     }
 }
 
-void BlujayTabTree::detach_from_folder(void* tab)
+void BlujayTabTree::detach_from_folder(void* tab, Optional<DeskFolderId> protected_folder_id)
 {
     auto existing_folder = m_folder_of_root.take(tab);
     if (!existing_folder.has_value())
         return;
     if (auto* folder = find_folder_mut(*existing_folder)) {
         folder->root_tabs.remove_all_matching([&](void* candidate) { return candidate == tab; });
-        remove_folder_if_empty(*existing_folder);
+        remove_folder_if_empty(*existing_folder, true, protected_folder_id);
     }
 }
 
@@ -93,8 +117,9 @@ void BlujayTabTree::attach_child(void* child, void* parent, InsertPosition posit
     if (is_ancestor(child, parent))
         return;
 
+    auto protected_folder = folder_of(parent);
     detach_from_parent(child);
-    detach_from_folder(child);
+    detach_from_folder(child, protected_folder);
 
     m_parent.set(child, parent);
     auto& siblings = m_children.ensure(parent);
@@ -109,12 +134,13 @@ void BlujayTabTree::attach_sibling(void* sibling, void* reference)
     if (!sibling || !reference || sibling == reference)
         return;
 
+    auto protected_folder = folder_of(reference);
     if (auto* parent = parent_of(reference)) {
         if (sibling == parent || is_ancestor(sibling, parent))
             return;
 
         detach_from_parent(sibling);
-        detach_from_folder(sibling);
+        detach_from_folder(sibling, protected_folder);
 
         m_parent.set(sibling, parent);
         auto& siblings = m_children.ensure(parent);
@@ -128,7 +154,7 @@ void BlujayTabTree::attach_sibling(void* sibling, void* reference)
     // If reference is a peer root inside a Desk folder, place sibling right after it inside the same folder.
     if (auto folder_id = m_folder_of_root.get(reference); folder_id.has_value()) {
         detach_from_parent(sibling);
-        detach_from_folder(sibling);
+        detach_from_folder(sibling, *folder_id);
         if (auto* folder = find_folder_mut(*folder_id)) {
             m_folder_of_root.set(sibling, *folder_id);
             if (auto index = folder->root_tabs.find_first_index(reference); index.has_value())
@@ -424,12 +450,13 @@ BlujayTabTree::DeskFolderId BlujayTabTree::convert_to_folder(void* root, String 
     if (!root)
         return 0;
 
-    if (auto existing = folder_of(root); existing.has_value())
-        return *existing;
+    auto enclosing_folder = folder_of(root);
+    if (enclosing_folder.has_value() && !has_folder(*enclosing_folder))
+        enclosing_folder.clear();
 
-    // Detach root from any ancestor if stepping into a mid-tree branch.
+    // Detach root from any parent tab or enclosing folder while keeping enclosing_folder alive to host the new subfolder.
     detach_from_parent(root);
-    detach_from_folder(root);
+    detach_from_folder(root, enclosing_folder);
     m_collapsed.remove(root);
 
     // Flatten 1 level: root and its direct children become peer top-level tabs inside the new folder,
@@ -442,54 +469,72 @@ BlujayTabTree::DeskFolderId BlujayTabTree::convert_to_folder(void* root, String 
         if (!child)
             continue;
         m_parent.remove(child);
-        detach_from_folder(child);
+        detach_from_folder(child, enclosing_folder);
         peers.append(child);
     }
 
     auto folder_id = m_next_folder_id++;
     DeskFolder folder {
         .id = folder_id,
+        .parent_folder_id = enclosing_folder,
         .title = AK::move(title),
         .is_collapsed = false,
         .mode = mode,
         .session_key = AK::move(session_key),
         .root_tabs = AK::move(peers),
+        .child_folders = {},
     };
     for (auto* peer : folder.root_tabs)
         m_folder_of_root.set(peer, folder_id);
     m_folders.append(AK::move(folder));
+    if (enclosing_folder.has_value()) {
+        if (auto* parent = find_folder_mut(*enclosing_folder))
+            parent->child_folders.prepend(folder_id);
+    }
     return folder_id;
 }
 
-BlujayTabTree::DeskFolderId BlujayTabTree::create_empty_folder(String title, FolderMode mode, Optional<String> session_key)
+BlujayTabTree::DeskFolderId BlujayTabTree::create_empty_folder(String title, FolderMode mode, Optional<String> session_key, Optional<DeskFolderId> parent_folder_id)
 {
+    if (parent_folder_id.has_value() && !has_folder(*parent_folder_id))
+        parent_folder_id.clear();
+
     auto folder_id = m_next_folder_id++;
     DeskFolder folder {
         .id = folder_id,
+        .parent_folder_id = parent_folder_id,
         .title = AK::move(title),
         .is_collapsed = false,
         .mode = mode,
         .session_key = AK::move(session_key),
         .root_tabs = {},
+        .child_folders = {},
     };
     m_folders.append(AK::move(folder));
+    if (parent_folder_id.has_value()) {
+        if (auto* parent = find_folder_mut(*parent_folder_id))
+            parent->child_folders.append(folder_id);
+    }
     return folder_id;
 }
 
 void BlujayTabTree::prune_folder_if_empty(DeskFolderId folder_id)
 {
-    remove_folder_if_empty(folder_id);
+    remove_folder_if_empty(folder_id, false);
 }
 
-BlujayTabTree::DeskFolderId BlujayTabTree::create_folder(String title, ReadonlySpan<void*> initial_tabs, bool collapsed, FolderMode mode, Optional<String> session_key)
+BlujayTabTree::DeskFolderId BlujayTabTree::create_folder(String title, ReadonlySpan<void*> initial_tabs, bool collapsed, FolderMode mode, Optional<String> session_key, Optional<DeskFolderId> parent_folder_id)
 {
+    if (parent_folder_id.has_value() && !has_folder(*parent_folder_id))
+        parent_folder_id.clear();
+
     Vector<void*> peers;
     peers.ensure_capacity(initial_tabs.size());
     for (auto* tab : initial_tabs) {
         if (!tab || peers.contains_slow(tab))
             continue;
         detach_from_parent(tab);
-        detach_from_folder(tab);
+        detach_from_folder(tab, parent_folder_id);
         peers.append(tab);
     }
     if (peers.is_empty())
@@ -498,15 +543,21 @@ BlujayTabTree::DeskFolderId BlujayTabTree::create_folder(String title, ReadonlyS
     auto folder_id = m_next_folder_id++;
     DeskFolder folder {
         .id = folder_id,
+        .parent_folder_id = parent_folder_id,
         .title = AK::move(title),
         .is_collapsed = collapsed,
         .mode = mode,
         .session_key = AK::move(session_key),
         .root_tabs = AK::move(peers),
+        .child_folders = {},
     };
     for (auto* peer : folder.root_tabs)
         m_folder_of_root.set(peer, folder_id);
     m_folders.append(AK::move(folder));
+    if (parent_folder_id.has_value()) {
+        if (auto* parent = find_folder_mut(*parent_folder_id))
+            parent->child_folders.append(folder_id);
+    }
     return folder_id;
 }
 
@@ -516,7 +567,7 @@ void BlujayTabTree::add_to_folder(void* tab, DeskFolderId folder_id, InsertPosit
         return;
 
     detach_from_parent(tab);
-    detach_from_folder(tab);
+    detach_from_folder(tab, folder_id);
 
     // Re-lookup after detach_from_folder in case detaching dissolved a different folder and shifted m_folders.
     auto* folder = find_folder_mut(folder_id);
@@ -528,6 +579,40 @@ void BlujayTabTree::add_to_folder(void* tab, DeskFolderId folder_id, InsertPosit
         folder->root_tabs.prepend(tab);
     else
         folder->root_tabs.append(tab);
+}
+
+void BlujayTabTree::move_folder(DeskFolderId folder_id, Optional<DeskFolderId> new_parent_folder_id, InsertPosition position)
+{
+    if (!find_folder(folder_id))
+        return;
+    if (new_parent_folder_id.has_value()) {
+        if (*new_parent_folder_id == folder_id || !find_folder(*new_parent_folder_id) || is_folder_ancestor(folder_id, *new_parent_folder_id))
+            return;
+    }
+
+    auto old_parent = parent_folder_of(folder_id);
+    if (old_parent == new_parent_folder_id)
+        return;
+
+    if (old_parent.has_value()) {
+        if (auto* parent = find_folder_mut(*old_parent))
+            parent->child_folders.remove_all_matching([&](DeskFolderId candidate) { return candidate == folder_id; });
+    }
+
+    if (auto* folder = find_folder_mut(folder_id))
+        folder->parent_folder_id = new_parent_folder_id;
+
+    if (new_parent_folder_id.has_value()) {
+        if (auto* new_parent = find_folder_mut(*new_parent_folder_id)) {
+            if (position == InsertPosition::First)
+                new_parent->child_folders.prepend(folder_id);
+            else
+                new_parent->child_folders.append(folder_id);
+        }
+    }
+
+    if (old_parent.has_value())
+        remove_folder_if_empty(*old_parent, true, new_parent_folder_id);
 }
 
 bool BlujayTabTree::has_folder(DeskFolderId folder_id) const
@@ -543,6 +628,65 @@ Optional<BlujayTabTree::DeskFolderId> BlujayTabTree::folder_of(void* tab) const
     return m_folder_of_root.get(root).copy();
 }
 
+Optional<BlujayTabTree::DeskFolderId> BlujayTabTree::parent_folder_of(DeskFolderId folder_id) const
+{
+    if (auto const* folder = find_folder(folder_id))
+        return folder->parent_folder_id;
+    return {};
+}
+
+Vector<BlujayTabTree::DeskFolderId> BlujayTabTree::direct_child_folders(DeskFolderId folder_id) const
+{
+    if (auto const* folder = find_folder(folder_id))
+        return folder->child_folders;
+    return {};
+}
+
+Vector<void*> BlujayTabTree::direct_folder_root_tabs(DeskFolderId folder_id) const
+{
+    if (auto const* folder = find_folder(folder_id))
+        return folder->root_tabs;
+    return {};
+}
+
+Vector<BlujayTabTree::DeskFolderId> BlujayTabTree::folder_ancestors_and_self(DeskFolderId folder_id) const
+{
+    Vector<DeskFolderId> chain;
+    HashTable<DeskFolderId> seen;
+    Optional<DeskFolderId> current = folder_id;
+    while (current.has_value() && !seen.contains(*current)) {
+        auto const* folder = find_folder(*current);
+        if (!folder)
+            break;
+        seen.set(*current);
+        chain.append(*current);
+        current = folder->parent_folder_id;
+    }
+    chain.reverse();
+    return chain;
+}
+
+bool BlujayTabTree::is_folder_ancestor(DeskFolderId maybe_ancestor, DeskFolderId folder_id) const
+{
+    HashTable<DeskFolderId> seen;
+    auto current = parent_folder_of(folder_id);
+    while (current.has_value() && !seen.contains(*current)) {
+        if (*current == maybe_ancestor)
+            return true;
+        seen.set(*current);
+        current = parent_folder_of(*current);
+    }
+    return false;
+}
+
+bool BlujayTabTree::is_tab_in_folder(void* tab, DeskFolderId folder_id) const
+{
+    auto direct = folder_of(tab);
+    if (!direct.has_value())
+        return false;
+    return *direct == folder_id || is_folder_ancestor(folder_id, *direct);
+}
+
 Optional<String> BlujayTabTree::folder_title(DeskFolderId folder_id) const
 {
     if (auto const* folder = find_folder(folder_id))
@@ -550,10 +694,33 @@ Optional<String> BlujayTabTree::folder_title(DeskFolderId folder_id) const
     return {};
 }
 
-BlujayTabTree::FolderMode BlujayTabTree::folder_mode(DeskFolderId folder_id) const
+BlujayTabTree::FolderMode BlujayTabTree::own_folder_mode(DeskFolderId folder_id) const
 {
     if (auto const* folder = find_folder(folder_id))
         return folder->mode;
+    return FolderMode::Default;
+}
+
+Optional<String> BlujayTabTree::own_folder_session_key(DeskFolderId folder_id) const
+{
+    if (auto const* folder = find_folder(folder_id))
+        return folder->session_key;
+    return {};
+}
+
+BlujayTabTree::FolderMode BlujayTabTree::folder_mode(DeskFolderId folder_id) const
+{
+    HashTable<DeskFolderId> seen;
+    Optional<DeskFolderId> current = folder_id;
+    while (current.has_value() && !seen.contains(*current)) {
+        auto const* folder = find_folder(*current);
+        if (!folder)
+            break;
+        if (folder->mode != FolderMode::Default)
+            return folder->mode;
+        seen.set(*current);
+        current = folder->parent_folder_id;
+    }
     return FolderMode::Default;
 }
 
@@ -569,8 +736,17 @@ bool BlujayTabTree::is_folder_private(DeskFolderId folder_id) const
 
 Optional<String> BlujayTabTree::folder_session_key(DeskFolderId folder_id) const
 {
-    if (auto const* folder = find_folder(folder_id))
-        return folder->session_key;
+    HashTable<DeskFolderId> seen;
+    Optional<DeskFolderId> current = folder_id;
+    while (current.has_value() && !seen.contains(*current)) {
+        auto const* folder = find_folder(*current);
+        if (!folder)
+            break;
+        if (folder->mode != FolderMode::Default)
+            return folder->session_key;
+        seen.set(*current);
+        current = folder->parent_folder_id;
+    }
     return {};
 }
 
@@ -613,38 +789,56 @@ bool BlujayTabTree::toggle_folder_collapsed(DeskFolderId folder_id)
 Vector<void*> BlujayTabTree::folder_tabs_leaves_first(DeskFolderId folder_id) const
 {
     Vector<void*> result;
-    auto const* folder = find_folder(folder_id);
-    if (!folder)
-        return result;
-
     HashTable<void*> visited;
-    for (auto* root_tab : folder->root_tabs) {
-        for (auto* tab : subtree_leaves_first(root_tab)) {
-            if (!visited.contains(tab)) {
-                visited.set(tab);
-                result.append(tab);
+    HashTable<DeskFolderId> visited_folders;
+
+    auto visit_folder = [&](auto& self, DeskFolderId current_id) -> void {
+        if (visited_folders.contains(current_id))
+            return;
+        auto const* folder = find_folder(current_id);
+        if (!folder)
+            return;
+        visited_folders.set(current_id);
+        for (auto child_id : folder->child_folders)
+            self(self, child_id);
+        for (auto* root_tab : folder->root_tabs) {
+            for (auto* tab : subtree_leaves_first(root_tab)) {
+                if (!visited.contains(tab)) {
+                    visited.set(tab);
+                    result.append(tab);
+                }
             }
         }
-    }
+    };
+    visit_folder(visit_folder, folder_id);
     return result;
 }
 
 Vector<void*> BlujayTabTree::folder_tabs_preorder(DeskFolderId folder_id, ReadonlySpan<void*> all_tabs) const
 {
     Vector<void*> result;
-    auto const* folder = find_folder(folder_id);
-    if (!folder)
-        return result;
-
     HashTable<void*> visited;
-    for (auto* root_tab : folder->root_tabs) {
-        for (auto* tab : subtree_preorder(root_tab, all_tabs)) {
-            if (!visited.contains(tab)) {
-                visited.set(tab);
-                result.append(tab);
+    HashTable<DeskFolderId> visited_folders;
+
+    auto visit_folder = [&](auto& self, DeskFolderId current_id) -> void {
+        if (visited_folders.contains(current_id))
+            return;
+        auto const* folder = find_folder(current_id);
+        if (!folder)
+            return;
+        visited_folders.set(current_id);
+        for (auto* root_tab : folder->root_tabs) {
+            for (auto* tab : subtree_preorder(root_tab, all_tabs)) {
+                if (!visited.contains(tab)) {
+                    visited.set(tab);
+                    result.append(tab);
+                }
             }
         }
-    }
+        for (auto child_id : folder->child_folders)
+            self(self, child_id);
+    };
+    visit_folder(visit_folder, folder_id);
     return result;
 }
 
@@ -873,35 +1067,36 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
         }
     };
 
-    // Scoped Desk Folder mode: emit only the peer trees inside the stepped-into Desk folder at depth 0+.
-    if (options.scope_folder_id.has_value()) {
-        if (auto const* folder = find_folder(*options.scope_folder_id)) {
-            struct PeerInfo {
-                void* tab { nullptr };
-                size_t best_rank { NumericLimits<size_t>::max() };
-                size_t original_index { 0 };
-            };
-            Vector<PeerInfo> peers;
-            for (size_t i = 0; i < folder->root_tabs.size(); ++i) {
-                auto* peer = folder->root_tabs[i];
+    HashMap<DeskFolderId, SubtreeMetrics> folder_metrics_cache;
+    HashTable<DeskFolderId> scanning_folders;
+    auto scan_folder = [&](auto& self, DeskFolderId folder_id) -> SubtreeMetrics {
+        if (auto cached = folder_metrics_cache.get(folder_id); cached.has_value())
+            return *cached;
+        if (scanning_folders.contains(folder_id))
+            return {};
+        scanning_folders.set(folder_id);
+
+        SubtreeMetrics metrics;
+        if (auto const* folder = find_folder(folder_id)) {
+            for (auto* peer : folder->root_tabs) {
                 if (!peer || !live_tabs.contains(peer))
                     continue;
                 auto m = scan_subtree(peer);
-                peers.append({ .tab = peer, .best_rank = m.best_rank, .original_index = i });
+                metrics.best_rank = min(metrics.best_rank, m.best_rank);
+                metrics.live_count += m.live_count;
             }
-            quick_sort(peers, [](PeerInfo const& a, PeerInfo const& b) {
-                if (a.best_rank != b.best_rank)
-                    return a.best_rank < b.best_rank;
-                return a.original_index < b.original_index;
-            });
-            for (auto const& peer : peers)
-                emit_tab_tree(emit_tab_tree, peer.tab, 0);
-            return entries;
+            for (auto child_id : folder->child_folders) {
+                auto m = self(self, child_id);
+                metrics.best_rank = min(metrics.best_rank, m.best_rank);
+                metrics.live_count += m.live_count;
+            }
         }
-    }
+        scanning_folders.remove(folder_id);
+        folder_metrics_cache.set(folder_id, metrics);
+        return metrics;
+    };
 
-    // Unscoped Desk mode: interleave Desk folders and loose root tabs by best recency rank.
-    struct TopItem {
+    struct ContainerItem {
         DeskEntry::Kind kind { DeskEntry::Kind::Tab };
         void* tab { nullptr };
         DeskFolderId folder_id { 0 };
@@ -910,35 +1105,131 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
         size_t original_index { 0 };
     };
 
-    Vector<TopItem> top_items;
-    HashTable<void*> folder_owned_roots;
+    HashTable<DeskFolderId> emitted_folders;
+    auto emit_items_at_depth = [&](auto& self, Vector<ContainerItem>& items, size_t depth) -> void {
+        quick_sort(items, [](ContainerItem const& a, ContainerItem const& b) {
+            if (a.best_rank != b.best_rank)
+                return a.best_rank < b.best_rank;
+            return a.original_index < b.original_index;
+        });
+
+        for (auto const& item : items) {
+            if (item.kind == DeskEntry::Kind::Tab) {
+                emit_tab_tree(emit_tab_tree, item.tab, depth);
+                continue;
+            }
+
+            if (emitted_folders.contains(item.folder_id))
+                continue;
+            auto const* folder = find_folder(item.folder_id);
+            if (!folder)
+                continue;
+            emitted_folders.set(folder->id);
+
+            bool collapsed = options.respect_collapsed && folder->is_collapsed;
+            entries.append({
+                .kind = DeskEntry::Kind::Folder,
+                .tab = nullptr,
+                .folder_id = folder->id,
+                .depth = depth,
+                .descendant_count = item.live_count,
+                .is_collapsed = collapsed,
+                .folder_mode = folder_mode(folder->id),
+                .own_folder_mode = folder->mode,
+            });
+            if (collapsed)
+                continue;
+
+            Vector<ContainerItem> children;
+            size_t child_order = 0;
+            for (auto child_id : folder->child_folders) {
+                auto m = scan_folder(scan_folder, child_id);
+                if (m.live_count > 0) {
+                    children.append({
+                        .kind = DeskEntry::Kind::Folder,
+                        .tab = nullptr,
+                        .folder_id = child_id,
+                        .best_rank = m.best_rank,
+                        .live_count = m.live_count,
+                        .original_index = child_order++,
+                    });
+                }
+            }
+            for (auto* peer : folder->root_tabs) {
+                if (!peer || !live_tabs.contains(peer))
+                    continue;
+                auto m = scan_subtree(peer);
+                children.append({
+                    .kind = DeskEntry::Kind::Tab,
+                    .tab = peer,
+                    .folder_id = 0,
+                    .best_rank = m.best_rank,
+                    .live_count = m.live_count,
+                    .original_index = child_order++,
+                });
+            }
+            self(self, children, depth + 1);
+        }
+    };
+
+    // Scoped Desk Folder mode: emit direct child folders and peer tab trees inside the stepped-into folder at depth 0+.
+    if (options.scope_folder_id.has_value()) {
+        if (auto const* folder = find_folder(*options.scope_folder_id)) {
+            Vector<ContainerItem> scoped_items;
+            size_t next_order = 0;
+            for (auto child_id : folder->child_folders) {
+                auto m = scan_folder(scan_folder, child_id);
+                if (m.live_count > 0) {
+                    scoped_items.append({
+                        .kind = DeskEntry::Kind::Folder,
+                        .tab = nullptr,
+                        .folder_id = child_id,
+                        .best_rank = m.best_rank,
+                        .live_count = m.live_count,
+                        .original_index = next_order++,
+                    });
+                }
+            }
+            for (auto* peer : folder->root_tabs) {
+                if (!peer || !live_tabs.contains(peer))
+                    continue;
+                auto m = scan_subtree(peer);
+                scoped_items.append({
+                    .kind = DeskEntry::Kind::Tab,
+                    .tab = peer,
+                    .folder_id = 0,
+                    .best_rank = m.best_rank,
+                    .live_count = m.live_count,
+                    .original_index = next_order++,
+                });
+            }
+            emit_items_at_depth(emit_items_at_depth, scoped_items, 0);
+            return entries;
+        }
+    }
+
+    // Unscoped Desk mode: interleave top-level Desk folders and loose root tabs by best recency rank.
+    Vector<ContainerItem> top_items;
     size_t next_order = 0;
 
     for (auto const& folder : m_folders) {
-        size_t folder_best_rank = NumericLimits<size_t>::max();
-        size_t folder_live_count = 0;
-        for (auto* peer : folder.root_tabs) {
-            if (!peer || !live_tabs.contains(peer))
-                continue;
-            folder_owned_roots.set(peer);
-            auto m = scan_subtree(peer);
-            folder_best_rank = min(folder_best_rank, m.best_rank);
-            folder_live_count += m.live_count;
-        }
-        if (folder_live_count > 0) {
+        if (folder.parent_folder_id.has_value())
+            continue;
+        auto m = scan_folder(scan_folder, folder.id);
+        if (m.live_count > 0) {
             top_items.append({
                 .kind = DeskEntry::Kind::Folder,
                 .tab = nullptr,
                 .folder_id = folder.id,
-                .best_rank = folder_best_rank,
-                .live_count = folder_live_count,
+                .best_rank = m.best_rank,
+                .live_count = m.live_count,
                 .original_index = next_order++,
             });
         }
     }
 
     for (auto* tab : all_tabs) {
-        if (!tab || live_parent_of(tab) != nullptr || folder_owned_roots.contains(tab))
+        if (!tab || live_parent_of(tab) != nullptr || m_folder_of_root.contains(tab))
             continue;
         auto m = scan_subtree(tab);
         top_items.append({
@@ -951,39 +1242,7 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
         });
     }
 
-    quick_sort(top_items, [](TopItem const& a, TopItem const& b) {
-        if (a.best_rank != b.best_rank)
-            return a.best_rank < b.best_rank;
-        return a.original_index < b.original_index;
-    });
-
-    for (auto const& item : top_items) {
-        if (item.kind == DeskEntry::Kind::Tab) {
-            emit_tab_tree(emit_tab_tree, item.tab, 0);
-            continue;
-        }
-
-        auto const* folder = find_folder(item.folder_id);
-        if (!folder)
-            continue;
-        bool collapsed = options.respect_collapsed && folder->is_collapsed;
-        entries.append({
-            .kind = DeskEntry::Kind::Folder,
-            .tab = nullptr,
-            .folder_id = folder->id,
-            .depth = 0,
-            .descendant_count = item.live_count,
-            .is_collapsed = collapsed,
-            .folder_mode = folder->mode,
-        });
-        if (!collapsed) {
-            for (auto* peer : folder->root_tabs) {
-                if (peer && live_tabs.contains(peer))
-                    emit_tab_tree(emit_tab_tree, peer, 1);
-            }
-        }
-    }
-
+    emit_items_at_depth(emit_items_at_depth, top_items, 0);
     return entries;
 }
 
@@ -1031,23 +1290,42 @@ void BlujayTabTree::collect_session_state(Function<Optional<i64>(void*)> const& 
         if (auto id = session_id_for_tab(tab); id.has_value())
             out.custom_titles.set(*id, title);
     }
-    for (auto const& folder : m_folders) {
-        if (folder.mode == FolderMode::Private)
-            continue;
+    HashTable<DeskFolderId> visited_folders;
+    auto collect_folder = [&](auto& self, DeskFolderId folder_id) -> Optional<PersistedFolder> {
+        if (visited_folders.contains(folder_id))
+            return {};
+        auto const* folder = find_folder(folder_id);
+        if (!folder || is_folder_private(folder_id))
+            return {};
+        visited_folders.set(folder_id);
+
         Vector<i64> ids;
-        for (auto* root_tab : folder.root_tabs) {
+        for (auto* root_tab : folder->root_tabs) {
             if (auto id = session_id_for_tab(root_tab); id.has_value())
                 ids.append(*id);
         }
-        if (!ids.is_empty()) {
-            out.folders.append({
-                .title = folder.title,
-                .is_collapsed = folder.is_collapsed,
-                .mode = folder.mode,
-                .session_key = folder.session_key,
-                .root_tab_ids = AK::move(ids),
-            });
+        Vector<PersistedFolder> children;
+        for (auto child_id : folder->child_folders) {
+            if (auto persisted_child = self(self, child_id); persisted_child.has_value())
+                children.append(AK::move(*persisted_child));
         }
+        if (ids.is_empty() && children.is_empty())
+            return {};
+        return PersistedFolder {
+            .title = folder->title,
+            .is_collapsed = folder->is_collapsed,
+            .mode = folder->mode,
+            .session_key = folder->session_key,
+            .root_tab_ids = AK::move(ids),
+            .child_folders = AK::move(children),
+        };
+    };
+
+    for (auto const& folder : m_folders) {
+        if (folder.parent_folder_id.has_value())
+            continue;
+        if (auto persisted = collect_folder(collect_folder, folder.id); persisted.has_value())
+            out.folders.append(AK::move(*persisted));
     }
 }
 
@@ -1064,17 +1342,23 @@ void BlujayTabTree::restore_from_session_state(SessionState const& state, HashMa
         if (auto tab = tab_for_session_id.get(id); tab.has_value() && *tab)
             m_custom_titles.set(*tab, title);
     }
-    for (auto const& persisted : state.folders) {
+
+    auto restore_folder = [&](auto& self, PersistedFolder const& persisted, Optional<DeskFolderId> parent_folder_id) -> void {
         if (persisted.mode == FolderMode::Private)
-            continue;
-        Vector<void*> restored_roots;
+            return;
+        auto folder_id = create_empty_folder(persisted.title, persisted.mode, persisted.session_key, parent_folder_id);
+        set_folder_collapsed(folder_id, persisted.is_collapsed);
         for (auto id : persisted.root_tab_ids) {
             if (auto tab = tab_for_session_id.get(id); tab.has_value() && *tab)
-                restored_roots.append(*tab);
+                add_to_folder(*tab, folder_id, InsertPosition::Last);
         }
-        if (!restored_roots.is_empty())
-            create_folder(persisted.title, restored_roots, persisted.is_collapsed, persisted.mode, persisted.session_key);
-    }
+        for (auto const& child : persisted.child_folders)
+            self(self, child, folder_id);
+        prune_folder_if_empty(folder_id);
+    };
+
+    for (auto const& persisted : state.folders)
+        restore_folder(restore_folder, persisted, {});
 }
 
 JsonObject BlujayTabTree::serialize_children_map(HashMap<i64, Vector<i64>> const& children_by_parent)
@@ -1111,10 +1395,14 @@ JsonObject BlujayTabTree::serialize_session_state(SessionState const& state)
             titles_object.set(String::number(id), title);
     }
 
-    JsonArray folders_array;
-    for (auto const& folder : state.folders) {
-        if (folder.root_tab_ids.is_empty())
-            continue;
+    auto serialize_folder = [&](auto& self, PersistedFolder const& folder) -> Optional<JsonObject> {
+        JsonArray child_folders_array;
+        for (auto const& child : folder.child_folders) {
+            if (auto child_obj = self(self, child); child_obj.has_value())
+                child_folders_array.must_append(AK::move(*child_obj));
+        }
+        if (folder.root_tab_ids.is_empty() && child_folders_array.is_empty())
+            return {};
         JsonArray tab_ids;
         for (auto id : folder.root_tab_ids)
             tab_ids.must_append(id);
@@ -1127,7 +1415,15 @@ JsonObject BlujayTabTree::serialize_session_state(SessionState const& state)
                 folder_object.set(FOLDER_SESSION_KEY, *folder.session_key);
         }
         folder_object.set(FOLDER_TABS_KEY, AK::move(tab_ids));
-        folders_array.must_append(AK::move(folder_object));
+        if (!child_folders_array.is_empty())
+            folder_object.set(FOLDER_CHILDREN_KEY, AK::move(child_folders_array));
+        return folder_object;
+    };
+
+    JsonArray folders_array;
+    for (auto const& folder : state.folders) {
+        if (auto folder_obj = serialize_folder(serialize_folder, folder); folder_obj.has_value())
+            folders_array.must_append(AK::move(*folder_obj));
     }
 
     JsonObject tab_sessions_object;
@@ -1189,36 +1485,50 @@ BlujayTabTree::SessionState BlujayTabTree::deserialize_session_state(JsonObject 
         });
     }
 
+    auto deserialize_folder = [&](auto& self, JsonObject const& obj) -> Optional<PersistedFolder> {
+        auto title = obj.get_string(FOLDER_TITLE_KEY).value_or(String {});
+        bool collapsed = obj.get_bool(FOLDER_COLLAPSED_KEY).value_or(false);
+        auto mode_str = obj.get_string(FOLDER_MODE_KEY);
+        auto mode = (mode_str.has_value() && *mode_str == "isolated"sv) ? FolderMode::Isolated : FolderMode::Default;
+        Optional<String> session_key;
+        if (mode == FolderMode::Isolated) {
+            if (auto key = obj.get_string(FOLDER_SESSION_KEY); key.has_value() && !key->is_empty())
+                session_key = *key;
+        }
+        Vector<i64> tab_ids;
+        if (auto tabs = obj.get_array(FOLDER_TABS_KEY); tabs.has_value()) {
+            tabs->for_each([&](JsonValue const& id_val) {
+                if (auto id = id_val.get_integer<i64>(); id.has_value())
+                    tab_ids.append(*id);
+            });
+        }
+        Vector<PersistedFolder> child_folders;
+        if (auto children = obj.get_array(FOLDER_CHILDREN_KEY); children.has_value()) {
+            children->for_each([&](JsonValue const& child_val) {
+                if (!child_val.is_object())
+                    return;
+                if (auto child = self(self, child_val.as_object()); child.has_value())
+                    child_folders.append(AK::move(*child));
+            });
+        }
+        if (tab_ids.is_empty() && child_folders.is_empty())
+            return {};
+        return PersistedFolder {
+            .title = AK::move(title),
+            .is_collapsed = collapsed,
+            .mode = mode,
+            .session_key = AK::move(session_key),
+            .root_tab_ids = AK::move(tab_ids),
+            .child_folders = AK::move(child_folders),
+        };
+    };
+
     if (auto folders_array = root.get_array(FOLDERS_KEY); folders_array.has_value()) {
         folders_array->for_each([&](JsonValue const& element) {
             if (!element.is_object())
                 return;
-            auto const& obj = element.as_object();
-            auto title = obj.get_string(FOLDER_TITLE_KEY).value_or(String {});
-            bool collapsed = obj.get_bool(FOLDER_COLLAPSED_KEY).value_or(false);
-            auto mode_str = obj.get_string(FOLDER_MODE_KEY);
-            auto mode = (mode_str.has_value() && *mode_str == "isolated"sv) ? FolderMode::Isolated : FolderMode::Default;
-            Optional<String> session_key;
-            if (mode == FolderMode::Isolated) {
-                if (auto key = obj.get_string(FOLDER_SESSION_KEY); key.has_value() && !key->is_empty())
-                    session_key = *key;
-            }
-            Vector<i64> tab_ids;
-            if (auto tabs = obj.get_array(FOLDER_TABS_KEY); tabs.has_value()) {
-                tabs->for_each([&](JsonValue const& id_val) {
-                    if (auto id = id_val.get_integer<i64>(); id.has_value())
-                        tab_ids.append(*id);
-                });
-            }
-            if (!tab_ids.is_empty()) {
-                result.folders.append({
-                    .title = AK::move(title),
-                    .is_collapsed = collapsed,
-                    .mode = mode,
-                    .session_key = AK::move(session_key),
-                    .root_tab_ids = AK::move(tab_ids),
-                });
-            }
+            if (auto folder = deserialize_folder(deserialize_folder, element.as_object()); folder.has_value())
+                result.folders.append(AK::move(*folder));
         });
     }
 

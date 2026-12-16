@@ -78,17 +78,17 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
 ---
 
 ### 2.4 Nested Tabs & Desk Folders
-- **Data Model (`UI/Qt/BlujayTabTree.{h,cpp}`):** Maintains parent/child relationships between live tabs, per-tab collapse state, per-tab custom titles, and **Desk Folders** (`DeskFolderId`, title, `is_collapsed`, `FolderMode`, `session_key`, `root_tabs`).
+- **Data Model (`UI/Qt/BlujayTabTree.{h,cpp}`):** Maintains parent/child relationships between live tabs, per-tab collapse state, per-tab custom titles, and arbitrarily nestable **Desk Folders** (`DeskFolderId`, optional `parent_folder_id`, `child_folders`, title, `is_collapsed`, own `FolderMode`, `session_key`, `root_tabs`). Subfolders with `FolderMode::Default` inherit their enclosing folder's effective `Normal` / `Isolated` / `Private` session, or can introduce a tighter `Isolated` or `Private` session boundary of their own.
 - **Automatic Nesting (Forking):** Opening a link in a new tab (`Ctrl+Click`, middle-click, `target="_blank"`, `window.open`) attaches the new tab as the first child of its parent tab (`did_open_child_tab`). Duplicating a tab attaches it as a sibling (`did_duplicate_tab`). Controlled by `TabSettings::nested_tabs_enabled` (default `true`, exposed in `about:settings` → Tabs).
-- **Desk Ordering:** Top-level items (loose tabs and Desk folders) are ordered by most recent activation (`tabs_by_recency()`). Within a branch or folder, descendants appear in pre-order beneath their parent/folder.
+- **Desk Ordering:** Top-level items (loose tabs and top-level Desk folders) and sibling items inside any Desk folder (subfolders and direct tabs) are ordered by most recent activation (`tabs_by_recency()`). Within a branch or folder, descendants appear in pre-order beneath their parent/folder.
 - **Stepping Into & Out of Folders (Task Scoping):**
-  - Pressing `→` (or double-clicking, or clicking) on a Desk folder steps into that folder (`m_task_scope_folder_id`), showing only its tabs on the Desk and displaying a breadcrumb in the Desk header.
-  - Pressing `→` on a loose Desk tab (or tab branch) converts it into a Desk folder (flattening 1 level so the root and its direct children become peer tabs in the folder) and steps into it.
-  - While stepped into a folder, opening a new tab (`T`, `/`, `Enter` on Go, `V` import) attaches the new tab directly to that folder and inherits its session mode/key.
-  - Pressing `←` or `Backspace` steps back out to Desk root. Empty newly created Desk folders are automatically pruned when stepping out empty (`prune_folder_if_empty`).
+  - Pressing `→` (or double-clicking, or clicking) on a Desk folder steps into that folder (`m_task_scope_folder_id`), showing its subfolders and tabs at depth 0+ and displaying a clickable multi-segment breadcrumb (`‹ DESK › Parent › 📁 Current`) in the Desk header.
+  - Pressing `→` on a Desk tab (at Desk root or inside a folder) converts it into a Desk folder/subfolder (flattening 1 level so the root and its direct children become peer tabs in the new folder) and steps into it.
+  - While stepped into a folder, opening a new tab (`T`, `/`, `Enter` on Go, `V` import) attaches the new tab directly to that folder and inherits its effective session mode/key.
+  - Pressing `←` or `Backspace` steps up one level (to parent folder, then Desk root), and clicking any breadcrumb ancestor jumps straight there. Empty newly created Desk folders are automatically pruned when stepping out empty (`prune_folder_if_empty`).
 - **Creating Folders (`G`):**
-  - Pane-aware: on the Desk, opens the inline folder bar with `Normal | Isolated | Private` mode chips (`Tab` cycles modes), creates an empty scoped Desk folder, steps into it, and drops straight into `Mode::NewTab` so you can immediately type the first URL.
-  - On the Shelf, creates a Shelf folder with the chosen mode (`Normal | Isolated | Private`).
+  - Pane-aware and scope-aware: on the Desk, opens the inline folder bar with `Normal | Isolated | Private` (or `Inherit | New Isolated | Private` inside an Isolated folder, and `Inherit | New Private` inside a Private folder) mode chips (`Tab` cycles modes), creates an empty Desk folder/subfolder in the current scope, steps into it, and drops straight into `Mode::NewTab` so you can immediately type the first URL.
+  - On the Shelf, creates a Shelf folder/subfolder with the same inheritance-aware mode chips.
 - **In-Place Renaming (`E` / `F2`):** Floats an inline `QLineEdit` directly over the row's title rect for Desk tabs (custom title), Desk folders, and Shelf bookmarks/folders.
 - **Closing Behavior & Return-to-Previous-Page:**
   - Pressing `W` on a Desk folder **always closes the entire folder and all tabs inside it** (no "dissolving"/unwrapping).

@@ -41,11 +41,13 @@ public:
 
     struct DeskFolder {
         DeskFolderId id { 0 };
+        Optional<DeskFolderId> parent_folder_id;
         String title;
         bool is_collapsed { false };
         FolderMode mode { FolderMode::Default };
         Optional<String> session_key;
         Vector<void*> root_tabs;
+        Vector<DeskFolderId> child_folders;
     };
 
     struct DeskEntry {
@@ -59,7 +61,9 @@ public:
         size_t depth { 0 };
         size_t descendant_count { 0 };
         bool is_collapsed { false };
+        // Effective session mode (walking ancestor folders) and this folder's explicit own override.
         FolderMode folder_mode { FolderMode::Default };
+        FolderMode own_folder_mode { FolderMode::Default };
     };
 
     struct OrderOptions {
@@ -82,6 +86,7 @@ public:
         FolderMode mode { FolderMode::Default };
         Optional<String> session_key;
         Vector<i64> root_tab_ids;
+        Vector<PersistedFolder> child_folders;
     };
 
     struct SessionState {
@@ -120,23 +125,35 @@ public:
     Optional<String> custom_title(void* tab) const;
     void set_custom_title(void* tab, Optional<String> title);
 
-    // Desk folders: proper named containers for tasks on the Desk.
+    // Desk folders: proper named containers for tasks on the Desk (arbitrarily nestable).
     // Converts a tab (and its direct children, flattened 1 level) into a Desk folder. If the tab is already inside
-    // a Desk folder, returns that existing folder's ID.
+    // a Desk folder, creates the new folder as a subfolder of that enclosing folder.
     DeskFolderId convert_to_folder(void* root, String title, FolderMode mode = FolderMode::Default, Optional<String> session_key = {});
-    // Creates a new Desk folder populated with the given peer root tabs.
-    DeskFolderId create_folder(String title, ReadonlySpan<void*> initial_tabs, bool collapsed = false, FolderMode mode = FolderMode::Default, Optional<String> session_key = {});
+    // Creates a new Desk folder populated with the given peer root tabs (optionally nested inside parent_folder_id).
+    DeskFolderId create_folder(String title, ReadonlySpan<void*> initial_tabs, bool collapsed = false, FolderMode mode = FolderMode::Default, Optional<String> session_key = {}, Optional<DeskFolderId> parent_folder_id = {});
     // Creates a newly-named Desk folder with 0 initial tabs so the user can step into it and open the first tab directly.
-    DeskFolderId create_empty_folder(String title, FolderMode mode = FolderMode::Default, Optional<String> session_key = {});
+    DeskFolderId create_empty_folder(String title, FolderMode mode = FolderMode::Default, Optional<String> session_key = {}, Optional<DeskFolderId> parent_folder_id = {});
     void prune_folder_if_empty(DeskFolderId folder_id);
     void add_to_folder(void* tab, DeskFolderId folder_id, InsertPosition = InsertPosition::First);
+    void move_folder(DeskFolderId folder_id, Optional<DeskFolderId> new_parent_folder_id, InsertPosition = InsertPosition::Last);
     bool has_folder(DeskFolderId folder_id) const;
     Optional<DeskFolderId> folder_of(void* tab) const;
+    Optional<DeskFolderId> parent_folder_of(DeskFolderId folder_id) const;
+    Vector<DeskFolderId> direct_child_folders(DeskFolderId folder_id) const;
+    Vector<void*> direct_folder_root_tabs(DeskFolderId folder_id) const;
+    // Returns [top_level_ancestor, ..., parent, folder_id] for breadcrumb display and ancestor walks.
+    Vector<DeskFolderId> folder_ancestors_and_self(DeskFolderId folder_id) const;
+    bool is_folder_ancestor(DeskFolderId maybe_ancestor, DeskFolderId folder_id) const;
+    bool is_tab_in_folder(void* tab, DeskFolderId folder_id) const;
     Optional<String> folder_title(DeskFolderId folder_id) const;
+    // Effective session mode / key (walks ancestors when a subfolder inherits with FolderMode::Default).
     FolderMode folder_mode(DeskFolderId folder_id) const;
     bool is_folder_isolated(DeskFolderId folder_id) const;
     bool is_folder_private(DeskFolderId folder_id) const;
     Optional<String> folder_session_key(DeskFolderId folder_id) const;
+    // Explicit session mode / key set directly on this folder (Default means inherit from parent).
+    FolderMode own_folder_mode(DeskFolderId folder_id) const;
+    Optional<String> own_folder_session_key(DeskFolderId folder_id) const;
     void set_folder_mode(DeskFolderId folder_id, FolderMode mode, Optional<String> session_key = {});
     void rename_folder(DeskFolderId folder_id, String title);
     bool is_folder_collapsed(DeskFolderId folder_id) const;
@@ -166,10 +183,11 @@ public:
 private:
     bool is_ancestor(void* maybe_ancestor, void* node) const;
     void detach_from_parent(void* tab);
-    void detach_from_folder(void* tab);
+    void detach_from_folder(void* tab, Optional<DeskFolderId> protected_folder_id = {});
     DeskFolder* find_folder_mut(DeskFolderId folder_id);
     DeskFolder const* find_folder(DeskFolderId folder_id) const;
-    void remove_folder_if_empty(DeskFolderId folder_id);
+    bool is_protected_folder(DeskFolderId candidate, Optional<DeskFolderId> protected_folder_id) const;
+    void remove_folder_if_empty(DeskFolderId folder_id, bool cascade_parents = true, Optional<DeskFolderId> protected_folder_id = {});
 
     HashMap<void*, void*> m_parent;
     HashMap<void*, Vector<void*>> m_children;

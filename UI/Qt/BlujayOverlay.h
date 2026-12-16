@@ -190,13 +190,26 @@ private:
         bool is_collapsed { false };
         bool was_active { false };
         Optional<size_t> parent_snapshot_index;
+        Optional<size_t> folder_snapshot_index;
+        Optional<String> session_key;
+    };
+
+    struct ClosedFolderSnapshot {
+        BlujayTabTree::DeskFolderId original_id { 0 };
+        Optional<size_t> parent_folder_snapshot_index;
+        String title;
+        bool is_collapsed { false };
+        BlujayTabTree::FolderMode own_mode { BlujayTabTree::FolderMode::Default };
+        Optional<String> own_session_key;
     };
 
     struct UndoClosedTabs {
         Vector<ClosedTabSnapshot> tabs;
+        Vector<ClosedFolderSnapshot> folders;
         QPointer<Tab> external_parent_tab;
         Vector<QPointer<Tab>> adopted_children;
         Optional<BlujayTabTree::DeskFolderId> existing_folder_id;
+        Optional<BlujayTabTree::DeskFolderId> external_parent_folder_id;
         Optional<BlujayTabTree::DeskFolderId> original_folder_id;
         Optional<String> folder_title;
         BlujayTabTree::FolderMode folder_mode { BlujayTabTree::FolderMode::Default };
@@ -290,6 +303,7 @@ private:
     bool nested_tabs_enabled() const;
     Tab* parent_tab_of(Tab const*) const;
     QString parent_prefix_for(Tab const*) const;
+    QString desk_folder_path_prefix(BlujayTabTree::DeskFolderId, bool include_self = false) const;
     QString display_title_for_tab(Tab const*) const;
     QString display_title_for_desk_folder(BlujayTabTree::DeskFolderId) const;
     Optional<BlujayTabTree::DeskFolderId> selected_desk_folder_id() const;
@@ -347,7 +361,8 @@ private:
     WebView::Autocomplete& active_autocomplete();
     Tab* find_open_tab_with_url(URL::URL const&, WebView::IsPrivate, Optional<String> const& session_key, Optional<BlujayTabTree::DeskFolderId> scope_folder_id = {}) const;
     static BlujayTabTree::FolderMode mode_of_tab(Tab const*);
-    void start_new_folder_edit(Pane);
+    void start_new_folder_edit(Pane, Optional<BlujayTabTree::DeskFolderId> desk_parent_folder_id = {});
+    void update_inline_mode_chips();
     void set_inline_edit_mode(BlujayTabTree::FolderMode);
     void cycle_inline_edit_mode(int delta = 1);
     void start_editing(Mode, bool keep_address, BlujayTabTree::FolderMode new_tab_mode = BlujayTabTree::FolderMode::Default);
@@ -365,6 +380,7 @@ private:
     void navigate_out();
     void step_into_selected_task();
     void step_out_of_task();
+    void step_out_to_folder(Optional<BlujayTabTree::DeskFolderId> target_scope);
     void save_selected_to_shelf(bool whole_branch);
     void save_tab_to_shelf(Tab*, Optional<String> const& target_folder_id = {}, Optional<size_t> insert_index = {});
     void save_branch_to_shelf(Tab* root, Optional<String> const& target_folder_id = {}, Optional<size_t> insert_index = {});
@@ -378,9 +394,11 @@ private:
     void cancel_inline_edit();
 
     void handle_desk_drop_on_desk(quintptr dragged_tab_ptr, QListWidgetItem* target_item, DropPlacement);
+    void handle_desk_folder_drop_on_desk(BlujayTabTree::DeskFolderId, QListWidgetItem* target_item, DropPlacement);
     void handle_desk_drop_on_shelf(quintptr dragged_tab_ptr, QListWidgetItem* target_item, DropPlacement);
     void handle_desk_folder_drop_on_shelf(BlujayTabTree::DeskFolderId, QListWidgetItem* target_item, DropPlacement);
     void handle_shelf_drop_on_shelf(String const& dragged_id, QListWidgetItem* target_item, DropPlacement);
+    void reopen_inheriting_folder_tabs(BlujayTabTree::DeskFolderId, BlujayTabTree::FolderMode old_effective_mode, Optional<String> const& old_effective_key, BlujayTabTree::FolderMode new_mode, Optional<String> const& new_session_key, bool tighten_isolated_to_private);
 
     void copy_url(QString const&);
     void copy_selected_url();
@@ -464,6 +482,7 @@ private:
     bool m_forwarding_key_event { false };
     QString m_inline_edit_shelf_id;
     Optional<String> m_inline_edit_parent_folder_id;
+    Optional<BlujayTabTree::DeskFolderId> m_inline_edit_desk_parent_folder_id;
     Optional<BlujayTabTree::DeskFolderId> m_inline_edit_desk_folder_id;
     QPointer<Tab> m_inline_edit_tab;
 

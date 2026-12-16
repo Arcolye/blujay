@@ -58,8 +58,9 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
 ### 2.3 Two-Pane Overlay: Desk & Shelf
 - **Layout:** Full-width top command band (Back, Forward, Reload, unified Address/Search bar, `+` New Tab button), centered two-column body (**Desk** on the left, **Shelf** on the right, separated by a vertical divider), and full-width bottom keycap hint bar that updates contextually for Command Mode, Editing Mode, inline folder creation, and Undo availability.
 - **Streamlined Pane Headers:**
-  - Desk header displays `"Desk"` (or an inline clickable breadcrumb `"Desk › <Folder>"` with mode pill when stepped into a Desk folder) and ghost action buttons.
-  - Shelf header displays `"Shelf"` and ghost action buttons.
+  - Top bar `+` button is the single New Tab trigger (updating its tooltip to reflect the active Desk folder scope, with right-click access to `New Tab`, `New Isolated Tab`, and `New Private Tab`).
+  - Desk header displays `"Desk"` (or a multi-segment clickable breadcrumb `"‹ DESK › Parent › 📁 Current"` with mode pill when stepped into a Desk folder) and a right-aligned `+ Folder` ghost action (creating a top-level folder or subfolder in the active scope).
+  - Shelf header displays `"Shelf"` and a matching right-aligned `+ Folder` ghost action.
 - **Custom Row Rendering (`OverlayRowDelegate`):**
   - **Favicon badges** scale images to fill the `24×24` rounded icon container (`badge_rect`) cleanly.
   - **1–9 keycaps** sit in the left gutter of the Shelf for the first nine visible bookmarks.

@@ -14,7 +14,7 @@
 
 - [ ] Investigate UI proportions on other resolutions/scales. Looks great on my Omarchy at 3x scale.
 - [ ] Change "Private" to "Ghost" in UI? Conveys ephemeral nature of session.
-- [ ] Asymmetrical: there's "+Tab" on desk header, and "+Folder" on shelf header, even though you can make folders on desk, and the URL bar already has a "+" to the right of it. Not sure what to do there.
+- [x] Asymmetrical: there's "+Tab" on desk header, and "+Folder" on shelf header, even though you can make folders on desk, and the URL bar already has a "+" to the right of it. Not sure what to do there. *(added arbitrarily nested Desk folders with session inheritance, made both Desk and Shelf headers `+ Folder`, and kept top-bar `+` as the single scope-aware New Tab button with right-click session menu)*
 - [x] Add energy saver option: overlay live blur or snapshot blur or depends on power source. Background: I think the live blur (at least on linux) is CPU intensive, so we can save energy by capturing and blurring the page once on opening the overlay. *(added Appearance → Overlay blur: Auto / Live / Still on non-macOS, defaulting to Auto using fast sysfs power check on overlay open)*
 - [ ] Make default page zoom 110% the initial setting. "Content-forward".
 

@@ -247,7 +247,7 @@ private:
 };
 
 // Column header for Desk and Shelf panes: tracked title (or interactive Desk folder breadcrumb),
-// right-aligned ghost action (+ Tab / + Folder), and a unified full-width baseline with an active accent bar.
+// right-aligned ghost action (+ Folder), and a unified full-width baseline with an active accent bar.
 class PaneHeaderWidget final : public QWidget {
 public:
     AK_ALLOC_WITH_KMALLOC;
@@ -566,7 +566,7 @@ protected:
             }
         }
 
-        // Right-aligned quiet ghost action (+ Tab / + Folder) integrated above the full-width baseline.
+        // Right-aligned quiet ghost action (+ Folder) integrated above the full-width baseline.
         if (layout.action_rect.isValid()) {
             bool action_hovered = m_hovered_region == HitRegion::Action;
             if (action_hovered) {
@@ -2059,6 +2059,25 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_new_tab_button = make_button(top_inner, QStringLiteral("+"), tr("New tab (T)"));
     m_new_tab_button->setObjectName("BlujayNavButton");
     m_new_tab_button->setFixedSize(36, 36);
+    m_new_tab_button->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_new_tab_button, &QWidget::customContextMenuRequested, this, [this](QPoint pos) {
+        if (m_mode == Mode::Switcher)
+            return;
+        auto* menu = create_overlay_menu();
+        connect(menu->addAction(tr("New Tab")), &QAction::triggered, this, [this] {
+            set_active_pane(Pane::Desk, false);
+            start_editing(Mode::NewTab, false);
+        });
+        connect(menu->addAction(tr("New Isolated Tab")), &QAction::triggered, this, [this] {
+            set_active_pane(Pane::Desk, false);
+            start_editing(Mode::NewTab, false, BlujayTabTree::FolderMode::Isolated);
+        });
+        connect(menu->addAction(tr("New Private Tab")), &QAction::triggered, this, [this] {
+            set_active_pane(Pane::Desk, false);
+            start_editing(Mode::NewTab, false, BlujayTabTree::FolderMode::Private);
+        });
+        menu->popup(m_new_tab_button->mapToGlobal(pos));
+    });
     top_row->addWidget(m_new_tab_button);
 
     layout->addWidget(m_top_band);
@@ -2138,8 +2157,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
         start_in_place_edit(InlineEditKind::RenameDeskFolder, target_rect, display_title_for_desk_folder(*m_task_scope_folder_id));
     };
     m_desk_header->on_action_clicked = [this] {
-        set_active_pane(Pane::Desk, false);
-        start_editing(Mode::NewTab, false);
+        start_new_folder_edit(Pane::Desk);
     };
     m_desk_header->on_context_menu = [this](QPoint global_pos) { show_header_context_menu(Pane::Desk, global_pos); };
     desk_layout->addWidget(m_desk_header);
@@ -2729,15 +2747,20 @@ void BlujayOverlay::update_pane_headers()
         auto mode = scoped_folder_mode();
         m_desk_header->set_scope_path(AK::move(crumbs));
         m_desk_header->set_scope_mode(mode);
-        m_desk_header->set_action(tr("Tab"), mode == BlujayTabTree::FolderMode::Private
-                ? tr("Open a new private tab in “%1” (T)").arg(folder_title)
-                : (mode == BlujayTabTree::FolderMode::Isolated
-                          ? tr("Open a new isolated tab in “%1” (T)").arg(folder_title)
-                          : tr("Open a new tab in “%1” (T)").arg(folder_title)));
+        m_desk_header->set_action(tr("Folder"), tr("Create a new subfolder in “%1” (G)").arg(folder_title));
+        if (m_new_tab_button) {
+            m_new_tab_button->setToolTip(mode == BlujayTabTree::FolderMode::Private
+                    ? tr("Open a new private tab in “%1” (T)").arg(folder_title)
+                    : (mode == BlujayTabTree::FolderMode::Isolated
+                              ? tr("Open a new isolated tab in “%1” (T)").arg(folder_title)
+                              : tr("Open a new tab in “%1” (T)").arg(folder_title)));
+        }
     } else {
         m_desk_header->set_scope_path({});
         m_desk_header->set_scope_mode(BlujayTabTree::FolderMode::Default);
-        m_desk_header->set_action(tr("Tab"), tr("Open a new tab on the Desk (T)"));
+        m_desk_header->set_action(tr("Folder"), tr("Create a new folder on the Desk (G)"));
+        if (m_new_tab_button)
+            m_new_tab_button->setToolTip(tr("New tab (T)"));
     }
     m_shelf_header->set_action(tr("Folder"), tr("Create a new folder on the Shelf (G)"));
 }

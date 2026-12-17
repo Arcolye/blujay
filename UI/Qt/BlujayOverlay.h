@@ -15,6 +15,7 @@
 #include <AK/Vector.h>
 #include <AK/kmalloc.h>
 #include <LibURL/URL.h>
+#include <LibWebView/BrowsingSession.h>
 #include <LibWebView/SessionHistory.h>
 #include <LibWebView/Settings.h>
 #include <UI/Qt/BlujayBackdrop.h>
@@ -135,6 +136,22 @@ public:
     static QPoint toast_position_for_viewport(QSize const& viewport_size, QSize const& toast_size, Optional<QPoint> anchor = {});
     // Finds the 1-based visible Shelf bookmark in overlay order (skipping folders and collapsed folder contents).
     static BookmarkItem const* find_numbered_shelf_bookmark(Vector<BookmarkItem> const& items, HashTable<String> const& collapsed_folders, int number);
+
+    struct FolderModeChoice {
+        BlujayTabTree::FolderMode mode { BlujayTabTree::FolderMode::Default };
+        QString menu_label;
+        QString chip_label;
+    };
+    static BlujayTabTree::FolderMode clamp_child_folder_mode(BlujayTabTree::FolderMode parent_mode, BlujayTabTree::FolderMode requested_mode);
+    static Vector<FolderModeChoice> allowed_folder_mode_choices(BlujayTabTree::FolderMode parent_mode);
+
+    struct DroppedTabSessionAction {
+        bool should_reopen { false };
+        WebView::IsPrivate is_private { WebView::IsPrivate::No };
+        Optional<String> session_key;
+        bool erase_history { false };
+    };
+    static DroppedTabSessionAction resolve_dropped_tab_session(BlujayTabTree::FolderMode dragged_mode, BlujayTabTree::FolderMode dest_mode, Optional<String> const& dest_session_key);
 
 protected:
     virtual bool eventFilter(QObject*, QEvent*) override;
@@ -349,6 +366,8 @@ private:
     void set_task_scope_folder(Optional<BlujayTabTree::DeskFolderId>);
     ShelfFolderSession shelf_folder_session(String const& folder_id) const;
     ShelfFolderSession shelf_item_session(String const& item_id) const;
+    Optional<String> parent_shelf_folder_id_of(StringView item_id) const;
+    void clear_shelf_descendant_isolated_modes(StringView folder_id);
     void set_shelf_item_mode(String const& item_id, BlujayTabTree::FolderMode, bool is_folder);
     void set_desk_folder_mode(BlujayTabTree::DeskFolderId, BlujayTabTree::FolderMode);
     void clear_session_site_data(WebView::IsPrivate, String const& session_key, QString const& toast_message);

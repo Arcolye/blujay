@@ -7,6 +7,7 @@
 #include <AK/Array.h>
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
+#include <AK/Platform.h>
 #include <UI/Qt/BlujayKeymap.h>
 
 #include <QKeyEvent>
@@ -19,7 +20,7 @@ static constexpr auto s_command_bindings = to_array<BlujayBinding>({
     { Qt::Key_T, Qt::NoModifier, BlujayCommand::NewTabAddress, 0, "T"sv, "Jump to a tab or Shelf item, or open a new tab"sv },
     { Qt::Key_P, Qt::NoModifier, BlujayCommand::NewPrivateTab, 0, "P"sv, "Open a new private tab"sv },
     { Qt::Key_I, Qt::NoModifier, BlujayCommand::NewIsolatedTab, 0, "I"sv, "Open a new isolated tab"sv },
-    { Qt::Key_Slash, Qt::NoModifier, BlujayCommand::Search, 0, "/"sv, "Same as T: jump to a tab, Shelf item, or open a new tab"sv },
+    { Qt::Key_Slash, Qt::NoModifier, BlujayCommand::NewTabAddress, 0, "/"sv, "Same as T: jump to a tab, Shelf item, or open a new tab"sv },
     { Qt::Key_Tab, Qt::NoModifier, BlujayCommand::SwitchPane, 0, "Tab"sv, "Switch focus between Desk and Shelf"sv },
     { Qt::Key_Backtab, Qt::ShiftModifier, BlujayCommand::SwitchPane, 0, {}, {} },
     { Qt::Key_Space, Qt::NoModifier, BlujayCommand::ToggleCollapse, 0, "Space"sv, "Fold or unfold the selected tab or folder"sv },
@@ -109,6 +110,109 @@ Optional<BlujayBinding const&> blujay_binding_for(QKeyEvent const& event)
             return binding;
     }
     return {};
+}
+
+#if !defined(AK_OS_MACOS)
+// xkb names keys by their evdev code plus 8, so KEY_F18 (188) is 196, whatever the layout makes of it.
+static constexpr quint32 XKB_KEYCODE_F18 = 196;
+#endif
+
+// On macOS, physical Ctrl (Qt::MetaModifier) stays held while cycling the switcher, so ⌘W still closes the selected tab.
+static bool is_close_tab_modifiers(Qt::KeyboardModifiers modifiers)
+{
+#if defined(AK_OS_MACOS)
+    return (modifiers & ~Qt::MetaModifier) == Qt::ControlModifier;
+#else
+    return modifiers == Qt::ControlModifier;
+#endif
+}
+
+bool blujay_is_toggle_key(QKeyEvent const& event)
+{
+#if defined(AK_OS_MACOS)
+    return event.key() == Qt::Key_F18 || event.key() == Qt::Key_Launch9;
+#else
+    return event.key() == Qt::Key_F18 || event.key() == Qt::Key_Launch9 || event.nativeScanCode() == XKB_KEYCODE_F18;
+#endif
+}
+
+Optional<BlujayGlobalAction> blujay_global_action_for(QKeyEvent const& event)
+{
+    if (blujay_is_toggle_key(event))
+        return BlujayGlobalAction::Toggle;
+
+    auto modifiers = event.modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
+    if (modifiers == Qt::ControlModifier && event.key() == Qt::Key_L)
+        return BlujayGlobalAction::OpenCurrent;
+    if (modifiers == Qt::ControlModifier && event.key() == Qt::Key_T)
+        return BlujayGlobalAction::OpenNew;
+    if ((modifiers & ~Qt::ShiftModifier) == Qt::ControlModifier && event.key() == Qt::Key_Slash)
+        return BlujayGlobalAction::OpenNew;
+#if !defined(AK_OS_MACOS)
+    if (modifiers == Qt::ControlModifier && event.key() == Qt::Key_Tab)
+        return BlujayGlobalAction::RecentForward;
+    if (modifiers == (Qt::ControlModifier | Qt::ShiftModifier) && (event.key() == Qt::Key_Backtab || event.key() == Qt::Key_Tab))
+        return BlujayGlobalAction::RecentBack;
+#endif
+    if (modifiers == (Qt::ControlModifier | Qt::ShiftModifier) && event.key() == Qt::Key_C)
+        return BlujayGlobalAction::CopyUrl;
+    if (modifiers == (Qt::ControlModifier | Qt::ShiftModifier) && event.key() == Qt::Key_N)
+        return BlujayGlobalAction::NewPrivateFolder;
+    return {};
+}
+
+Optional<BlujayCommand> blujay_editing_command_for(QKeyEvent const& event)
+{
+    auto modifiers = event.modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
+    switch (event.key()) {
+    case Qt::Key_Escape:
+        return BlujayCommand::Close;
+    case Qt::Key_Down:
+        return BlujayCommand::SelectNext;
+    case Qt::Key_Up:
+        return BlujayCommand::SelectPrevious;
+    case Qt::Key_Tab:
+    case Qt::Key_Backtab:
+        return BlujayCommand::SwitchPane;
+    case Qt::Key_PageDown:
+        return BlujayCommand::SelectPageDown;
+    case Qt::Key_PageUp:
+        return BlujayCommand::SelectPageUp;
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        return BlujayCommand::Activate;
+    case Qt::Key_F5:
+        return BlujayCommand::Reload;
+    case Qt::Key_W:
+        if (is_close_tab_modifiers(modifiers))
+            return BlujayCommand::CloseTab;
+        return {};
+    case Qt::Key_R:
+        if (modifiers == Qt::ControlModifier)
+            return BlujayCommand::Reload;
+        return {};
+#if defined(AK_OS_MACOS)
+    case Qt::Key_BracketLeft:
+        if (modifiers == Qt::ControlModifier)
+            return BlujayCommand::Back;
+        return {};
+    case Qt::Key_BracketRight:
+        if (modifiers == Qt::ControlModifier)
+            return BlujayCommand::Forward;
+        return {};
+#else
+    case Qt::Key_Left:
+        if (modifiers == Qt::AltModifier)
+            return BlujayCommand::Back;
+        return {};
+    case Qt::Key_Right:
+        if (modifiers == Qt::AltModifier)
+            return BlujayCommand::Forward;
+        return {};
+#endif
+    default:
+        return {};
+    }
 }
 
 struct ListedShortcut {

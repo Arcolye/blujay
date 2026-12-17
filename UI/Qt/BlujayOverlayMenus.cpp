@@ -180,25 +180,13 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
         connect(menu->addAction(tr("Rename Folder…")), &QAction::triggered, this, [this] { rename_selected_item(); });
         menu->addSeparator();
         auto* mode_menu = menu->addMenu(tr("Mode"));
-        auto add_mode_choice = [&](QString const& label, BlujayTabTree::FolderMode target_mode) {
-            auto* action = mode_menu->addAction(label);
+        for (auto const& choice : allowed_folder_mode_choices(parent_effective_mode)) {
+            auto* action = mode_menu->addAction(choice.menu_label);
             action->setCheckable(true);
-            action->setChecked(own_mode == target_mode);
-            connect(action, &QAction::triggered, this, [this, folder_id, target_mode] {
+            action->setChecked(own_mode == choice.mode);
+            connect(action, &QAction::triggered, this, [this, folder_id, target_mode = choice.mode] {
                 set_desk_folder_mode(folder_id, target_mode);
             });
-        };
-        if (parent_effective_mode == BlujayTabTree::FolderMode::Private) {
-            add_mode_choice(tr("Inherit (Private)"), BlujayTabTree::FolderMode::Default);
-            add_mode_choice(tr("Private (Separate Session)"), BlujayTabTree::FolderMode::Private);
-        } else if (parent_effective_mode == BlujayTabTree::FolderMode::Isolated) {
-            add_mode_choice(tr("Inherit (Isolated)"), BlujayTabTree::FolderMode::Default);
-            add_mode_choice(tr("Isolated (Separate Cookies)"), BlujayTabTree::FolderMode::Isolated);
-            add_mode_choice(tr("Private (No History)"), BlujayTabTree::FolderMode::Private);
-        } else {
-            add_mode_choice(tr("Normal"), BlujayTabTree::FolderMode::Default);
-            add_mode_choice(tr("Isolated (Own Cookies)"), BlujayTabTree::FolderMode::Isolated);
-            add_mode_choice(tr("Private (No History)"), BlujayTabTree::FolderMode::Private);
         }
         if (effective_mode != BlujayTabTree::FolderMode::Default) {
             if (auto key = m_tab_tree.folder_session_key(folder_id); key.has_value() && !key->is_empty()) {
@@ -222,7 +210,11 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
     }
     case RowKind::Bookmark: {
         auto bookmark_id = ak_string_from_qstring(item.data(ROW_SHELF_ID_ROLE).toString());
+        auto parent_folder_id = parent_shelf_folder_id_of(bookmark_id);
+        auto parent_effective_mode = parent_folder_id.has_value() ? shelf_folder_session(*parent_folder_id).mode : BlujayTabTree::FolderMode::Default;
         auto direct_session = m_shelf_folder_sessions.get(bookmark_id).value_or(ShelfFolderSession {});
+        auto own_mode = clamp_child_folder_mode(parent_effective_mode, direct_session.mode);
+        auto effective_session = shelf_item_session(bookmark_id);
         auto bookmark_url = URL::Parser::basic_parse(ak_string_from_qstring(item.data(ROW_URL_ROLE).toString()));
         connect(menu->addAction(tr("Open")), &QAction::triggered, this, [this] { activate_selected_row(false); });
         connect(menu->addAction(tr("Open in New Tab")), &QAction::triggered, this, [this] { activate_selected_row(true); });
@@ -237,19 +229,16 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
         connect(menu->addAction(tr("Rename…")), &QAction::triggered, this, [this] { rename_selected_item(); });
         menu->addSeparator();
         auto* mode_menu = menu->addMenu(tr("Mode"));
-        auto add_mode_choice = [&](QString const& label, BlujayTabTree::FolderMode target_mode) {
-            auto* action = mode_menu->addAction(label);
+        for (auto const& choice : allowed_folder_mode_choices(parent_effective_mode)) {
+            auto* action = mode_menu->addAction(choice.menu_label);
             action->setCheckable(true);
-            action->setChecked(direct_session.mode == target_mode);
-            connect(action, &QAction::triggered, this, [this, bookmark_id, target_mode] {
+            action->setChecked(own_mode == choice.mode);
+            connect(action, &QAction::triggered, this, [this, bookmark_id, target_mode = choice.mode] {
                 set_shelf_item_mode(bookmark_id, target_mode, false);
             });
-        };
-        add_mode_choice(tr("Normal"), BlujayTabTree::FolderMode::Default);
-        add_mode_choice(tr("Isolated (Own Cookies)"), BlujayTabTree::FolderMode::Isolated);
-        add_mode_choice(tr("Private (No History)"), BlujayTabTree::FolderMode::Private);
-        if (direct_session.mode == BlujayTabTree::FolderMode::Isolated && direct_session.container_id.has_value() && !direct_session.container_id->is_empty()) {
-            connect(menu->addAction(tr("Clear Cookies & Site Data")), &QAction::triggered, this, [this, key = *direct_session.container_id] {
+        }
+        if (effective_session.mode == BlujayTabTree::FolderMode::Isolated && effective_session.container_id.has_value() && !effective_session.container_id->is_empty()) {
+            connect(menu->addAction(tr("Clear Cookies & Site Data")), &QAction::triggered, this, [this, key = *effective_session.container_id] {
                 clear_session_site_data(WebView::IsPrivate::No, key, tr("Cleared container cookies & site data"));
             });
         }
@@ -262,7 +251,11 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
     }
     case RowKind::ShelfFolder: {
         auto folder_id = ak_string_from_qstring(item.data(ROW_SHELF_ID_ROLE).toString());
+        auto parent_folder_id = parent_shelf_folder_id_of(folder_id);
+        auto parent_effective_mode = parent_folder_id.has_value() ? shelf_folder_session(*parent_folder_id).mode : BlujayTabTree::FolderMode::Default;
         auto direct_session = m_shelf_folder_sessions.get(folder_id).value_or(ShelfFolderSession {});
+        auto own_mode = clamp_child_folder_mode(parent_effective_mode, direct_session.mode);
+        auto effective_session = shelf_folder_session(folder_id);
         bool is_collapsed = item.data(ROW_IS_COLLAPSED_ROLE).toBool();
         connect(menu->addAction(tr("Open All Tabs")), &QAction::triggered, this, [this, folder_id] {
             open_shelf_folder_all(folder_id);
@@ -280,19 +273,16 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
         connect(menu->addAction(tr("Rename Folder…")), &QAction::triggered, this, [this] { rename_selected_item(); });
         menu->addSeparator();
         auto* mode_menu = menu->addMenu(tr("Mode"));
-        auto add_mode_choice = [&](QString const& label, BlujayTabTree::FolderMode target_mode) {
-            auto* action = mode_menu->addAction(label);
+        for (auto const& choice : allowed_folder_mode_choices(parent_effective_mode)) {
+            auto* action = mode_menu->addAction(choice.menu_label);
             action->setCheckable(true);
-            action->setChecked(direct_session.mode == target_mode);
-            connect(action, &QAction::triggered, this, [this, folder_id, target_mode] {
+            action->setChecked(own_mode == choice.mode);
+            connect(action, &QAction::triggered, this, [this, folder_id, target_mode = choice.mode] {
                 set_shelf_item_mode(folder_id, target_mode, true);
             });
-        };
-        add_mode_choice(tr("Normal"), BlujayTabTree::FolderMode::Default);
-        add_mode_choice(tr("Isolated (Own Cookies)"), BlujayTabTree::FolderMode::Isolated);
-        add_mode_choice(tr("Private (No History)"), BlujayTabTree::FolderMode::Private);
-        if (direct_session.mode == BlujayTabTree::FolderMode::Isolated && direct_session.container_id.has_value() && !direct_session.container_id->is_empty()) {
-            connect(menu->addAction(tr("Clear Cookies & Site Data")), &QAction::triggered, this, [this, key = *direct_session.container_id] {
+        }
+        if (effective_session.mode == BlujayTabTree::FolderMode::Isolated && effective_session.container_id.has_value() && !effective_session.container_id->is_empty()) {
+            connect(menu->addAction(tr("Clear Cookies & Site Data")), &QAction::triggered, this, [this, key = *effective_session.container_id] {
                 clear_session_site_data(WebView::IsPrivate::No, key, tr("Cleared container cookies & site data"));
             });
         }

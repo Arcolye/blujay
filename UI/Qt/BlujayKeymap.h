@@ -24,7 +24,6 @@ enum class BlujayCommand : u8 {
     NewPrivateTab,
     NewIsolatedTab,
     EditAddress,
-    Search,
     CloseTab,
     CloseBranch,
     Undo,
@@ -80,8 +79,23 @@ struct BlujayBinding {
     StringView description;
 };
 
+// Shortcuts intercepted at the window level whether the overlay is open or closed.
+enum class BlujayGlobalAction : u8 {
+    Toggle,
+    OpenCurrent,
+    OpenNew,
+    RecentForward,
+    RecentBack,
+    CopyUrl,
+    NewPrivateFolder,
+};
+
 ReadonlySpan<BlujayBinding> blujay_command_bindings();
 Optional<BlujayBinding const&> blujay_binding_for(QKeyEvent const&);
+bool blujay_is_toggle_key(QKeyEvent const&);
+Optional<BlujayGlobalAction> blujay_global_action_for(QKeyEvent const&);
+// Commands handled while editing the address field or cycling the Switcher (shared by ShortcutOverride and KeyPress).
+Optional<BlujayCommand> blujay_editing_command_for(QKeyEvent const&);
 
 // Every key Blujay adds, by where it works, for about:shortcuts.
 JsonValue blujay_shortcuts_as_json();

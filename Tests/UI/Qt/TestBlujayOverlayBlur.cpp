@@ -321,3 +321,103 @@ TEST_CASE(overlay_blur_mode_resolution_and_parsing)
     unknown_json.set("overlayBlurMode"sv, "invalid"sv);
     EXPECT_EQ(WebView::Settings::parse_appearance(unknown_json).overlay_blur_mode, WebView::OverlayBlurMode::Auto);
 }
+
+TEST_CASE(folder_mode_inheritance_and_choices_enforce_private_monotonicity)
+{
+    using Mode = Ladybird::BlujayTabTree::FolderMode;
+
+    // Normal parent allows all three modes.
+    EXPECT_EQ(BlujayOverlay::clamp_child_folder_mode(Mode::Default, Mode::Default), Mode::Default);
+    EXPECT_EQ(BlujayOverlay::clamp_child_folder_mode(Mode::Default, Mode::Isolated), Mode::Isolated);
+    EXPECT_EQ(BlujayOverlay::clamp_child_folder_mode(Mode::Default, Mode::Private), Mode::Private);
+    auto normal_choices = BlujayOverlay::allowed_folder_mode_choices(Mode::Default);
+    EXPECT_EQ(normal_choices.size(), 3u);
+    EXPECT_EQ(normal_choices[0].mode, Mode::Default);
+    EXPECT_EQ(normal_choices[1].mode, Mode::Isolated);
+    EXPECT_EQ(normal_choices[2].mode, Mode::Private);
+
+    // Isolated parent allows Inherit (Default), separate Isolated, and Private.
+    EXPECT_EQ(BlujayOverlay::clamp_child_folder_mode(Mode::Isolated, Mode::Default), Mode::Default);
+    EXPECT_EQ(BlujayOverlay::clamp_child_folder_mode(Mode::Isolated, Mode::Isolated), Mode::Isolated);
+    EXPECT_EQ(BlujayOverlay::clamp_child_folder_mode(Mode::Isolated, Mode::Private), Mode::Private);
+    auto isolated_choices = BlujayOverlay::allowed_folder_mode_choices(Mode::Isolated);
+    EXPECT_EQ(isolated_choices.size(), 3u);
+
+    // Private parent clamps Isolated back to Inherit (Default) and omits Isolated from choices.
+    EXPECT_EQ(BlujayOverlay::clamp_child_folder_mode(Mode::Private, Mode::Default), Mode::Default);
+    EXPECT_EQ(BlujayOverlay::clamp_child_folder_mode(Mode::Private, Mode::Isolated), Mode::Default);
+    EXPECT_EQ(BlujayOverlay::clamp_child_folder_mode(Mode::Private, Mode::Private), Mode::Private);
+    auto private_choices = BlujayOverlay::allowed_folder_mode_choices(Mode::Private);
+    EXPECT_EQ(private_choices.size(), 2u);
+    EXPECT_EQ(private_choices[0].mode, Mode::Default);
+    EXPECT_EQ(private_choices[1].mode, Mode::Private);
+}
+
+TEST_CASE(dropped_tab_session_rules_are_monotonic)
+{
+    using Mode = Ladybird::BlujayTabTree::FolderMode;
+    auto const iso_key = Optional<String> { "isolated-work"_string };
+    auto const priv_key = Optional<String> { "blujay-private-1"_string };
+
+    // Normal -> Isolated reopens in destination container without erasing history.
+    auto normal_to_iso = BlujayOverlay::resolve_dropped_tab_session(Mode::Default, Mode::Isolated, iso_key);
+    EXPECT(normal_to_iso.should_reopen);
+    EXPECT_EQ(normal_to_iso.is_private, WebView::IsPrivate::No);
+    EXPECT_EQ(normal_to_iso.session_key, iso_key);
+    EXPECT(!normal_to_iso.erase_history);
+
+    // Normal -> Private and Isolated -> Private both tighten to Private and erase history.
+    for (auto source_mode : Array { Mode::Default, Mode::Isolated }) {
+        auto to_priv = BlujayOverlay::resolve_dropped_tab_session(source_mode, Mode::Private, priv_key);
+        EXPECT(to_priv.should_reopen);
+        EXPECT_EQ(to_priv.is_private, WebView::IsPrivate::Yes);
+        EXPECT_EQ(to_priv.session_key, priv_key);
+        EXPECT(to_priv.erase_history);
+    }
+
+    // Already Isolated or Private moving to Normal/Isolated, or Private -> Private, stays in its live session.
+    EXPECT(!BlujayOverlay::resolve_dropped_tab_session(Mode::Default, Mode::Default, {}).should_reopen);
+    EXPECT(!BlujayOverlay::resolve_dropped_tab_session(Mode::Isolated, Mode::Default, {}).should_reopen);
+    EXPECT(!BlujayOverlay::resolve_dropped_tab_session(Mode::Isolated, Mode::Isolated, iso_key).should_reopen);
+    EXPECT(!BlujayOverlay::resolve_dropped_tab_session(Mode::Private, Mode::Default, {}).should_reopen);
+    EXPECT(!BlujayOverlay::resolve_dropped_tab_session(Mode::Private, Mode::Isolated, iso_key).should_reopen);
+    EXPECT(!BlujayOverlay::resolve_dropped_tab_session(Mode::Private, Mode::Private, priv_key).should_reopen);
+}
+
+TEST_CASE(keymap_unifies_global_actions_and_editing_commands)
+{
+    using Ladybird::BlujayCommand;
+    using Ladybird::BlujayGlobalAction;
+
+    // '/' and 'T' both resolve to the single NewTabAddress command.
+    {
+        QKeyEvent slash(QEvent::KeyPress, Qt::Key_Slash, Qt::NoModifier);
+        QKeyEvent t_key(QEvent::KeyPress, Qt::Key_T, Qt::NoModifier);
+        auto slash_binding = Ladybird::blujay_binding_for(slash);
+        auto t_binding = Ladybird::blujay_binding_for(t_key);
+        VERIFY(slash_binding.has_value() && t_binding.has_value());
+        EXPECT_EQ(slash_binding->command, BlujayCommand::NewTabAddress);
+        EXPECT_EQ(t_binding->command, BlujayCommand::NewTabAddress);
+    }
+
+    // Global actions cover toggle, Ctrl+L, Ctrl+T, Ctrl+/, Ctrl+Shift+C, Ctrl+Shift+N.
+    EXPECT(Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_F18, Qt::NoModifier)) == BlujayGlobalAction::Toggle);
+    EXPECT(Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_L, Qt::ControlModifier)) == BlujayGlobalAction::OpenCurrent);
+    EXPECT(Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_T, Qt::ControlModifier)) == BlujayGlobalAction::OpenNew);
+    EXPECT(Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Slash, Qt::ControlModifier)) == BlujayGlobalAction::OpenNew);
+    EXPECT(Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier)) == BlujayGlobalAction::CopyUrl);
+    EXPECT(Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier)) == BlujayGlobalAction::NewPrivateFolder);
+    EXPECT(!Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier)).has_value());
+
+    // Editing commands cover navigation, Esc, Enter, Tab, Ctrl+W, Ctrl+R, F5, and ignore plain typing.
+    EXPECT(Ladybird::blujay_editing_command_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier)) == BlujayCommand::Close);
+    EXPECT(Ladybird::blujay_editing_command_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier)) == BlujayCommand::SelectNext);
+    EXPECT(Ladybird::blujay_editing_command_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier)) == BlujayCommand::SelectPrevious);
+    EXPECT(Ladybird::blujay_editing_command_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier)) == BlujayCommand::SwitchPane);
+    EXPECT(Ladybird::blujay_editing_command_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier)) == BlujayCommand::Activate);
+    EXPECT(Ladybird::blujay_editing_command_for(QKeyEvent(QEvent::KeyPress, Qt::Key_W, Qt::ControlModifier)) == BlujayCommand::CloseTab);
+    EXPECT(Ladybird::blujay_editing_command_for(QKeyEvent(QEvent::KeyPress, Qt::Key_R, Qt::ControlModifier)) == BlujayCommand::Reload);
+    EXPECT(Ladybird::blujay_editing_command_for(QKeyEvent(QEvent::KeyPress, Qt::Key_F5, Qt::NoModifier)) == BlujayCommand::Reload);
+    EXPECT(!Ladybird::blujay_editing_command_for(QKeyEvent(QEvent::KeyPress, Qt::Key_W, Qt::NoModifier)).has_value());
+    EXPECT(!Ladybird::blujay_editing_command_for(QKeyEvent(QEvent::KeyPress, Qt::Key_R, Qt::NoModifier)).has_value());
+}

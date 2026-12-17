@@ -1380,19 +1380,6 @@ void BlujayOverlayList::contextMenuEvent(QContextMenuEvent* event)
     QListWidget::contextMenuEvent(event);
 }
 
-void BlujayOverlayList::mouseDoubleClickEvent(QMouseEvent* event)
-{
-    if (event->button() == Qt::LeftButton) {
-        auto* item = itemAt(event->position().toPoint());
-        if (item && (item->flags() & Qt::ItemIsSelectable) && on_item_double_clicked) {
-            on_item_double_clicked(*item);
-            event->accept();
-            return;
-        }
-    }
-    QListWidget::mouseDoubleClickEvent(event);
-}
-
 void BlujayOverlayList::startDrag(Qt::DropActions)
 {
     if (!m_drag_drop_enabled)

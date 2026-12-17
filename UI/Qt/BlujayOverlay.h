@@ -336,7 +336,6 @@ private:
     void sync_location_to_selection();
     void activate_selected_row(bool in_new_tab);
     void handle_item_clicked(Pane, QListWidgetItem&, QPoint click_pos);
-    void handle_item_double_clicked(Pane, QListWidgetItem&);
     void handle_middle_click(Pane, QListWidgetItem&);
     void show_row_context_menu(Pane, QListWidgetItem&, QPoint global_pos);
     void show_header_context_menu(Pane, QPoint global_pos);
@@ -400,7 +399,8 @@ private:
     void toggle_collapse_selected();
     void navigate_in();
     void navigate_out();
-    void step_into_selected_task();
+    void step_into_selected_task(bool allow_auto_revert = true);
+    void promote_tab_to_folder(Tab* root, bool allow_auto_revert);
     void step_out_of_task();
     void step_out_to_folder(Optional<BlujayTabTree::DeskFolderId> target_scope);
     Optional<String> add_tab_bookmark_to_shelf(Tab const&, Optional<String> const& target_folder_id, Optional<size_t> insert_index = {});
@@ -484,6 +484,17 @@ private:
     QPointer<Tab> m_edit_target_tab;
     // When stepped into a Desk folder/task, only tabs belonging to this folder appear on the Desk.
     Optional<BlujayTabTree::DeskFolderId> m_task_scope_folder_id;
+    // Tracks a tab/branch ad-hoc promoted via → so ← cleanly reverts it if untouched.
+    struct EphemeralPromotedFolder {
+        BlujayTabTree::DeskFolderId folder_id { 0 };
+        QPointer<Tab> original_root;
+        QPointer<Tab> original_parent_tab;
+        Vector<QPointer<Tab>> original_direct_children;
+        String initial_title;
+        BlujayTabTree::FolderMode initial_own_mode { BlujayTabTree::FolderMode::Default };
+        size_t initial_tab_count { 0 };
+    };
+    Optional<EphemeralPromotedFolder> m_ephemeral_promoted_folder;
     // The address the overlay filled in for the selected row. Until the user changes it, it filters nothing.
     QString m_filled_address;
     // Title supplied by a pasted single Markdown link, applied if the user navigates to that URL.

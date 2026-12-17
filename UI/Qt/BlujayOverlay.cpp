@@ -463,7 +463,6 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
         set_active_pane(Pane::Desk, false);
     };
     m_desk_rows->on_item_clicked = [this](QListWidgetItem& item, QPoint pos) { handle_item_clicked(Pane::Desk, item, pos); };
-    m_desk_rows->on_item_double_clicked = [this](QListWidgetItem& item) { handle_item_double_clicked(Pane::Desk, item); };
     m_desk_rows->on_item_middle_clicked = [this](QListWidgetItem& item) { handle_middle_click(Pane::Desk, item); };
     m_desk_rows->on_item_context_menu = [this](QListWidgetItem& item, QPoint global_pos) { show_row_context_menu(Pane::Desk, item, global_pos); };
     m_desk_rows->on_hover_moved = [this](QPoint pos) {
@@ -484,7 +483,6 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
         set_active_pane(Pane::Shelf, false);
     };
     m_shelf_rows->on_item_clicked = [this](QListWidgetItem& item, QPoint pos) { handle_item_clicked(Pane::Shelf, item, pos); };
-    m_shelf_rows->on_item_double_clicked = [this](QListWidgetItem& item) { handle_item_double_clicked(Pane::Shelf, item); };
     m_shelf_rows->on_item_middle_clicked = [this](QListWidgetItem& item) { handle_middle_click(Pane::Shelf, item); };
     m_shelf_rows->on_item_context_menu = [this](QListWidgetItem& item, QPoint global_pos) { show_row_context_menu(Pane::Shelf, item, global_pos); };
     m_shelf_rows->on_desk_drop = [this](quintptr tab_ptr, QListWidgetItem* target, DropPlacement zone) {
@@ -639,6 +637,11 @@ void BlujayOverlay::set_task_scope_folder(Optional<BlujayTabTree::DeskFolderId> 
 {
     if (folder_id.has_value() && !m_tab_tree.has_folder(*folder_id))
         folder_id.clear();
+    if (m_ephemeral_promoted_folder.has_value()) {
+        auto ephemeral_id = m_ephemeral_promoted_folder->folder_id;
+        if (!folder_id.has_value() || (*folder_id != ephemeral_id && !m_tab_tree.is_folder_ancestor(ephemeral_id, *folder_id)))
+            m_ephemeral_promoted_folder.clear();
+    }
     m_task_scope_folder_id = folder_id;
     apply_theme();
     if (m_desk_header)
@@ -1774,6 +1777,20 @@ void BlujayOverlay::did_replace_tab(Tab& old_tab, Tab& new_tab)
     }
     if (m_edit_target_tab == &old_tab)
         m_edit_target_tab = &new_tab;
+    if (m_ephemeral_promoted_folder.has_value()) {
+        bool references_old = m_ephemeral_promoted_folder->original_root == &old_tab
+            || m_ephemeral_promoted_folder->original_parent_tab == &old_tab;
+        if (!references_old) {
+            for (auto const& child : m_ephemeral_promoted_folder->original_direct_children) {
+                if (child == &old_tab) {
+                    references_old = true;
+                    break;
+                }
+            }
+        }
+        if (references_old)
+            m_ephemeral_promoted_folder.clear();
+    }
     for (auto& closed : m_closed_tab_parents) {
         if (closed.parent == &old_tab)
             closed.parent = &new_tab;
@@ -2331,18 +2348,6 @@ void BlujayOverlay::handle_item_clicked(Pane pane, QListWidgetItem& item, QPoint
     }
 
     activate_selected_row(QApplication::keyboardModifiers() & Qt::ControlModifier);
-}
-
-void BlujayOverlay::handle_item_double_clicked(Pane pane, QListWidgetItem& item)
-{
-    set_active_pane(pane, false);
-    list_for_pane(pane)->setCurrentItem(&item);
-    auto kind = static_cast<RowKind>(item.data(ROW_KIND_ROLE).toInt());
-    if (pane == Pane::Desk && (kind == RowKind::DeskFolder || item.data(ROW_DESCENDANT_COUNT_ROLE).toInt() > 0)) {
-        step_into_selected_task();
-        return;
-    }
-    activate_selected_row(false);
 }
 
 void BlujayOverlay::handle_middle_click(Pane pane, QListWidgetItem& item)
@@ -2998,8 +3003,22 @@ void BlujayOverlay::navigate_in()
         return;
     }
 
-    // Desk pane: step into the selected Desk folder (at any level), or graduate the selected tab into a folder/subfolder and step in.
-    step_into_selected_task();
+    // Desk pane: expand any collapsed row (Desk folder or parent tab) inline first; otherwise step in / promote.
+    if (auto folder_id = selected_desk_folder_id(); folder_id.has_value() && m_tab_tree.has_folder(*folder_id)) {
+        if (m_tab_tree.is_folder_collapsed(*folder_id)) {
+            m_tab_tree.set_folder_collapsed(*folder_id, false);
+            schedule_persist_tab_tree();
+            rebuild_rows_keeping_current_item();
+            return;
+        }
+    } else if (auto* tab = selected_tab(); tab && nested_tabs_enabled() && m_tab_tree.has_children(tab) && m_tab_tree.is_collapsed(tab)) {
+        m_tab_tree.set_collapsed(tab, false);
+        schedule_persist_tab_tree();
+        rebuild_rows_keeping_current_item();
+        return;
+    }
+
+    step_into_selected_task(true);
 }
 
 void BlujayOverlay::navigate_out()
@@ -3060,7 +3079,7 @@ void BlujayOverlay::navigate_out()
         select_desk_folder(*folder_id);
 }
 
-void BlujayOverlay::step_into_selected_task()
+void BlujayOverlay::step_into_selected_task(bool allow_auto_revert)
 {
     if (m_active_pane != Pane::Desk)
         return;
@@ -3084,6 +3103,7 @@ void BlujayOverlay::step_into_selected_task()
         m_tab_tree.set_folder_collapsed(*existing_folder, false);
         schedule_persist_tab_tree();
         rebuild_rows();
+        select_desk_tab(tab);
         update_hint();
         return;
     }
@@ -3092,6 +3112,22 @@ void BlujayOverlay::step_into_selected_task()
     Tab* root = m_tab_tree.has_children(tab) ? tab : static_cast<Tab*>(m_tab_tree.root_of(tab));
     if (!root)
         root = tab;
+    promote_tab_to_folder(root, allow_auto_revert);
+}
+
+void BlujayOverlay::promote_tab_to_folder(Tab* root, bool allow_auto_revert)
+{
+    if (!root || !is_live_desk_tab(root))
+        return;
+
+    auto* original_parent_tab = parent_tab_of(root);
+    Vector<QPointer<Tab>> original_direct_children;
+    for (auto* child_raw : m_tab_tree.direct_children(root)) {
+        auto* child = static_cast<Tab*>(child_raw);
+        if (child && is_live_desk_tab(child))
+            original_direct_children.append(child);
+    }
+
     auto folder_title = ak_string_from_qstring(display_title_for_tab(root));
     auto enclosing_folder = m_tab_tree.folder_of(root);
     auto tab_mode = mode_of_tab(root);
@@ -3100,17 +3136,36 @@ void BlujayOverlay::step_into_selected_task()
         && (tab_mode == BlujayTabTree::FolderMode::Default || root->session_key() == m_tab_tree.folder_session_key(*enclosing_folder));
     auto root_mode = inherits_enclosing ? BlujayTabTree::FolderMode::Default : tab_mode;
     auto root_session_key = inherits_enclosing ? Optional<String> {} : root->session_key();
-    auto folder_id = m_tab_tree.convert_to_folder(root, AK::move(folder_title), root_mode, AK::move(root_session_key));
+    auto folder_id = m_tab_tree.convert_to_folder(root, folder_title, root_mode, AK::move(root_session_key));
     if (folder_id == 0)
         return;
 
+    if (allow_auto_revert) {
+        m_ephemeral_promoted_folder = EphemeralPromotedFolder {
+            .folder_id = folder_id,
+            .original_root = root,
+            .original_parent_tab = original_parent_tab,
+            .original_direct_children = AK::move(original_direct_children),
+            .initial_title = AK::move(folder_title),
+            .initial_own_mode = root_mode,
+            .initial_tab_count = m_tab_tree.folder_tabs_leaves_first(folder_id).size(),
+        };
+    } else {
+        m_ephemeral_promoted_folder.clear();
+    }
+
     set_task_scope_folder(folder_id);
     schedule_persist_tab_tree();
+    notify_desk_changed();
     rebuild_rows();
     update_hint();
-    show_toast(enclosing_folder.has_value()
-            ? tr("Created subfolder “%1”").arg(display_title_for_desk_folder(folder_id))
-            : tr("Created Desk folder “%1”").arg(display_title_for_desk_folder(folder_id)));
+    if (allow_auto_revert) {
+        show_toast(tr("Stepped into “%1” — ← to go back").arg(display_title_for_desk_folder(folder_id)));
+    } else {
+        show_toast(enclosing_folder.has_value()
+                ? tr("Created subfolder “%1”").arg(display_title_for_desk_folder(folder_id))
+                : tr("Created Desk folder “%1”").arg(display_title_for_desk_folder(folder_id)));
+    }
 }
 
 void BlujayOverlay::step_out_of_task()
@@ -3128,25 +3183,64 @@ void BlujayOverlay::step_out_to_folder(Optional<BlujayTabTree::DeskFolderId> tar
     if (target_scope.has_value() && (!m_tab_tree.has_folder(*target_scope) || *target_scope == *m_task_scope_folder_id))
         return;
 
-    // Walk up from current scope to target_scope, pruning empty folders along the exited suffix
-    // and remembering the direct child of target_scope so we can fold and highlight it.
+    // Walk up from current scope to target_scope, reverting untouched ad-hoc promoted folders and pruning
+    // empty folders along the exited suffix while remembering the direct child of target_scope.
     auto current = m_task_scope_folder_id;
     Optional<BlujayTabTree::DeskFolderId> exited_child;
+    QPointer<Tab> reverted_root_tab;
+    bool did_revert = false;
     while (current.has_value() && current != target_scope) {
         auto next_parent = m_tab_tree.parent_folder_of(*current);
         exited_child = *current;
-        m_tab_tree.prune_folder_if_empty(*current);
+        if (m_ephemeral_promoted_folder.has_value() && m_ephemeral_promoted_folder->folder_id == *current) {
+            auto ephemeral = AK::move(*m_ephemeral_promoted_folder);
+            m_ephemeral_promoted_folder.clear();
+            Vector<void*> original_children;
+            bool all_children_live = true;
+            for (auto const& child : ephemeral.original_direct_children) {
+                if (!child || !is_live_desk_tab(child)) {
+                    all_children_live = false;
+                    break;
+                }
+                original_children.append(child.data());
+            }
+            if (all_children_live && ephemeral.original_root && is_live_desk_tab(ephemeral.original_root)) {
+                void* parent_ptr = (ephemeral.original_parent_tab && is_live_desk_tab(ephemeral.original_parent_tab))
+                    ? ephemeral.original_parent_tab.data()
+                    : nullptr;
+                if (m_tab_tree.revert_promoted_folder(
+                        ephemeral.folder_id,
+                        ephemeral.original_root.data(),
+                        original_children,
+                        parent_ptr,
+                        ephemeral.initial_title,
+                        ephemeral.initial_own_mode,
+                        ephemeral.initial_tab_count)) {
+                    reverted_root_tab = ephemeral.original_root;
+                    did_revert = true;
+                    exited_child.clear();
+                }
+            }
+        }
+        if (m_tab_tree.has_folder(*current))
+            m_tab_tree.prune_folder_if_empty(*current);
         current = next_parent;
     }
 
     set_task_scope_folder(target_scope);
+    if (did_revert)
+        notify_desk_changed();
     if (exited_child.has_value() && m_tab_tree.has_folder(*exited_child)) {
         m_tab_tree.set_folder_collapsed(*exited_child, true);
         schedule_persist_tab_tree();
+    } else if (did_revert) {
+        schedule_persist_tab_tree();
     }
     rebuild_rows();
-    if (exited_child.has_value())
+    if (exited_child.has_value() && m_tab_tree.has_folder(*exited_child))
         select_desk_folder(*exited_child);
+    else if (reverted_root_tab)
+        select_desk_tab(reverted_root_tab);
     update_hint();
 }
 

@@ -24,7 +24,7 @@ static constexpr auto s_command_bindings = to_array<BlujayBinding>({
     { Qt::Key_Tab, Qt::NoModifier, BlujayCommand::SwitchPane, 0, "Tab"sv, "Switch focus between Desk and Shelf"sv },
     { Qt::Key_Backtab, Qt::ShiftModifier, BlujayCommand::SwitchPane, 0, {}, {} },
     { Qt::Key_Space, Qt::NoModifier, BlujayCommand::ToggleCollapse, 0, "Space"sv, "Fold or unfold the selected tab or folder"sv },
-    { Qt::Key_Right, Qt::NoModifier, BlujayCommand::NavigateIn, 0, "→"sv, "Step into a Desk folder (or create one from a tab), or expand a Shelf folder"sv },
+    { Qt::Key_Right, Qt::NoModifier, BlujayCommand::NavigateIn, 0, "→"sv, "Expand a collapsed row, or step into a Desk folder (promoting a tab if needed)"sv },
     { Qt::Key_Left, Qt::NoModifier, BlujayCommand::NavigateOut, 0, "←"sv, "Step out of a Desk folder, or fold / jump to parent"sv },
     { Qt::Key_Backspace, Qt::NoModifier, BlujayCommand::NavigateOut, 0, "Backspace"sv, "Step out of a Desk folder"sv },
     { Qt::Key_S, Qt::NoModifier, BlujayCommand::SaveToShelf, 0, "S"sv, "Save the selected Desk tab to the Shelf"sv },

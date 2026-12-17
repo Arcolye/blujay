@@ -756,3 +756,132 @@ TEST_CASE(nested_desk_folders_convert_move_and_persistence_round_trip)
     EXPECT(restored.has_folder(*restored_parent));
     EXPECT_EQ(restored.folder_of(&restored_tabs[0]), restored_parent);
 }
+
+TEST_CASE(blujay_revert_promoted_folder_untouched_and_modified)
+{
+    int tabs[6] {};
+    auto* root = &tabs[0];
+    auto* child1 = &tabs[1];
+    auto* child2 = &tabs[2];
+    auto* grandchild = &tabs[3];
+    auto* extra = &tabs[4];
+    auto* outer_parent = &tabs[5];
+
+    // 1. Leaf tab at Desk root reverts cleanly.
+    {
+        BlujayTabTree tree;
+        auto title = MUST(String::from_utf8("Docs"sv));
+        auto folder_id = tree.convert_to_folder(root, title);
+        EXPECT(tree.has_folder(folder_id));
+        EXPECT(tree.revert_promoted_folder(folder_id, root, {}, nullptr, title, BlujayTabTree::FolderMode::Default, 1));
+        EXPECT(!tree.has_folder(folder_id));
+        EXPECT(!tree.folder_of(root).has_value());
+        EXPECT_EQ(tree.parent_of(root), nullptr);
+    }
+
+    // 2. Branch with children & grandchildren restores exact tree structure.
+    {
+        BlujayTabTree tree;
+        tree.attach_child(child1, root, BlujayTabTree::InsertPosition::Last);
+        tree.attach_child(child2, root, BlujayTabTree::InsertPosition::Last);
+        tree.attach_child(grandchild, child1, BlujayTabTree::InsertPosition::Last);
+
+        auto original_children = tree.direct_children(root);
+        auto title = MUST(String::from_utf8("Research"sv));
+        auto folder_id = tree.convert_to_folder(root, title);
+        auto tab_count = tree.folder_tabs_leaves_first(folder_id).size();
+        EXPECT_EQ(tab_count, 4uz);
+        EXPECT(!tree.has_children(root));
+        EXPECT_EQ(tree.folder_of(child1), Optional<BlujayTabTree::DeskFolderId> { folder_id });
+
+        EXPECT(tree.revert_promoted_folder(folder_id, root, original_children, nullptr, title, BlujayTabTree::FolderMode::Default, tab_count));
+        EXPECT(!tree.has_folder(folder_id));
+        EXPECT(!tree.folder_of(root).has_value());
+        auto restored_children = tree.direct_children(root);
+        EXPECT_EQ(restored_children.size(), 2uz);
+        EXPECT_EQ(restored_children[0], child1);
+        EXPECT_EQ(restored_children[1], child2);
+        EXPECT_EQ(tree.parent_of(grandchild), child1);
+    }
+
+    // 3. Only tab inside an enclosing Desk folder reverts back into the enclosing folder without pruning it.
+    {
+        BlujayTabTree tree;
+        Array<void*, 1> outer_roots { root };
+        auto outer = tree.create_folder(MUST(String::from_utf8("Project"sv)), outer_roots);
+        auto title = MUST(String::from_utf8("Spec"sv));
+        auto sub = tree.convert_to_folder(root, title);
+        EXPECT_EQ(tree.parent_folder_of(sub), Optional<BlujayTabTree::DeskFolderId> { outer });
+        EXPECT(tree.direct_folder_root_tabs(outer).is_empty());
+
+        EXPECT(tree.revert_promoted_folder(sub, root, {}, nullptr, title, BlujayTabTree::FolderMode::Default, 1));
+        EXPECT(!tree.has_folder(sub));
+        EXPECT(tree.has_folder(outer));
+        EXPECT_EQ(tree.folder_of(root), Optional<BlujayTabTree::DeskFolderId> { outer });
+        EXPECT(tree.direct_child_folders(outer).is_empty());
+    }
+
+    // 4. Mid-level parent tab under another parent tab restores under its original parent tab.
+    {
+        BlujayTabTree tree;
+        tree.attach_child(root, outer_parent, BlujayTabTree::InsertPosition::Last);
+        tree.attach_child(child1, root, BlujayTabTree::InsertPosition::Last);
+        auto original_children = tree.direct_children(root);
+        auto title = MUST(String::from_utf8("Mid"sv));
+        auto folder_id = tree.convert_to_folder(root, title);
+        auto tab_count = tree.folder_tabs_leaves_first(folder_id).size();
+
+        EXPECT(tree.revert_promoted_folder(folder_id, root, original_children, outer_parent, title, BlujayTabTree::FolderMode::Default, tab_count));
+        EXPECT(!tree.has_folder(folder_id));
+        EXPECT_EQ(tree.parent_of(root), outer_parent);
+        EXPECT_EQ(tree.parent_of(child1), root);
+    }
+
+    // 5. Refuses to revert when modified: added peer tab, forked child tab, added subfolder, renamed, or mode changed.
+    auto make_promoted = [&](BlujayTabTree& tree) {
+        auto title = MUST(String::from_utf8("Docs"sv));
+        return tree.convert_to_folder(root, title);
+    };
+    auto title = MUST(String::from_utf8("Docs"sv));
+
+    // Added peer tab
+    {
+        BlujayTabTree tree;
+        auto folder_id = make_promoted(tree);
+        tree.add_to_folder(extra, folder_id);
+        EXPECT(!tree.revert_promoted_folder(folder_id, root, {}, nullptr, title, BlujayTabTree::FolderMode::Default, 1));
+        EXPECT(tree.has_folder(folder_id));
+    }
+    // Forked child tab under original root
+    {
+        BlujayTabTree tree;
+        auto folder_id = make_promoted(tree);
+        tree.attach_child(extra, root);
+        EXPECT(!tree.revert_promoted_folder(folder_id, root, {}, nullptr, title, BlujayTabTree::FolderMode::Default, 1));
+        EXPECT(tree.has_folder(folder_id));
+    }
+    // Added subfolder
+    {
+        BlujayTabTree tree;
+        auto folder_id = make_promoted(tree);
+        tree.create_empty_folder(MUST(String::from_utf8("Sub"sv)), BlujayTabTree::FolderMode::Default, {}, folder_id);
+        EXPECT(!tree.revert_promoted_folder(folder_id, root, {}, nullptr, title, BlujayTabTree::FolderMode::Default, 1));
+        EXPECT(tree.has_folder(folder_id));
+    }
+    // Renamed folder
+    {
+        BlujayTabTree tree;
+        auto folder_id = make_promoted(tree);
+        tree.rename_folder(folder_id, MUST(String::from_utf8("Renamed"sv)));
+        EXPECT(!tree.revert_promoted_folder(folder_id, root, {}, nullptr, title, BlujayTabTree::FolderMode::Default, 1));
+        EXPECT(tree.has_folder(folder_id));
+    }
+    // Changed folder mode
+    {
+        BlujayTabTree tree;
+        auto folder_id = make_promoted(tree);
+        tree.set_folder_mode(folder_id, BlujayTabTree::FolderMode::Private, MUST(String::from_utf8("priv-1"sv)));
+        EXPECT(!tree.revert_promoted_folder(folder_id, root, {}, nullptr, title, BlujayTabTree::FolderMode::Default, 1));
+        EXPECT(tree.has_folder(folder_id));
+    }
+}

@@ -277,7 +277,6 @@ public:
     void clear_middle_press();
 
     Function<void(QListWidgetItem&, QPoint)> on_item_clicked;
-    Function<void(QListWidgetItem&)> on_item_double_clicked;
     Function<void(QListWidgetItem&)> on_item_middle_clicked;
     Function<void(QListWidgetItem&, QPoint)> on_item_context_menu;
     Function<void(QPoint)> on_hover_moved;
@@ -292,7 +291,6 @@ protected:
     virtual void mouseMoveEvent(QMouseEvent*) override;
     virtual void leaveEvent(QEvent*) override;
     virtual void contextMenuEvent(QContextMenuEvent*) override;
-    virtual void mouseDoubleClickEvent(QMouseEvent*) override;
     virtual void startDrag(Qt::DropActions) override;
     virtual void dragEnterEvent(QDragEnterEvent*) override;
     virtual void dragMoveEvent(QDragMoveEvent*) override;

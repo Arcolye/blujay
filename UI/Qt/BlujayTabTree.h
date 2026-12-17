@@ -129,6 +129,9 @@ public:
     // Converts a tab (and its direct children, flattened 1 level) into a Desk folder. If the tab is already inside
     // a Desk folder, creates the new folder as a subfolder of that enclosing folder.
     DeskFolderId convert_to_folder(void* root, String title, FolderMode mode = FolderMode::Default, Optional<String> session_key = {});
+    // Reverts a folder created by convert_to_folder back to its original tab/branch if the folder is still untouched
+    // (same root_tabs, same total tab count, no subfolders, no new children under original_root, unchanged title and own mode).
+    bool revert_promoted_folder(DeskFolderId folder_id, void* original_root, ReadonlySpan<void*> original_direct_children, void* original_parent_tab, StringView expected_title, FolderMode expected_own_mode, size_t expected_tab_count);
     // Creates a new Desk folder populated with the given peer root tabs (optionally nested inside parent_folder_id).
     DeskFolderId create_folder(String title, ReadonlySpan<void*> initial_tabs, bool collapsed = false, FolderMode mode = FolderMode::Default, Optional<String> session_key = {}, Optional<DeskFolderId> parent_folder_id = {});
     // Creates a newly-named Desk folder with 0 initial tabs so the user can step into it and open the first tab directly.

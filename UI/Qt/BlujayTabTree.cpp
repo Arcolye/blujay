@@ -494,6 +494,45 @@ BlujayTabTree::DeskFolderId BlujayTabTree::convert_to_folder(void* root, String 
     return folder_id;
 }
 
+bool BlujayTabTree::revert_promoted_folder(DeskFolderId folder_id, void* original_root, ReadonlySpan<void*> original_direct_children, void* original_parent_tab, StringView expected_title, FolderMode expected_own_mode, size_t expected_tab_count)
+{
+    if (!original_root)
+        return false;
+
+    auto const* folder = find_folder(folder_id);
+    if (!folder)
+        return false;
+    if (!folder->child_folders.is_empty() || folder->title != expected_title || folder->mode != expected_own_mode)
+        return false;
+    if (has_children(original_root))
+        return false;
+    if (folder->root_tabs.size() != 1 + original_direct_children.size() || folder->root_tabs[0] != original_root)
+        return false;
+    for (size_t i = 0; i < original_direct_children.size(); ++i) {
+        if (folder->root_tabs[i + 1] != original_direct_children[i])
+            return false;
+    }
+    if (folder_tabs_leaves_first(folder_id).size() != expected_tab_count)
+        return false;
+
+    auto enclosing_folder = folder->parent_folder_id;
+    auto* folder_mut = find_folder_mut(folder_id);
+    for (auto* peer : folder_mut->root_tabs)
+        m_folder_of_root.remove(peer);
+    folder_mut->root_tabs.clear();
+    remove_folder_if_empty(folder_id, /*cascade_parents=*/false);
+
+    if (original_parent_tab && original_parent_tab != original_root && !is_ancestor(original_root, original_parent_tab))
+        attach_child(original_root, original_parent_tab, InsertPosition::Last);
+    else if (enclosing_folder.has_value() && has_folder(*enclosing_folder))
+        add_to_folder(original_root, *enclosing_folder, InsertPosition::First);
+
+    for (auto* child : original_direct_children)
+        attach_child(child, original_root, InsertPosition::Last);
+
+    return true;
+}
+
 BlujayTabTree::DeskFolderId BlujayTabTree::create_empty_folder(String title, FolderMode mode, Optional<String> session_key, Optional<DeskFolderId> parent_folder_id)
 {
     if (parent_folder_id.has_value() && !has_folder(*parent_folder_id))

@@ -108,11 +108,14 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
         connect(menu->addAction(tr("Edit Address")), &QAction::triggered, this, [this] { start_editing(Mode::CurrentTab, true); });
         connect(menu->addAction(tr("Rename Tab…")), &QAction::triggered, this, [this] { rename_selected_item(); });
 
-        if (!m_task_scope_folder_id.has_value()) {
-            connect(menu->addAction(has_children ? tr("Step Into Branch") : tr("Move Into Desk Folder")), &QAction::triggered, this, [this] {
-                step_into_selected_task();
-            });
-        }
+        auto enclosing_folder = m_tab_tree.folder_of(tab);
+        auto promote_label = enclosing_folder.has_value()
+            ? (has_children ? tr("Move Branch Into Subfolder") : tr("Move Into Subfolder"))
+            : (has_children ? tr("Move Branch Into Desk Folder") : tr("Move Into Desk Folder"));
+        connect(menu->addAction(promote_label), &QAction::triggered, this, [this, tab_ptr = QPointer<Tab>(tab)] {
+            if (tab_ptr && is_live_desk_tab(tab_ptr))
+                promote_tab_to_folder(tab_ptr, false);
+        });
         if (has_children) {
             connect(menu->addAction(is_collapsed ? tr("Expand Children") : tr("Collapse Children")), &QAction::triggered, this, [this] {
                 toggle_collapse_selected();

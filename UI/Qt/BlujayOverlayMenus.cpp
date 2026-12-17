@@ -13,7 +13,6 @@
 #include <UI/Qt/WebContentView.h>
 
 #include <QAction>
-#include <QLineEdit>
 #include <QListWidgetItem>
 #include <QMenu>
 #include <QPalette>
@@ -264,11 +263,7 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
             toggle_collapse_selected();
         });
         connect(menu->addAction(tr("New Subfolder…")), &QAction::triggered, this, [this, folder_id] {
-            m_inline_edit_desk_parent_folder_id.clear();
-            m_inline_edit_parent_folder_id = folder_id;
-            set_inline_edit_mode(BlujayTabTree::FolderMode::Default);
-            m_inline_edit->setPlaceholderText(tr("Folder name (Tab to switch mode)"));
-            start_inline_edit(InlineEditKind::NewShelfFolder, tr("New Shelf subfolder:"), {});
+            start_new_folder_edit(Pane::Shelf, {}, folder_id);
         });
         connect(menu->addAction(tr("Rename Folder…")), &QAction::triggered, this, [this] { rename_selected_item(); });
         menu->addSeparator();

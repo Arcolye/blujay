@@ -32,7 +32,6 @@
 class QKeyEvent;
 class QLabel;
 class QLineEdit;
-class QListWidgetItem;
 class QMenu;
 #if defined(AK_OS_MACOS)
 class QMouseEvent;
@@ -48,15 +47,11 @@ struct ContextMenuRequest;
 
 namespace Ladybird {
 
-class BlujayOverlayList;
 class BrowserWindow;
 struct BlujayBinding;
 struct BlujayMarkdownNode;
 struct BlujayMarkdownSection;
-class KeycapHintBar;
 class NativeTextEditingLineEdit;
-class OverlayRowDelegate;
-class PaneHeaderWidget;
 class Tab;
 
 // Covers the whole browser window while open. Hidden, it costs nothing: the page presents straight to the compositor.
@@ -307,6 +302,7 @@ private:
     BestFilterMatch rebuild_shelf_rows(bool is_switcher, bool is_filtering, QString const& filter, QSet<QString> const& open_urls, QSet<QString>& listed_urls);
     void note_tab_activated(Tab*);
     Vector<Tab*> tabs_by_recency();
+    Vector<void*> tabs_by_recency_raw();
     Vector<void*> all_window_tabs() const;
     Vector<BlujayTabTree::DeskEntry> ordered_desk_entries(bool include_tree, bool respect_collapsed = true);
     bool nested_tabs_enabled() const;
@@ -379,13 +375,15 @@ private:
     void set_shelf_item_mode(String const& item_id, BlujayTabTree::FolderMode, bool is_folder);
     void set_desk_folder_mode(BlujayTabTree::DeskFolderId, BlujayTabTree::FolderMode);
     void clear_session_site_data(WebView::IsPrivate, String const& session_key, QString const& toast_message);
+    void erase_urls_from_history(ReadonlySpan<URL::URL>);
+    void close_tabs_without_undo(ReadonlySpan<void*>);
     void close_tab_and_erase_history(Tab*);
     void close_desk_folder_and_erase_history(BlujayTabTree::DeskFolderId);
-    Tab* reopen_tab_in_session(Tab& source_tab, WebView::IsPrivate, Optional<String> session_key, bool erase_history);
+    Tab* reopen_tab_in_session(Tab& source_tab, WebView::IsPrivate, Optional<String> session_key, bool erase_history, bool replace_in_tree = false);
     WebView::Autocomplete& active_autocomplete();
     Tab* find_open_tab_with_url(URL::URL const&, WebView::IsPrivate, Optional<String> const& session_key, Optional<BlujayTabTree::DeskFolderId> scope_folder_id = {}) const;
     static BlujayTabTree::FolderMode mode_of_tab(Tab const*);
-    void start_new_folder_edit(Pane, Optional<BlujayTabTree::DeskFolderId> desk_parent_folder_id = {});
+    void start_new_folder_edit(Pane, Optional<BlujayTabTree::DeskFolderId> desk_parent_folder_id = {}, Optional<String> shelf_parent_folder_id = {});
     void update_inline_mode_chips();
     void set_inline_edit_mode(BlujayTabTree::FolderMode);
     void cycle_inline_edit_mode(int delta = 1);
@@ -405,6 +403,7 @@ private:
     void step_into_selected_task();
     void step_out_of_task();
     void step_out_to_folder(Optional<BlujayTabTree::DeskFolderId> target_scope);
+    Optional<String> add_tab_bookmark_to_shelf(Tab const&, Optional<String> const& target_folder_id, Optional<size_t> insert_index = {});
     void save_selected_to_shelf(bool whole_branch);
     void save_tab_to_shelf(Tab*, Optional<String> const& target_folder_id = {}, Optional<size_t> insert_index = {});
     void save_branch_to_shelf(Tab* root, Optional<String> const& target_folder_id = {}, Optional<size_t> insert_index = {});

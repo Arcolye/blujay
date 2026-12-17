@@ -185,16 +185,7 @@ void BlujayOverlay::close_desk_folder(BlujayTabTree::DeskFolderId folder_id)
 
     bool const is_private_folder = m_tab_tree.is_folder_private(folder_id);
     if (is_private_folder) {
-        Vector<QPointer<Tab>> leaves_first;
-        for (auto* raw_tab : m_tab_tree.folder_tabs_leaves_first(folder_id))
-            leaves_first.append(static_cast<Tab*>(raw_tab));
-        {
-            TemporaryChange suppress(m_suppress_single_tab_undo_capture, true);
-            for (auto const& target : leaves_first) {
-                if (target)
-                    close_tab(target);
-            }
-        }
+        close_tabs_without_undo(m_tab_tree.folder_tabs_leaves_first(folder_id));
         if (was_scoped_in_subtree && (!m_task_scope_folder_id.has_value() || !m_tab_tree.has_folder(*m_task_scope_folder_id)))
             set_task_scope_folder(parent_folder.has_value() && m_tab_tree.has_folder(*parent_folder) ? parent_folder : Optional<BlujayTabTree::DeskFolderId> {});
         show_toast(tr("Closed private folder"));
@@ -286,17 +277,7 @@ void BlujayOverlay::close_desk_folder(BlujayTabTree::DeskFolderId folder_id)
         });
     }
 
-    Vector<QPointer<Tab>> leaves_first;
-    for (auto* raw_tab : m_tab_tree.folder_tabs_leaves_first(folder_id))
-        leaves_first.append(static_cast<Tab*>(raw_tab));
-
-    {
-        TemporaryChange suppress(m_suppress_single_tab_undo_capture, true);
-        for (auto const& target : leaves_first) {
-            if (target)
-                close_tab(target);
-        }
-    }
+    close_tabs_without_undo(m_tab_tree.folder_tabs_leaves_first(folder_id));
 
     if (was_scoped_in_subtree && (!m_task_scope_folder_id.has_value() || !m_tab_tree.has_folder(*m_task_scope_folder_id)))
         set_task_scope_folder(surviving_parent.has_value() && m_tab_tree.has_folder(*surviving_parent) ? surviving_parent : Optional<BlujayTabTree::DeskFolderId> {});
@@ -408,16 +389,7 @@ void BlujayOverlay::close_selected_branch()
         return;
 
     if (root->is_private() == WebView::IsPrivate::Yes) {
-        Vector<QPointer<Tab>> targets;
-        for (auto* raw_tab : m_tab_tree.subtree_leaves_first(root))
-            targets.append(static_cast<Tab*>(raw_tab));
-        {
-            TemporaryChange suppress(m_suppress_single_tab_undo_capture, true);
-            for (auto const& target : targets) {
-                if (target)
-                    close_tab(target);
-            }
-        }
+        close_tabs_without_undo(m_tab_tree.subtree_leaves_first(root));
         show_toast(tr("Closed private tabs"));
         return;
     }
@@ -472,17 +444,7 @@ void BlujayOverlay::close_selected_branch()
         });
     }
 
-    Vector<QPointer<Tab>> targets;
-    for (auto* raw_tab : m_tab_tree.subtree_leaves_first(root))
-        targets.append(static_cast<Tab*>(raw_tab));
-
-    {
-        TemporaryChange suppress(m_suppress_single_tab_undo_capture, true);
-        for (auto const& target : targets) {
-            if (target)
-                close_tab(target);
-        }
-    }
+    close_tabs_without_undo(m_tab_tree.subtree_leaves_first(root));
 
     size_t closed_count = 0;
     for (auto const& ptr : ordered_pointers) {

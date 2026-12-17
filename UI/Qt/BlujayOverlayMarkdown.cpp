@@ -216,11 +216,7 @@ bool BlujayOverlay::try_import_pasted_markdown(QString const& raw_text, bool fro
 Vector<BlujayMarkdownNode> BlujayOverlay::collect_desk_markdown_nodes(Optional<BlujayTabTree::DeskFolderId> scope_folder_id)
 {
     auto live_tabs = all_window_tabs();
-    auto recent = tabs_by_recency();
-    Vector<void*> recent_raw;
-    recent_raw.ensure_capacity(recent.size());
-    for (auto* tab : recent)
-        recent_raw.append(tab);
+    auto recent_raw = tabs_by_recency_raw();
 
     auto entries = m_tab_tree.ordered_desk_entries(live_tabs, recent_raw, {
         .scope_folder_id = scope_folder_id,
@@ -296,11 +292,7 @@ void BlujayOverlay::copy_selected_as_markdown()
         nodes = collect_desk_markdown_nodes(folder_id);
     } else if (auto* tab = selected_tab()) {
         auto live_tabs = all_window_tabs();
-        auto recent = tabs_by_recency();
-        Vector<void*> recent_raw;
-        recent_raw.ensure_capacity(recent.size());
-        for (auto* t : recent)
-            recent_raw.append(t);
+        auto recent_raw = tabs_by_recency_raw();
 
         auto entries = m_tab_tree.ordered_entries(live_tabs, recent_raw, {
             .scope_root = tab,

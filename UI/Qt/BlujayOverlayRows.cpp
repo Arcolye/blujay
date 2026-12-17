@@ -180,6 +180,14 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         }
     };
 
+    auto connect_tab_refresh_signals = [&](Tab* tab) {
+        connect(tab, &Tab::title_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
+        connect(tab, &Tab::favicon_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
+        connect(tab, &Tab::audio_state_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
+        connect(tab, &Tab::capture_in_use_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
+        connect(tab, &Tab::loaded, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
+    };
+
     auto add_desk_folder_row = [&](BlujayTabTree::DeskFolderId folder_id, int depth, bool is_collapsed, bool show_effective_mode) -> int {
         auto folder_tabs = m_tab_tree.folder_tabs_preorder(folder_id, live_tabs);
         if (folder_tabs.is_empty())
@@ -197,11 +205,7 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
             auto* tab = static_cast<Tab*>(raw_tab);
             if (!tab)
                 continue;
-            connect(tab, &Tab::title_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
-            connect(tab, &Tab::favicon_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
-            connect(tab, &Tab::audio_state_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
-            connect(tab, &Tab::capture_in_use_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
-            connect(tab, &Tab::loaded, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
+            connect_tab_refresh_signals(tab);
 
             if (tab == m_tab_under_overlay)
                 contains_current = true;
@@ -242,11 +246,7 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
 
     auto add_tab_row = [&](BlujayTabTree::DeskEntry const& entry) -> int {
         auto* tab = static_cast<Tab*>(entry.tab);
-        connect(tab, &Tab::title_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
-        connect(tab, &Tab::favicon_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
-        connect(tab, &Tab::audio_state_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
-        connect(tab, &Tab::capture_in_use_changed, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
-        connect(tab, &Tab::loaded, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
+        connect_tab_refresh_signals(tab);
 
         auto display_title = display_title_for_tab(tab);
         auto url = qstring_from_ak_string(tab->url().serialize());

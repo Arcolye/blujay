@@ -1,0 +1,319 @@
+/*
+ * Blujay: custom widgets, row delegate, and drag-and-drop list for the overlay.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include <AK/Function.h>
+#include <AK/String.h>
+#include <AK/Types.h>
+#include <AK/Vector.h>
+#include <AK/kmalloc.h>
+#include <UI/Qt/BlujayTabTree.h>
+#include <UI/Qt/BlujayTheme.h>
+#include <UI/Qt/NativeTextEditingLineEdit.h>
+
+#include <QColor>
+#include <QListWidget>
+#include <QPoint>
+#include <QRect>
+#include <QString>
+#include <QStyledItemDelegate>
+#include <QWidget>
+
+class QContextMenuEvent;
+class QDragEnterEvent;
+class QDragLeaveEvent;
+class QDragMoveEvent;
+class QDropEvent;
+class QEvent;
+class QFont;
+class QKeyEvent;
+class QListWidgetItem;
+class QMimeData;
+class QMouseEvent;
+class QPaintEvent;
+class QPainter;
+
+namespace Ladybird {
+
+enum class BlujayOverlayPane : u8 {
+    Desk,
+    Shelf,
+};
+
+enum class BlujayOverlayRowKind : u8 {
+    Go = 0,
+    OpenTab = 1,
+    Bookmark = 2,
+    History = 3,
+    ShelfFolder = 4,
+    DeskFolder = 5,
+    SearchSuggestion = 6,
+};
+
+enum class BlujayOverlayDropPlacement : u8 {
+    Above,
+    Onto,
+    Below,
+};
+
+inline constexpr int ROW_KIND_ROLE = Qt::UserRole;
+inline constexpr int ROW_URL_ROLE = Qt::UserRole + 1;
+inline constexpr int ROW_TAB_PTR_ROLE = Qt::UserRole + 2;
+inline constexpr int ROW_DEPTH_ROLE = Qt::UserRole + 3;
+inline constexpr int ROW_IS_HEADER_ROLE = Qt::UserRole + 4;
+inline constexpr int ROW_HEADER_COUNT_ROLE = Qt::UserRole + 5;
+inline constexpr int ROW_TITLE_ROLE = Qt::UserRole + 6;
+inline constexpr int ROW_PARENT_PREFIX_ROLE = Qt::UserRole + 7;
+inline constexpr int ROW_NUMBER_ROLE = Qt::UserRole + 8;
+inline constexpr int ROW_IS_CURRENT_ROLE = Qt::UserRole + 9;
+inline constexpr int ROW_AUDIO_ROLE = Qt::UserRole + 10;
+inline constexpr int ROW_IS_EMPTY_STATE_ROLE = Qt::UserRole + 11;
+inline constexpr int ROW_IS_FADED_ROLE = Qt::UserRole + 12;
+inline constexpr int ROW_MIC_ACTIVE_ROLE = Qt::UserRole + 14;
+inline constexpr int ROW_DESCENDANT_COUNT_ROLE = Qt::UserRole + 15;
+inline constexpr int ROW_IS_COLLAPSED_ROLE = Qt::UserRole + 16;
+inline constexpr int ROW_SHELF_ID_ROLE = Qt::UserRole + 17;
+inline constexpr int ROW_SHELF_PARENT_ID_ROLE = Qt::UserRole + 18;
+inline constexpr int ROW_SHELF_SIBLING_INDEX_ROLE = Qt::UserRole + 19;
+inline constexpr int ROW_IS_LIVE_ON_DESK_ROLE = Qt::UserRole + 20;
+inline constexpr int ROW_DESK_FOLDER_ID_ROLE = Qt::UserRole + 21;
+inline constexpr int ROW_IS_VERBATIM_SEARCH_ROLE = Qt::UserRole + 22;
+inline constexpr int ROW_SESSION_MODE_ROLE = Qt::UserRole + 23;
+inline constexpr int ROW_IN_OTHER_WINDOW_ROLE = Qt::UserRole + 24;
+
+inline constexpr int AUDIO_STATE_NONE = 0;
+inline constexpr int AUDIO_STATE_PLAYING = 1;
+inline constexpr int AUDIO_STATE_MUTED = 2;
+
+inline constexpr int TREE_INDENT_PX = 20;
+inline constexpr int MAX_VISUAL_TREE_DEPTH = 4;
+inline constexpr int LEFT_NUMBER_GUTTER_PX = 32;
+inline constexpr int DESK_LEFT_GUTTER_PX = 4;
+inline constexpr int CHEVRON_HIT_WIDTH_PX = 22;
+
+inline QColor blujay_with_alpha(QColor color, qreal alpha)
+{
+    color.setAlphaF(alpha);
+    return color;
+}
+
+struct KeycapHint {
+    QString key;
+    QString label;
+};
+
+// URL bar line edit that lets Blujay intercept pasted Markdown or multi-URL text to import tabs onto the Desk.
+class BlujayLocationEdit final : public NativeTextEditingLineEdit {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    explicit BlujayLocationEdit(QWidget* parent = nullptr);
+
+    Function<bool(QString const&)> on_paste;
+
+protected:
+    virtual void keyPressEvent(QKeyEvent*) override;
+    virtual void contextMenuEvent(QContextMenuEvent*) override;
+};
+
+// Draws miniature rounded keyboard keycap chips beside short action labels in the overlay footer.
+class KeycapHintBar final : public QWidget {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    explicit KeycapHintBar(QWidget* parent = nullptr);
+
+    void set_hints(Vector<KeycapHint>);
+    void set_colors(BlujayOverlayColors const&);
+
+protected:
+    virtual void paintEvent(QPaintEvent*) override;
+
+private:
+    Vector<KeycapHint> m_hints;
+    BlujayOverlayColors m_colors;
+};
+
+// Column header for Desk and Shelf panes: tracked title (or interactive Desk folder breadcrumb),
+// right-aligned ghost action (+ Folder), and a unified full-width baseline with an active accent bar.
+class PaneHeaderWidget final : public QWidget {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    explicit PaneHeaderWidget(QString title, int left_inset, QWidget* parent = nullptr);
+
+    struct ScopeCrumb {
+        BlujayTabTree::DeskFolderId folder_id { 0 };
+        QString title;
+    };
+
+    Function<void()> on_clicked;
+    Function<void()> on_back_clicked;
+    Function<void(BlujayTabTree::DeskFolderId)> on_ancestor_clicked;
+    Function<void()> on_scope_clicked;
+    Function<void()> on_action_clicked;
+    Function<void(QPoint)> on_context_menu;
+
+    void set_active(bool active);
+    void set_scope_path(Vector<ScopeCrumb> path);
+    void set_scope_mode(BlujayTabTree::FolderMode mode);
+    void set_editing_scope(bool editing);
+    void set_action(QString const& label, QString const& tooltip);
+    void set_colors(BlujayOverlayColors const&);
+    QRect scope_edit_rect() const;
+
+protected:
+    virtual void mouseMoveEvent(QMouseEvent*) override;
+    virtual void leaveEvent(QEvent*) override;
+    virtual void mousePressEvent(QMouseEvent*) override;
+    virtual void contextMenuEvent(QContextMenuEvent*) override;
+    virtual void paintEvent(QPaintEvent*) override;
+
+private:
+    enum class HitRegion : u8 {
+        None,
+        Header,
+        Back,
+        Ancestor,
+        Scope,
+        Action,
+    };
+
+    struct AncestorLayout {
+        BlujayTabTree::DeskFolderId folder_id { 0 };
+        QString label;
+        QString tooltip;
+        QRect rect;
+    };
+
+    struct Layout {
+        QRect band;
+        QRect title_rect;
+        QRect back_rect;
+        Vector<int> separator_xs;
+        Vector<AncestorLayout> ancestors;
+        QRect scope_rect;
+        int scope_text_left { 0 };
+        QRect mode_pill_rect;
+        QRect action_rect;
+    };
+
+    QFont make_title_font() const;
+    QFont make_ancestor_font() const;
+    QFont make_scope_font() const;
+    QFont make_action_font() const;
+    QFont make_pill_font() const;
+    Layout compute_layout() const;
+    HitRegion hit_test(QPoint const& pos, int& out_ancestor_index) const;
+    void update_tooltip_for(HitRegion, int ancestor_index);
+
+    QString m_title;
+    Vector<ScopeCrumb> m_scope_path;
+    QString m_action_label;
+    QString m_action_tooltip;
+    int m_left_inset { 0 };
+    bool m_active { false };
+    bool m_editing_scope { false };
+    BlujayTabTree::FolderMode m_scope_mode { BlujayTabTree::FolderMode::Default };
+    HitRegion m_hovered_region { HitRegion::None };
+    int m_hovered_ancestor_index { -1 };
+    BlujayOverlayColors m_colors;
+};
+
+// Custom-paints section headers, nested tree connectors, collapsible chevrons, faded states, live badges,
+// favicon badges, title typography, and Shelf 1-9 shortcut keycaps.
+class OverlayRowDelegate final : public QStyledItemDelegate {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    explicit OverlayRowDelegate(int left_gutter, QObject* parent = nullptr);
+
+    void set_colors(BlujayOverlayColors const& colors) { m_colors = colors; }
+    void set_active_pane(bool active) { m_is_active_pane = active; }
+    void set_filtering(bool filtering) { m_is_filtering = filtering; }
+    void set_editing_row(int row) { m_editing_row = row; }
+    void set_show_hover_close(bool show) { m_show_hover_close = show; }
+    void set_hovered_pos(QPoint pos) { m_hovered_pos = pos; }
+    int left_gutter() const { return m_left_gutter; }
+
+    bool row_has_hover_close(QModelIndex const& index) const;
+    QRect close_button_rect_for(QRect const& item_rect) const;
+    static bool row_has_chevron(QModelIndex const& index);
+    QRect chevron_rect_for(QRect const& item_rect, int depth) const;
+    QRect title_rect_for(QRect const& item_rect, QModelIndex const& index) const;
+
+    virtual QSize sizeHint(QStyleOptionViewItem const&, QModelIndex const& index) const override;
+    virtual void paint(QPainter*, QStyleOptionViewItem const&, QModelIndex const&) const override;
+
+private:
+    void paint_header(QPainter&, QStyleOptionViewItem const&, QModelIndex const&) const;
+    void paint_empty_state(QPainter&, QStyleOptionViewItem const&, QModelIndex const&) const;
+    void paint_item(QPainter&, QStyleOptionViewItem const&, QModelIndex const&) const;
+
+    int m_left_gutter { 0 };
+    int m_editing_row { -1 };
+    bool m_is_active_pane { true };
+    bool m_is_filtering { false };
+    bool m_show_hover_close { false };
+    QPoint m_hovered_pos { -1, -1 };
+    BlujayOverlayColors m_colors;
+};
+
+// Custom QListWidget supporting crisp drag-and-drop across Desk & Shelf with themed insertion lines and folder drop rings.
+class BlujayOverlayList final : public QListWidget {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    using DropZone = BlujayOverlayDropPlacement;
+
+    explicit BlujayOverlayList(BlujayOverlayPane pane, QWidget* parent = nullptr);
+
+    void set_colors(BlujayOverlayColors const&);
+    void set_drag_drop_enabled(bool enabled);
+    void clear_middle_press();
+
+    Function<void(QListWidgetItem&, QPoint)> on_item_clicked;
+    Function<void(QListWidgetItem&)> on_item_double_clicked;
+    Function<void(QListWidgetItem&)> on_item_middle_clicked;
+    Function<void(QListWidgetItem&, QPoint)> on_item_context_menu;
+    Function<void(QPoint)> on_hover_moved;
+    Function<void()> on_empty_clicked;
+    Function<void(quintptr dragged_tab_ptr, QListWidgetItem* target, DropZone)> on_desk_drop;
+    Function<void(BlujayTabTree::DeskFolderId dragged_folder_id, QListWidgetItem* target, DropZone)> on_desk_folder_drop;
+    Function<void(String const& dragged_shelf_id, QListWidgetItem* target, DropZone)> on_shelf_drop;
+
+protected:
+    virtual void mousePressEvent(QMouseEvent*) override;
+    virtual void mouseReleaseEvent(QMouseEvent*) override;
+    virtual void mouseMoveEvent(QMouseEvent*) override;
+    virtual void leaveEvent(QEvent*) override;
+    virtual void contextMenuEvent(QContextMenuEvent*) override;
+    virtual void mouseDoubleClickEvent(QMouseEvent*) override;
+    virtual void startDrag(Qt::DropActions) override;
+    virtual void dragEnterEvent(QDragEnterEvent*) override;
+    virtual void dragMoveEvent(QDragMoveEvent*) override;
+    virtual void dragLeaveEvent(QDragLeaveEvent*) override;
+    virtual void dropEvent(QDropEvent*) override;
+    virtual void paintEvent(QPaintEvent*) override;
+
+private:
+    bool can_accept_mime(QMimeData const*) const;
+    void update_drop_target(QPoint pos, QMimeData const*);
+    void clear_drop_indicator();
+
+    BlujayOverlayPane m_pane;
+    BlujayOverlayColors m_colors;
+    bool m_drag_drop_enabled { true };
+    bool m_did_drag { false };
+    QPoint m_left_press_pos;
+    int m_middle_pressed_row { -1 };
+    bool m_has_drop_target { false };
+    int m_drop_row { -1 };
+    DropZone m_drop_zone { DropZone::Below };
+};
+
+}

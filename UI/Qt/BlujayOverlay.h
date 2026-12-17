@@ -18,8 +18,10 @@
 #include <LibWebView/SessionHistory.h>
 #include <LibWebView/Settings.h>
 #include <UI/Qt/BlujayBackdrop.h>
+#include <UI/Qt/BlujayOverlayWidgets.h>
 #include <UI/Qt/BlujayTabTree.h>
 #include <UI/Qt/BlujayTheme.h>
+#include <UI/Qt/BlujayToast.h>
 #include <UI/Qt/BookmarkStore.h>
 
 #include <QIcon>
@@ -82,10 +84,7 @@ public:
         Address,
     };
 
-    enum class Pane : u8 {
-        Desk,
-        Shelf,
-    };
+    using Pane = BlujayOverlayPane;
 
     void open(Mode = Mode::CurrentTab, Focus = Focus::Commands);
     // Opens the switcher, or moves through it while it is open. 1 is Ctrl+Tab, -1 is Ctrl+Shift+Tab.
@@ -146,15 +145,7 @@ protected:
     virtual void paintEvent(QPaintEvent*) override;
 
 private:
-    enum class RowKind : u8 {
-        Go = 0,
-        OpenTab = 1,
-        Bookmark = 2,
-        History = 3,
-        ShelfFolder = 4,
-        DeskFolder = 5,
-        SearchSuggestion = 6,
-    };
+    using RowKind = BlujayOverlayRowKind;
 
     enum class InlineEditKind : u8 {
         None,
@@ -165,10 +156,11 @@ private:
         RenameDeskFolder,
     };
 
-    enum class DropPlacement : u8 {
-        Above,
-        Onto,
-        Below,
+    using DropPlacement = BlujayOverlayDropPlacement;
+
+    struct ShelfDropTarget {
+        Optional<String> folder_id;
+        Optional<size_t> insert_index;
     };
 
     // A page from the browsing history that matches what is typed, as Ladybird's own address bar ranks them.
@@ -320,8 +312,13 @@ private:
     void apply_theme();
     void update_hint();
 
+    static bool is_blank_url(URL::URL const&);
+    void update_location_placeholder();
     void select_row(BlujayOverlayList*, int row);
     void select_row(int row);
+    bool select_desk_tab(Tab const*);
+    bool select_desk_folder(BlujayTabTree::DeskFolderId);
+    bool select_shelf_item(QString const& shelf_id);
     void move_selection(int delta);
     void sync_location_to_selection();
     void activate_selected_row(bool in_new_tab);
@@ -393,6 +390,7 @@ private:
     void commit_inline_edit();
     void cancel_inline_edit();
 
+    ShelfDropTarget resolve_shelf_drop_target(QListWidgetItem* target_item, DropPlacement) const;
     void handle_desk_drop_on_desk(quintptr dragged_tab_ptr, QListWidgetItem* target_item, DropPlacement);
     void handle_desk_folder_drop_on_desk(BlujayTabTree::DeskFolderId, QListWidgetItem* target_item, DropPlacement);
     void handle_desk_drop_on_shelf(quintptr dragged_tab_ptr, QListWidgetItem* target_item, DropPlacement);
@@ -407,6 +405,9 @@ private:
     void save_markdown_to_file();
     Vector<BlujayMarkdownNode> collect_desk_markdown_nodes(Optional<BlujayTabTree::DeskFolderId> scope_folder_id = {});
     Vector<BlujayMarkdownSection> build_markdown_export_sections();
+    void finish_removing_tab_from_desk(Tab&);
+    Optional<WebView::SessionHistorySnapshot> capture_tab_history_for_undo(Tab const&) const;
+    Optional<size_t> capture_dissolving_ancestors_for_undo(UndoClosedTabs&, Optional<BlujayTabTree::DeskFolderId> start_folder, size_t closing_tab_count, Vector<void*> const& live_tabs) const;
     void close_tab(Tab*);
     void close_desk_folder(BlujayTabTree::DeskFolderId);
     void push_undo_entry(UndoEntry);
@@ -525,12 +526,7 @@ private:
     Vector<HistoryRow> m_history;
     Vector<QString> m_search_suggestions;
 
-    // The toast shows as an image on the page's own surface where it can, which costs the page nothing, and as a
-    // widget over the page otherwise.
-    QPointer<Tab> m_toast_tab;
-    bool m_toast_is_on_page { false };
-    QLabel* m_toast_label { nullptr };
-    QTimer* m_toast_timer { nullptr };
+    BlujayToast m_toast;
 
     BlujayBackdrop m_backdrop;
 

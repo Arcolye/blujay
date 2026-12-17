@@ -37,6 +37,11 @@ struct BlujayOverlayColors {
     bool operator==(BlujayOverlayColors const&) const = default;
 };
 
+inline QString blujay_qss_color(QColor const& color)
+{
+    return QStringLiteral("rgba(%1, %2, %3, %4)").arg(color.red()).arg(color.green()).arg(color.blue()).arg(color.alpha());
+}
+
 struct OmarchyThemeColors {
     bool is_dark { true };
     QColor accent;

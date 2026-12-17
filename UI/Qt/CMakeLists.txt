@@ -25,9 +25,15 @@ add_library(ladybird_impl STATIC
     BlujayKeymap.cpp
     BlujayMarkdown.cpp
     BlujayOverlay.cpp
+    BlujayOverlayMarkdown.cpp
+    BlujayOverlayMenus.cpp
+    BlujayOverlayRows.cpp
+    BlujayOverlayUndo.cpp
+    BlujayOverlayWidgets.cpp
     BlujayShortcutsPage.cpp
     BlujayTabTree.cpp
     BlujayTheme.cpp
+    BlujayToast.cpp
     BookmarkStore.cpp
     BookmarkPopover.cpp
     Bookmarks.cpp

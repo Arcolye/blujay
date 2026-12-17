@@ -1,0 +1,1632 @@
+/*
+ * Blujay: custom widgets, row delegate, and drag-and-drop list for the overlay.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#include <UI/Qt/BlujayOverlayWidgets.h>
+#include <UI/Qt/StringUtils.h>
+
+#include <QAction>
+#include <QClipboard>
+#include <QContextMenuEvent>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QFontMetrics>
+#include <QGuiApplication>
+#include <QIcon>
+#include <QKeyEvent>
+#include <QKeySequence>
+#include <QMenu>
+#include <QMimeData>
+#include <QMouseEvent>
+#include <QPaintEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPen>
+#include <QPixmap>
+#include <cmath>
+
+namespace Ladybird {
+
+static auto const MIME_DESK_TAB = QStringLiteral("application/x-blujay-desk-tab");
+static auto const MIME_DESK_FOLDER = QStringLiteral("application/x-blujay-desk-folder");
+static auto const MIME_SHELF_ITEM = QStringLiteral("application/x-blujay-shelf-item");
+
+BlujayLocationEdit::BlujayLocationEdit(QWidget* parent)
+    : NativeTextEditingLineEdit(parent)
+{
+}
+
+void BlujayLocationEdit::keyPressEvent(QKeyEvent* event)
+{
+    if (event->matches(QKeySequence::Paste) && on_paste) {
+        if (auto text = QGuiApplication::clipboard()->text(); !text.isEmpty() && on_paste(text)) {
+            event->accept();
+            return;
+        }
+    }
+    NativeTextEditingLineEdit::keyPressEvent(event);
+}
+
+void BlujayLocationEdit::contextMenuEvent(QContextMenuEvent* event)
+{
+    auto* menu = createStandardContextMenu();
+    if (auto* paste_action = menu->findChild<QAction*>(QStringLiteral("edit-paste"), Qt::FindDirectChildrenOnly)) {
+        QObject::disconnect(paste_action, &QAction::triggered, this, nullptr);
+        connect(paste_action, &QAction::triggered, this, [this] {
+            if (on_paste) {
+                if (auto text = QGuiApplication::clipboard()->text(); !text.isEmpty() && on_paste(text))
+                    return;
+            }
+            paste();
+        });
+    }
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->popup(event->globalPos());
+}
+
+KeycapHintBar::KeycapHintBar(QWidget* parent)
+    : QWidget(parent)
+{
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setFixedHeight(26);
+}
+
+void KeycapHintBar::set_hints(Vector<KeycapHint> hints)
+{
+    m_hints = AK::move(hints);
+    update();
+}
+
+void KeycapHintBar::set_colors(BlujayOverlayColors const& colors)
+{
+    m_colors = colors;
+    update();
+}
+
+void KeycapHintBar::paintEvent(QPaintEvent*)
+{
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+
+    QFont key_font = font();
+    key_font.setPixelSize(11);
+    key_font.setWeight(QFont::DemiBold);
+    QFontMetrics key_metrics(key_font);
+
+    QFont label_font = font();
+    label_font.setPixelSize(12);
+    label_font.setWeight(QFont::Normal);
+    QFontMetrics label_metrics(label_font);
+
+    auto key_bg = blujay_with_alpha(m_colors.text, m_colors.is_dark ? 0.08 : 0.06);
+    auto key_border = blujay_with_alpha(m_colors.text, m_colors.is_dark ? 0.18 : 0.16);
+    auto key_text = blujay_with_alpha(m_colors.text, 0.88);
+    auto label_text = m_colors.muted_text;
+
+    int x = 0;
+    int const cy = height() / 2;
+    constexpr int key_height = 20;
+
+    for (auto const& hint : m_hints) {
+        int key_width = max(22, key_metrics.horizontalAdvance(hint.key) + 12);
+        int label_width = label_metrics.horizontalAdvance(hint.label);
+        int item_width = key_width + 6 + label_width;
+        if (x > 0 && x + item_width > width())
+            break;
+
+        QRectF cap_rect(x + 0.5, cy - key_height / 2.0 + 0.5, key_width - 1.0, key_height - 1.0);
+        painter.setPen(QPen(key_border, 1.0));
+        painter.setBrush(key_bg);
+        painter.drawRoundedRect(cap_rect, 5.0, 5.0);
+
+        painter.setFont(key_font);
+        painter.setPen(key_text);
+        painter.drawText(cap_rect, Qt::AlignCenter, hint.key);
+
+        painter.setFont(label_font);
+        painter.setPen(label_text);
+        painter.drawText(QRect(x + key_width + 6, 0, label_width + 2, height()), Qt::AlignVCenter | Qt::AlignLeft, hint.label);
+
+        x += item_width + 16;
+    }
+}
+
+PaneHeaderWidget::PaneHeaderWidget(QString title, int left_inset, QWidget* parent)
+    : QWidget(parent)
+    , m_title(title)
+    , m_left_inset(left_inset)
+{
+    setFixedHeight(36);
+    setMouseTracking(true);
+    setCursor(Qt::PointingHandCursor);
+}
+
+void PaneHeaderWidget::set_active(bool active)
+{
+    if (m_active == active)
+        return;
+    m_active = active;
+    update();
+}
+
+void PaneHeaderWidget::set_scope_path(Vector<ScopeCrumb> path)
+{
+    bool same = path.size() == m_scope_path.size();
+    if (same) {
+        for (size_t i = 0; i < path.size(); ++i) {
+            if (path[i].folder_id != m_scope_path[i].folder_id || path[i].title != m_scope_path[i].title) {
+                same = false;
+                break;
+            }
+        }
+    }
+    if (same)
+        return;
+    m_scope_path = AK::move(path);
+    m_hovered_ancestor_index = -1;
+    update();
+}
+
+void PaneHeaderWidget::set_scope_mode(BlujayTabTree::FolderMode mode)
+{
+    if (m_scope_mode == mode)
+        return;
+    m_scope_mode = mode;
+    update();
+}
+
+void PaneHeaderWidget::set_editing_scope(bool editing)
+{
+    if (m_editing_scope == editing)
+        return;
+    m_editing_scope = editing;
+    update();
+}
+
+void PaneHeaderWidget::set_action(QString const& label, QString const& tooltip)
+{
+    if (m_action_label == label && m_action_tooltip == tooltip)
+        return;
+    m_action_label = label;
+    m_action_tooltip = tooltip;
+    if (m_action_label.isEmpty() && m_hovered_region == HitRegion::Action) {
+        m_hovered_region = HitRegion::None;
+        setToolTip({});
+    }
+    update();
+}
+
+void PaneHeaderWidget::set_colors(BlujayOverlayColors const& colors)
+{
+    m_colors = colors;
+    update();
+}
+
+QRect PaneHeaderWidget::scope_edit_rect() const
+{
+    auto layout = compute_layout();
+    if (!layout.scope_rect.isValid())
+        return {};
+    int left = layout.scope_text_left - 4;
+    int right = layout.action_rect.isValid() ? layout.action_rect.left() - 10 : width() - 6;
+    int w = max(160, right - left);
+    return QRect(left, 4, w, height() - 10);
+}
+
+void PaneHeaderWidget::mouseMoveEvent(QMouseEvent* event)
+{
+    int ancestor_index = -1;
+    auto region = hit_test(event->pos(), ancestor_index);
+    if (region != m_hovered_region || ancestor_index != m_hovered_ancestor_index) {
+        m_hovered_region = region;
+        m_hovered_ancestor_index = ancestor_index;
+        update_tooltip_for(region, ancestor_index);
+        update();
+    }
+    QWidget::mouseMoveEvent(event);
+}
+
+void PaneHeaderWidget::leaveEvent(QEvent* event)
+{
+    if (m_hovered_region != HitRegion::None || m_hovered_ancestor_index >= 0) {
+        m_hovered_region = HitRegion::None;
+        m_hovered_ancestor_index = -1;
+        setToolTip({});
+        update();
+    }
+    QWidget::leaveEvent(event);
+}
+
+void PaneHeaderWidget::mousePressEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton) {
+        int ancestor_index = -1;
+        switch (hit_test(event->pos(), ancestor_index)) {
+        case HitRegion::Action:
+            if (on_action_clicked) {
+                on_action_clicked();
+                event->accept();
+                return;
+            }
+            break;
+        case HitRegion::Back:
+            if (on_back_clicked) {
+                on_back_clicked();
+                event->accept();
+                return;
+            }
+            break;
+        case HitRegion::Ancestor: {
+            auto layout = compute_layout();
+            if (ancestor_index >= 0 && static_cast<size_t>(ancestor_index) < layout.ancestors.size() && on_ancestor_clicked) {
+                on_ancestor_clicked(layout.ancestors[ancestor_index].folder_id);
+                event->accept();
+                return;
+            }
+            break;
+        }
+        case HitRegion::Scope:
+            if (on_scope_clicked) {
+                on_scope_clicked();
+                event->accept();
+                return;
+            }
+            break;
+        case HitRegion::Header:
+        case HitRegion::None:
+            if (on_clicked) {
+                on_clicked();
+                event->accept();
+                return;
+            }
+            break;
+        }
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void PaneHeaderWidget::contextMenuEvent(QContextMenuEvent* event)
+{
+    if (on_context_menu) {
+        on_context_menu(event->globalPos());
+        event->accept();
+        return;
+    }
+    QWidget::contextMenuEvent(event);
+}
+
+void PaneHeaderWidget::paintEvent(QPaintEvent*)
+{
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+
+    auto layout = compute_layout();
+    auto hover_fill = m_colors.hover;
+    hover_fill.setAlphaF(hover_fill.alphaF() * (m_colors.is_dark ? 0.78 : 0.88));
+
+    auto title_font = make_title_font();
+    auto upper = m_title.toUpper();
+
+    qreal accent_bar_left = m_left_inset;
+    qreal accent_bar_right = m_left_inset;
+
+    auto draw_separator = [&](int sep_x) {
+        QPointF sep(sep_x, layout.band.center().y() + 0.5);
+        painter.setPen(QPen(blujay_with_alpha(m_colors.guide, 0.72), 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawLine(QPointF(sep.x() - 1.8, sep.y() - 3.2), QPointF(sep.x() + 1.8, sep.y()));
+        painter.drawLine(QPointF(sep.x() + 1.8, sep.y()), QPointF(sep.x() - 1.8, sep.y() + 3.2));
+    };
+
+    if (m_scope_path.is_empty()) {
+        auto title_color = m_active
+            ? m_colors.accent
+            : (m_hovered_region == HitRegion::Header ? blujay_with_alpha(m_colors.text, 0.86) : m_colors.muted_text);
+        painter.setFont(title_font);
+        painter.setPen(title_color);
+        painter.drawText(layout.title_rect, Qt::AlignVCenter | Qt::AlignLeft, upper);
+        accent_bar_left = layout.title_rect.left();
+        accent_bar_right = layout.title_rect.right();
+    } else {
+        // Back breadcrumb: ‹ DESK
+        bool back_hovered = m_hovered_region == HitRegion::Back;
+        if (back_hovered) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(hover_fill);
+            painter.drawRoundedRect(layout.back_rect, 6.0, 6.0);
+        }
+        auto back_color = back_hovered ? m_colors.text : m_colors.muted_text;
+        QPointF back_chev(layout.back_rect.left() + 8.0, layout.back_rect.center().y() + 0.5);
+        painter.setPen(QPen(back_color, 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawLine(QPointF(back_chev.x() + 2.2, back_chev.y() - 3.6), QPointF(back_chev.x() - 1.8, back_chev.y()));
+        painter.drawLine(QPointF(back_chev.x() - 1.8, back_chev.y()), QPointF(back_chev.x() + 2.2, back_chev.y() + 3.6));
+
+        painter.setFont(title_font);
+        painter.setPen(back_color);
+        painter.drawText(layout.back_rect.adjusted(15, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft, upper);
+
+        for (int sep_x : layout.separator_xs)
+            draw_separator(sep_x);
+
+        // Ancestor folder crumbs (for nested Desk folders).
+        auto ancestor_font = make_ancestor_font();
+        QFontMetrics am(ancestor_font);
+        for (size_t i = 0; i < layout.ancestors.size(); ++i) {
+            auto const& crumb = layout.ancestors[i];
+            bool crumb_hovered = m_hovered_region == HitRegion::Ancestor && m_hovered_ancestor_index == static_cast<int>(i);
+            if (crumb_hovered) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(hover_fill);
+                painter.drawRoundedRect(crumb.rect, 6.0, 6.0);
+            }
+            painter.setFont(ancestor_font);
+            painter.setPen(crumb_hovered ? m_colors.text : m_colors.muted_text);
+            auto text_rect = crumb.rect.adjusted(6, 0, -6, 0);
+            auto elided = am.elidedText(crumb.label, Qt::ElideRight, max(0, text_rect.width()));
+            painter.drawText(text_rect, Qt::AlignVCenter | Qt::AlignLeft, elided);
+        }
+
+        // Scoped folder pill (click to rename in place).
+        if (layout.scope_rect.isValid()) {
+            bool scope_hovered = m_hovered_region == HitRegion::Scope && !m_editing_scope;
+            if (scope_hovered) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(hover_fill);
+                painter.drawRoundedRect(layout.scope_rect, 6.0, 6.0);
+            }
+
+            // Crisp mini vector folder glyph.
+            auto folder_color = m_active ? m_colors.accent : m_colors.muted_text;
+            qreal fx = layout.scope_rect.left() + 6.0;
+            qreal fy = layout.scope_rect.center().y();
+            QPainterPath folder;
+            folder.moveTo(fx, fy - 3.2);
+            folder.quadTo(fx, fy - 4.4, fx + 1.2, fy - 4.4);
+            folder.lineTo(fx + 4.4, fy - 4.4);
+            folder.lineTo(fx + 5.7, fy - 2.8);
+            folder.lineTo(fx + 10.8, fy - 2.8);
+            folder.quadTo(fx + 12.0, fy - 2.8, fx + 12.0, fy - 1.6);
+            folder.lineTo(fx + 12.0, fy + 3.4);
+            folder.quadTo(fx + 12.0, fy + 4.6, fx + 10.8, fy + 4.6);
+            folder.lineTo(fx + 1.2, fy + 4.6);
+            folder.quadTo(fx, fy + 4.6, fx, fy + 3.4);
+            folder.closeSubpath();
+            painter.setPen(QPen(folder_color, 1.25, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter.setBrush(blujay_with_alpha(folder_color, 0.16));
+            painter.drawPath(folder);
+
+            if (!m_editing_scope) {
+                auto scope_font = make_scope_font();
+                QFontMetrics sm(scope_font);
+                int text_right = layout.scope_rect.right() - (scope_hovered ? 20 : 6);
+                auto elided = sm.elidedText(m_scope_path.last().title, Qt::ElideRight, max(0, text_right - layout.scope_text_left));
+                painter.setFont(scope_font);
+                painter.setPen(m_active ? m_colors.text : m_colors.muted_text);
+                painter.drawText(QRect(layout.scope_text_left, layout.scope_rect.top(), max(0, text_right - layout.scope_text_left), layout.scope_rect.height()), Qt::AlignVCenter | Qt::AlignLeft, elided);
+
+                if (scope_hovered) {
+                    // Subtle vector edit pencil revealed on hover.
+                    qreal px = layout.scope_rect.right() - 12.5;
+                    qreal py = layout.scope_rect.center().y() + 0.5;
+                    painter.setPen(QPen(m_colors.muted_text, 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                    painter.drawLine(QPointF(px - 3.0, py + 3.0), QPointF(px + 2.8, py - 2.8));
+                    painter.drawLine(QPointF(px - 3.2, py + 3.2), QPointF(px - 1.2, py + 2.6));
+                }
+            }
+
+            accent_bar_left = layout.scope_rect.left() + 4.0;
+            accent_bar_right = layout.scope_rect.right() - 4.0;
+        }
+
+        if (m_scope_mode != BlujayTabTree::FolderMode::Default && !m_editing_scope && layout.mode_pill_rect.isValid()) {
+            auto pill_font = make_pill_font();
+            QRectF pill_rect(layout.mode_pill_rect);
+            bool is_private = m_scope_mode == BlujayTabTree::FolderMode::Private;
+            QColor pill_accent = is_private
+                ? m_colors.accent
+                : (m_colors.is_dark ? QColor(0x4f, 0xd1, 0xc5) : QColor(0x0d, 0x7a, 0x72));
+            painter.setPen(QPen(blujay_with_alpha(pill_accent, 0.50), 1.0));
+            painter.setBrush(blujay_with_alpha(pill_accent, m_colors.is_dark ? 0.22 : 0.14));
+            painter.drawRoundedRect(pill_rect, 9.5, 9.5);
+            painter.setFont(pill_font);
+            painter.setPen(is_private ? m_colors.text : pill_accent);
+            painter.drawText(pill_rect, Qt::AlignCenter, is_private ? tr("Private") : tr("Isolated"));
+        }
+    }
+
+    // Right-aligned quiet ghost action (+ Folder) integrated above the full-width baseline.
+    if (layout.action_rect.isValid()) {
+        bool action_hovered = m_hovered_region == HitRegion::Action;
+        if (action_hovered) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(hover_fill);
+            painter.drawRoundedRect(layout.action_rect, 6.5, 6.5);
+        }
+
+        auto plus_color = action_hovered
+            ? m_colors.accent
+            : (m_active ? blujay_with_alpha(m_colors.accent, 0.82) : blujay_with_alpha(m_colors.muted_text, 0.72));
+        QPointF plus_center(layout.action_rect.left() + 11.5, layout.action_rect.center().y() + 0.5);
+        painter.setPen(QPen(plus_color, 1.45, Qt::SolidLine, Qt::RoundCap));
+        painter.drawLine(QPointF(plus_center.x() - 3.5, plus_center.y()), QPointF(plus_center.x() + 3.5, plus_center.y()));
+        painter.drawLine(QPointF(plus_center.x(), plus_center.y() - 3.5), QPointF(plus_center.x(), plus_center.y() + 3.5));
+
+        auto action_font = make_action_font();
+        painter.setFont(action_font);
+        painter.setPen(action_hovered ? m_colors.text : blujay_with_alpha(m_colors.muted_text, m_active ? 0.90 : 0.75));
+        painter.drawText(layout.action_rect.adjusted(20, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft, m_action_label);
+    }
+
+    // Unified full-width baseline hairline spanning the exact column pill width.
+    qreal line_y = height() - 1.5;
+    qreal line_right = width() - 4.0;
+    qreal hairline_alpha = (!m_active && m_hovered_region == HitRegion::Header) ? 0.42 : 0.24;
+    painter.setPen(QPen(blujay_with_alpha(m_colors.guide, hairline_alpha), 1.0));
+    painter.drawLine(QPointF(m_left_inset, line_y), QPointF(line_right, line_y));
+
+    // Crisp 2px rounded accent indicator bar anchored cleanly beneath the active pane's title or scoped folder.
+    if (m_active && accent_bar_right > accent_bar_left) {
+        painter.setPen(QPen(m_colors.accent, 2.0, Qt::SolidLine, Qt::RoundCap));
+        painter.drawLine(QPointF(accent_bar_left, line_y), QPointF(min(line_right, accent_bar_right), line_y));
+    }
+}
+
+QFont PaneHeaderWidget::make_title_font() const
+{
+    QFont f = font();
+    f.setPixelSize(11);
+    f.setWeight(QFont::Bold);
+    f.setLetterSpacing(QFont::AbsoluteSpacing, 1.35);
+    return f;
+}
+
+QFont PaneHeaderWidget::make_ancestor_font() const
+{
+    QFont f = font();
+    f.setPixelSize(11);
+    f.setWeight(QFont::Medium);
+    return f;
+}
+
+QFont PaneHeaderWidget::make_scope_font() const
+{
+    QFont f = font();
+    f.setPixelSize(12);
+    f.setWeight(QFont::DemiBold);
+    return f;
+}
+
+QFont PaneHeaderWidget::make_action_font() const
+{
+    QFont f = font();
+    f.setPixelSize(11);
+    f.setWeight(QFont::DemiBold);
+    return f;
+}
+
+QFont PaneHeaderWidget::make_pill_font() const
+{
+    QFont f = font();
+    f.setPixelSize(10);
+    f.setWeight(QFont::DemiBold);
+    return f;
+}
+
+PaneHeaderWidget::Layout PaneHeaderWidget::compute_layout() const
+{
+    Layout l;
+    l.band = rect().adjusted(m_left_inset, 2, -4, -4);
+    int cy = l.band.center().y();
+
+    int right_limit = l.band.right();
+    if (!m_action_label.isEmpty()) {
+        QFontMetrics am(make_action_font());
+        int action_w = 20 + am.horizontalAdvance(m_action_label) + 9;
+        int action_h = 24;
+        l.action_rect = QRect(l.band.right() - action_w, cy - action_h / 2, action_w, action_h);
+        right_limit = l.action_rect.left() - 8;
+    }
+
+    QFontMetrics tm(make_title_font());
+    int title_w = tm.horizontalAdvance(m_title.toUpper());
+
+    if (m_scope_path.is_empty()) {
+        l.title_rect = QRect(l.band.left(), l.band.top(), min(title_w + 2, max(0, right_limit - l.band.left())), l.band.height());
+    } else {
+        int back_h = 24;
+        int back_w = 15 + title_w + 7;
+        l.back_rect = QRect(l.band.left() - 4, cy - back_h / 2, back_w, back_h);
+
+        int pill_w = 0;
+        int pill_gap = 0;
+        if (m_scope_mode != BlujayTabTree::FolderMode::Default && !m_editing_scope) {
+            QFontMetrics pm(make_pill_font());
+            auto label = m_scope_mode == BlujayTabTree::FolderMode::Private ? tr("Private") : tr("Isolated");
+            pill_w = pm.horizontalAdvance(label) + 14;
+            pill_gap = 6;
+        }
+
+        int cursor_x = l.back_rect.right();
+        constexpr int sep_span = 14;
+        constexpr int min_leaf_w = 96;
+        constexpr int max_ancestor_w = 108;
+
+        size_t ancestor_count = m_scope_path.size() > 1 ? m_scope_path.size() - 1 : 0;
+        if (ancestor_count > 0) {
+            QFontMetrics anc_m(make_ancestor_font());
+            int budget_for_ancestors = (right_limit - pill_w - pill_gap - min_leaf_w) - (cursor_x + sep_span);
+
+            // Try fitting all ancestors; if too tight, collapse earlier ancestors into a clickable "…" + immediate parent.
+            Vector<AncestorLayout> candidates;
+            int total_w = 0;
+            for (size_t i = 0; i < ancestor_count; ++i) {
+                int w = min(max_ancestor_w, anc_m.horizontalAdvance(m_scope_path[i].title) + 12);
+                candidates.append({
+                    .folder_id = m_scope_path[i].folder_id,
+                    .label = m_scope_path[i].title,
+                    .tooltip = tr("Step out to “%1”").arg(m_scope_path[i].title),
+                    .rect = QRect(0, 0, w, back_h),
+                });
+                total_w += w + sep_span;
+            }
+
+            if (total_w > budget_for_ancestors && ancestor_count > 1) {
+                candidates.clear();
+                int ellipsis_w = anc_m.horizontalAdvance(QStringLiteral("…")) + 12;
+                auto const& immediate_parent = m_scope_path[ancestor_count - 1];
+                auto const& earlier_ancestor = m_scope_path[ancestor_count - 2];
+                int parent_w = min(max_ancestor_w, anc_m.horizontalAdvance(immediate_parent.title) + 12);
+                if (ellipsis_w + sep_span + parent_w + sep_span <= budget_for_ancestors) {
+                    candidates.append({
+                        .folder_id = earlier_ancestor.folder_id,
+                        .label = QStringLiteral("…"),
+                        .tooltip = tr("Step out to “%1”").arg(earlier_ancestor.title),
+                        .rect = QRect(0, 0, ellipsis_w, back_h),
+                    });
+                    candidates.append({
+                        .folder_id = immediate_parent.folder_id,
+                        .label = immediate_parent.title,
+                        .tooltip = tr("Step out to “%1”").arg(immediate_parent.title),
+                        .rect = QRect(0, 0, parent_w, back_h),
+                    });
+                } else if (parent_w + sep_span <= budget_for_ancestors) {
+                    candidates.append({
+                        .folder_id = immediate_parent.folder_id,
+                        .label = immediate_parent.title,
+                        .tooltip = tr("Step out to “%1”").arg(immediate_parent.title),
+                        .rect = QRect(0, 0, parent_w, back_h),
+                    });
+                } else if (budget_for_ancestors > ellipsis_w + sep_span) {
+                    candidates.append({
+                        .folder_id = immediate_parent.folder_id,
+                        .label = QStringLiteral("…"),
+                        .tooltip = tr("Step out to “%1”").arg(immediate_parent.title),
+                        .rect = QRect(0, 0, ellipsis_w, back_h),
+                    });
+                }
+            } else if (total_w > budget_for_ancestors && ancestor_count == 1) {
+                int avail = budget_for_ancestors - sep_span;
+                if (avail >= 36)
+                    candidates[0].rect.setWidth(min(candidates[0].rect.width(), avail));
+                else
+                    candidates.clear();
+            }
+
+            for (auto& crumb : candidates) {
+                l.separator_xs.append(cursor_x + sep_span / 2);
+                cursor_x += sep_span;
+                crumb.rect = QRect(cursor_x, cy - back_h / 2, crumb.rect.width(), back_h);
+                cursor_x = crumb.rect.right();
+                l.ancestors.append(AK::move(crumb));
+            }
+        }
+
+        l.separator_xs.append(cursor_x + sep_span / 2);
+        int scope_left = cursor_x + sep_span;
+
+        int max_scope_w = right_limit - scope_left - pill_w - pill_gap;
+        if (max_scope_w > 32) {
+            QFontMetrics sm(make_scope_font());
+            int natural_w = 23 + sm.horizontalAdvance(m_scope_path.last().title) + 22;
+            int scope_w = min(natural_w, max_scope_w);
+            l.scope_rect = QRect(scope_left, cy - back_h / 2, scope_w, back_h);
+            l.scope_text_left = scope_left + 23;
+            if (pill_w > 0) {
+                int pill_h = 19;
+                l.mode_pill_rect = QRect(l.scope_rect.right() + pill_gap, cy - pill_h / 2, pill_w, pill_h);
+            }
+        }
+    }
+    return l;
+}
+
+PaneHeaderWidget::HitRegion PaneHeaderWidget::hit_test(QPoint const& pos, int& out_ancestor_index) const
+{
+    out_ancestor_index = -1;
+    auto layout = compute_layout();
+    if (layout.action_rect.isValid() && layout.action_rect.contains(pos))
+        return HitRegion::Action;
+    if (!m_scope_path.is_empty()) {
+        if (layout.back_rect.isValid() && layout.back_rect.contains(pos))
+            return HitRegion::Back;
+        for (size_t i = 0; i < layout.ancestors.size(); ++i) {
+            if (layout.ancestors[i].rect.contains(pos)) {
+                out_ancestor_index = static_cast<int>(i);
+                return HitRegion::Ancestor;
+            }
+        }
+        if (layout.scope_rect.isValid() && layout.scope_rect.contains(pos))
+            return HitRegion::Scope;
+    }
+    if (rect().contains(pos))
+        return HitRegion::Header;
+    return HitRegion::None;
+}
+
+void PaneHeaderWidget::update_tooltip_for(HitRegion region, int ancestor_index)
+{
+    switch (region) {
+    case HitRegion::Action:
+        setToolTip(m_action_tooltip);
+        break;
+    case HitRegion::Back:
+        setToolTip(m_scope_path.size() > 1 ? tr("Back to all Desk tabs") : tr("Back to all Desk tabs (← or Backspace)"));
+        break;
+    case HitRegion::Ancestor: {
+        auto layout = compute_layout();
+        if (ancestor_index >= 0 && static_cast<size_t>(ancestor_index) < layout.ancestors.size())
+            setToolTip(layout.ancestors[ancestor_index].tooltip);
+        break;
+    }
+    case HitRegion::Scope:
+        setToolTip(tr("Click to rename this Desk folder"));
+        break;
+    case HitRegion::Header:
+        setToolTip(m_active ? QString {} : tr("Switch to %1 (Tab)").arg(m_title));
+        break;
+    case HitRegion::None:
+        setToolTip({});
+        break;
+    }
+}
+
+static void draw_fallback_row_icon(QPainter& painter, QRectF const& icon_rect, BlujayOverlayRowKind row_kind, bool is_collapsed, QColor const& color)
+{
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    auto c = icon_rect.center();
+
+    if (row_kind == BlujayOverlayRowKind::Go) {
+        // Right arrow for "Go to..."
+        QPen pen(color, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(pen);
+        painter.drawLine(QPointF(c.x() - 5.0, c.y()), QPointF(c.x() + 4.5, c.y()));
+        painter.drawLine(QPointF(c.x() + 0.5, c.y() - 4.0), QPointF(c.x() + 4.5, c.y()));
+        painter.drawLine(QPointF(c.x() + 0.5, c.y() + 4.0), QPointF(c.x() + 4.5, c.y()));
+    } else if (row_kind == BlujayOverlayRowKind::ShelfFolder || row_kind == BlujayOverlayRowKind::DeskFolder) {
+        // Crisp vector folder icon (closed vs open).
+        QPainterPath folder;
+        qreal l = c.x() - 6.8;
+        qreal r = c.x() + 6.8;
+        qreal t = c.y() - 5.2;
+        qreal b = c.y() + 5.4;
+        folder.moveTo(l, t + 1.5);
+        folder.quadTo(l, t, l + 1.5, t);
+        folder.lineTo(l + 5.2, t);
+        folder.lineTo(l + 6.8, t + 2.0);
+        folder.lineTo(r - 1.5, t + 2.0);
+        folder.quadTo(r, t + 2.0, r, t + 3.5);
+        folder.lineTo(r, b - 1.5);
+        folder.quadTo(r, b, r - 1.5, b);
+        folder.lineTo(l + 1.5, b);
+        folder.quadTo(l, b, l, b - 1.5);
+        folder.closeSubpath();
+
+        painter.setPen(QPen(color, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setBrush(blujay_with_alpha(color, is_collapsed ? 0.24 : 0.12));
+        painter.drawPath(folder);
+        if (!is_collapsed) {
+            // Subtle open-flap line inside the folder when expanded.
+            painter.drawLine(QPointF(l + 1.2, t + 4.4), QPointF(r - 1.2, t + 4.4));
+        }
+    } else if (row_kind == BlujayOverlayRowKind::Bookmark) {
+        // Crisp 5-point star for saved Shelf favorites without a cached favicon.
+        QPainterPath star;
+        constexpr double outer_r = 6.0;
+        constexpr double inner_r = 2.6;
+        for (int i = 0; i < 10; ++i) {
+            double angle = -M_PI / 2.0 + i * (M_PI / 5.0);
+            double r = (i % 2 == 0) ? outer_r : inner_r;
+            QPointF pt(c.x() + std::cos(angle) * r, c.y() + std::sin(angle) * r);
+            if (i == 0)
+                star.moveTo(pt);
+            else
+                star.lineTo(pt);
+        }
+        star.closeSubpath();
+        painter.setPen(QPen(color, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setBrush(blujay_with_alpha(color, 0.18));
+        painter.drawPath(star);
+    } else if (row_kind == BlujayOverlayRowKind::History) {
+        // Minimal clock for history items.
+        QPen pen(color, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(c, 5.6, 5.6);
+        painter.drawLine(c, QPointF(c.x(), c.y() - 3.2));
+        painter.drawLine(c, QPointF(c.x() + 2.5, c.y() + 1.3));
+    } else if (row_kind == BlujayOverlayRowKind::SearchSuggestion) {
+        // Minimal magnifying glass for search suggestions.
+        QPen pen(color, 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(QPointF(c.x() - 1.2, c.y() - 1.2), 4.4, 4.4);
+        painter.drawLine(QPointF(c.x() + 2.0, c.y() + 2.0), QPointF(c.x() + 5.4, c.y() + 5.4));
+    } else {
+        // Minimal globe for tabs without a favicon.
+        QPen pen(color, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(c, 5.6, 5.6);
+        painter.drawEllipse(c, 2.6, 5.6);
+        painter.drawLine(QPointF(c.x() - 5.3, c.y()), QPointF(c.x() + 5.3, c.y()));
+    }
+
+    painter.restore();
+}
+
+static void draw_chevron(QPainter& painter, QPointF center, bool collapsed, QColor const& color)
+{
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    QPen pen(color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    painter.setPen(pen);
+    if (collapsed) {
+        // Right-pointing chevron ▸
+        painter.drawLine(QPointF(center.x() - 2.0, center.y() - 3.6), QPointF(center.x() + 2.2, center.y()));
+        painter.drawLine(QPointF(center.x() + 2.2, center.y()), QPointF(center.x() - 2.0, center.y() + 3.6));
+    } else {
+        // Down-pointing chevron ▾
+        painter.drawLine(QPointF(center.x() - 3.6, center.y() - 1.8), QPointF(center.x(), center.y() + 2.2));
+        painter.drawLine(QPointF(center.x(), center.y() + 2.2), QPointF(center.x() + 3.6, center.y() - 1.8));
+    }
+    painter.restore();
+}
+
+OverlayRowDelegate::OverlayRowDelegate(int left_gutter, QObject* parent)
+    : QStyledItemDelegate(parent)
+    , m_left_gutter(left_gutter)
+{
+}
+
+bool OverlayRowDelegate::row_has_hover_close(QModelIndex const& index) const
+{
+    auto kind = static_cast<BlujayOverlayRowKind>(index.data(ROW_KIND_ROLE).toInt());
+    return m_show_hover_close && kind == BlujayOverlayRowKind::OpenTab && index.row() != m_editing_row;
+}
+
+QRect OverlayRowDelegate::close_button_rect_for(QRect const& item_rect) const
+{
+    int pill_right = item_rect.right() - 4;
+    constexpr int button_size = 22;
+    int x = pill_right - 8 - button_size;
+    int y = item_rect.top() + (item_rect.height() - button_size) / 2;
+    return QRect(x, y, button_size, button_size);
+}
+
+bool OverlayRowDelegate::row_has_chevron(QModelIndex const& index)
+{
+    auto row_kind = static_cast<BlujayOverlayRowKind>(index.data(ROW_KIND_ROLE).toInt());
+    if (row_kind == BlujayOverlayRowKind::ShelfFolder || row_kind == BlujayOverlayRowKind::DeskFolder)
+        return true;
+    if (row_kind == BlujayOverlayRowKind::OpenTab && index.data(ROW_DESCENDANT_COUNT_ROLE).toInt() > 0)
+        return true;
+    return false;
+}
+
+QRect OverlayRowDelegate::chevron_rect_for(QRect const& item_rect, int depth) const
+{
+    int visual_depth = qMin(depth, MAX_VISUAL_TREE_DEPTH);
+    int indent = visual_depth * TREE_INDENT_PX;
+    int pill_left = item_rect.left() + m_left_gutter + indent;
+    return QRect(pill_left + 4, item_rect.top(), CHEVRON_HIT_WIDTH_PX, item_rect.height());
+}
+
+QRect OverlayRowDelegate::title_rect_for(QRect const& item_rect, QModelIndex const& index) const
+{
+    int visual_depth = qMin(index.data(ROW_DEPTH_ROLE).toInt(), MAX_VISUAL_TREE_DEPTH);
+    int indent = visual_depth * TREE_INDENT_PX;
+    int pill_left = item_rect.left() + m_left_gutter + indent;
+    int pill_right = item_rect.right() - 4;
+    int text_left = pill_left + 10 + (row_has_chevron(index) ? 16 : 0) + 24 + 6;
+    int top = item_rect.top() + 5;
+    int height = max(24, item_rect.height() - 10);
+    int width = max(80, pill_right - text_left - 6);
+    return QRect(text_left, top, width, height);
+}
+
+QSize OverlayRowDelegate::sizeHint(QStyleOptionViewItem const&, QModelIndex const& index) const
+{
+    if (index.data(ROW_IS_HEADER_ROLE).toBool())
+        return { 0, index.row() == 0 ? 28 : 34 };
+    if (index.data(ROW_IS_EMPTY_STATE_ROLE).toBool())
+        return { 0, 84 };
+    return { 0, 42 };
+}
+
+void OverlayRowDelegate::paint(QPainter* painter, QStyleOptionViewItem const& option, QModelIndex const& index) const
+{
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing);
+
+    if (index.data(ROW_IS_HEADER_ROLE).toBool()) {
+        paint_header(*painter, option, index);
+        painter->restore();
+        return;
+    }
+    if (index.data(ROW_IS_EMPTY_STATE_ROLE).toBool()) {
+        paint_empty_state(*painter, option, index);
+        painter->restore();
+        return;
+    }
+
+    paint_item(*painter, option, index);
+    painter->restore();
+}
+
+void OverlayRowDelegate::paint_header(QPainter& painter, QStyleOptionViewItem const& option, QModelIndex const& index) const
+{
+    auto title = index.data(Qt::DisplayRole).toString().toUpper();
+    auto count = index.data(ROW_HEADER_COUNT_ROLE).toInt();
+
+    QFont header_font = option.font;
+    header_font.setPixelSize(10);
+    header_font.setWeight(QFont::Bold);
+    header_font.setLetterSpacing(QFont::AbsoluteSpacing, 1.1);
+    QFontMetrics metrics(header_font);
+
+    int top_pad = index.row() == 0 ? 4 : 10;
+    QRect band = option.rect.adjusted(m_left_gutter + 4, top_pad, -8, -2);
+    int text_w = metrics.horizontalAdvance(title);
+
+    painter.setFont(header_font);
+    painter.setPen(m_colors.muted_text);
+    painter.drawText(QRect(band.left(), band.top(), text_w + 4, band.height()), Qt::AlignVCenter | Qt::AlignLeft, title);
+
+    int rule_left = band.left() + text_w + 8;
+    if (count > 0) {
+        auto count_text = QString::number(count);
+        QFont count_font = option.font;
+        count_font.setPixelSize(10);
+        count_font.setWeight(QFont::DemiBold);
+        QFontMetrics count_metrics(count_font);
+        int pill_w = max(18, count_metrics.horizontalAdvance(count_text) + 8);
+        int pill_h = 15;
+        QRectF pill_rect(rule_left, band.center().y() - pill_h / 2.0, pill_w, pill_h);
+
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(blujay_with_alpha(m_colors.text, m_colors.is_dark ? 0.08 : 0.07));
+        painter.drawRoundedRect(pill_rect, pill_h / 2.0, pill_h / 2.0);
+        painter.setFont(count_font);
+        painter.setPen(m_colors.muted_text);
+        painter.drawText(pill_rect, Qt::AlignCenter, count_text);
+        rule_left = static_cast<int>(pill_rect.right()) + 8;
+    }
+
+    if (rule_left < band.right()) {
+        painter.setPen(QPen(blujay_with_alpha(m_colors.guide, 0.22), 1.0));
+        qreal cy = band.center().y() + 0.5;
+        painter.drawLine(QPointF(rule_left, cy), QPointF(band.right(), cy));
+    }
+}
+
+void OverlayRowDelegate::paint_empty_state(QPainter& painter, QStyleOptionViewItem const& option, QModelIndex const& index) const
+{
+    QFont font = option.font;
+    font.setPixelSize(13);
+    painter.setFont(font);
+    painter.setPen(blujay_with_alpha(m_colors.muted_text, 0.85));
+    painter.drawText(option.rect.adjusted(16, 0, -16, 0), Qt::AlignCenter | Qt::TextWordWrap, index.data(Qt::DisplayRole).toString());
+}
+
+void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem const& option, QModelIndex const& index) const
+{
+    auto depth = index.data(ROW_DEPTH_ROLE).toInt();
+    auto visual_depth = qMin(depth, MAX_VISUAL_TREE_DEPTH);
+    auto indent = visual_depth * TREE_INDENT_PX;
+
+    bool const raw_selected = (option.state & QStyle::State_Selected) != 0;
+    bool const is_selected = raw_selected && m_is_active_pane;
+    bool const is_hovered = (option.state & QStyle::State_MouseOver) != 0;
+    bool const is_current = index.data(ROW_IS_CURRENT_ROLE).toBool();
+    bool const is_faded = index.data(ROW_IS_FADED_ROLE).toBool();
+    bool const mic_active = index.data(ROW_MIC_ACTIVE_ROLE).toBool();
+    bool const is_collapsed = index.data(ROW_IS_COLLAPSED_ROLE).toBool();
+    bool const is_live_on_desk = index.data(ROW_IS_LIVE_ON_DESK_ROLE).toBool();
+    bool const is_in_other_window = index.data(ROW_IN_OTHER_WINDOW_ROLE).toBool();
+    auto const session_mode = static_cast<BlujayTabTree::FolderMode>(index.data(ROW_SESSION_MODE_ROLE).toInt());
+    int const descendant_count = index.data(ROW_DESCENDANT_COUNT_ROLE).toInt();
+    int const audio_state = index.data(ROW_AUDIO_ROLE).toInt();
+    int const shortcut_number = index.data(ROW_NUMBER_ROLE).toInt();
+    auto const row_kind = static_cast<BlujayOverlayRowKind>(index.data(ROW_KIND_ROLE).toInt());
+    bool const has_chevron = row_has_chevron(index);
+
+    int const row_left = option.rect.left() + m_left_gutter;
+
+    // 1-9 shortcut keycap sits in the dedicated left gutter on the Shelf.
+    if (m_left_gutter >= LEFT_NUMBER_GUTTER_PX && shortcut_number >= 1 && shortcut_number <= 9) {
+        constexpr qreal cap_size = 21.0;
+        QRectF cap_rect(option.rect.left() + 4.0, option.rect.center().y() - cap_size / 2.0 + 0.5, cap_size, cap_size);
+        auto cap_bg = is_selected
+            ? blujay_with_alpha(m_colors.accent, 0.22)
+            : blujay_with_alpha(m_colors.text, m_colors.is_dark ? 0.07 : 0.05);
+        auto cap_border = is_selected
+            ? blujay_with_alpha(m_colors.accent, 0.65)
+            : blujay_with_alpha(m_colors.text, 0.16);
+        auto cap_fg = is_selected ? m_colors.accent : m_colors.muted_text;
+
+        QFont cap_font = option.font;
+        cap_font.setPixelSize(11);
+        cap_font.setWeight(QFont::DemiBold);
+        painter.setPen(QPen(cap_border, 1.0));
+        painter.setBrush(cap_bg);
+        painter.drawRoundedRect(cap_rect, 6.0, 6.0);
+        painter.setFont(cap_font);
+        painter.setPen(cap_fg);
+        painter.drawText(cap_rect, Qt::AlignCenter, QString::number(shortcut_number));
+    }
+
+    // Crisp straight vertical guide lines for nested child tabs and Shelf folder contents.
+    if (visual_depth > 0) {
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing, false);
+        painter.setPen(QPen(blujay_with_alpha(m_colors.guide, 0.42), 1));
+        for (int level = 1; level <= visual_depth; ++level) {
+            int x = row_left + (level - 1) * TREE_INDENT_PX + TREE_INDENT_PX / 2;
+            painter.drawLine(x, option.rect.top(), x, option.rect.bottom());
+        }
+        painter.restore();
+    }
+
+    QRectF pill(row_left + indent, option.rect.top() + 2.0, option.rect.right() - (row_left + indent) - 4.0, option.rect.height() - 4.0);
+    constexpr qreal pill_radius = 9.0;
+
+    bool const has_solid_selection = is_selected && !m_colors.selection_border.isValid();
+
+    if (is_selected) {
+        if (m_colors.selection_border.isValid()) {
+            painter.setPen(QPen(m_colors.selection_border, 1.0));
+            painter.setBrush(m_colors.selection);
+            painter.drawRoundedRect(pill.adjusted(0.5, 0.5, -0.5, -0.5), pill_radius, pill_radius);
+        } else {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(m_colors.selection);
+            painter.drawRoundedRect(pill, pill_radius, pill_radius);
+        }
+    } else if (is_hovered) {
+        painter.setPen(Qt::NoPen);
+        auto hover_fill = m_colors.hover;
+        hover_fill.setAlphaF(hover_fill.alphaF() * (m_colors.is_dark ? 0.72 : 0.85));
+        painter.setBrush(hover_fill);
+        painter.drawRoundedRect(pill, pill_radius, pill_radius);
+    } else if (is_current) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(blujay_with_alpha(m_colors.accent, m_colors.is_dark ? 0.11 : 0.09));
+        painter.drawRoundedRect(pill, pill_radius, pill_radius);
+    } else if ((row_kind == BlujayOverlayRowKind::OpenTab && is_collapsed && descendant_count > 0) || row_kind == BlujayOverlayRowKind::DeskFolder) {
+        // Subtle folder card tint for Desk folders and collapsed task clusters.
+        painter.setPen(QPen(blujay_with_alpha(m_colors.guide, row_kind == BlujayOverlayRowKind::DeskFolder ? 0.28 : 0.22), 1.0));
+        painter.setBrush(blujay_with_alpha(m_colors.text, m_colors.is_dark ? 0.04 : 0.032));
+        painter.drawRoundedRect(pill, pill_radius, pill_radius);
+    }
+
+    // Crisp vertical accent bar flush inside the left edge for displayed pages:
+    // solid for the page active in this window, dotted for a page displayed in another window.
+    if (is_current) {
+        QRectF bar(pill.left() + 4.0, pill.center().y() - 8.5, 3.0, 17.0);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(has_solid_selection ? m_colors.selection_text : m_colors.accent);
+        painter.drawRoundedRect(bar, 1.5, 1.5);
+    } else if (is_in_other_window) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(has_solid_selection ? blujay_with_alpha(m_colors.selection_text, 0.85) : blujay_with_alpha(m_colors.accent, 0.85));
+        qreal const cx = pill.left() + 5.5;
+        qreal const cy = pill.center().y();
+        constexpr qreal r = 1.5;
+        painter.drawEllipse(QPointF(cx, cy - 6.5), r, r);
+        painter.drawEllipse(QPointF(cx, cy), r, r);
+        painter.drawEllipse(QPointF(cx, cy + 6.5), r, r);
+    }
+
+    qreal const content_opacity = (is_faded && !is_selected) ? 0.54 : 1.0;
+
+    auto primary_color = is_selected ? m_colors.selection_text : blujay_with_alpha(m_colors.text, content_opacity);
+    auto secondary_color = is_selected ? blujay_with_alpha(m_colors.selection_text, 0.74) : blujay_with_alpha(m_colors.muted_text, is_faded ? 0.65 : 1.0);
+
+    qreal cursor_x = pill.left() + 10.0;
+
+    // Optional chevron for Shelf folders and Desk parent tabs with nested children.
+    if (has_chevron) {
+        QPointF chevron_center(cursor_x + 5.0, pill.center().y());
+        auto chevron_color = has_solid_selection ? m_colors.selection_text : (is_selected ? secondary_color : m_colors.muted_text);
+        draw_chevron(painter, chevron_center, is_collapsed, chevron_color);
+        cursor_x += 16.0;
+    }
+
+    // Icon badge container.
+    constexpr qreal badge_size = 24.0;
+    constexpr qreal badge_radius = 6.5;
+    QRectF badge_rect(cursor_x, pill.center().y() - badge_size / 2.0, badge_size, badge_size);
+    bool is_folder_row = row_kind == BlujayOverlayRowKind::ShelfFolder || row_kind == BlujayOverlayRowKind::DeskFolder;
+    auto badge_bg = has_solid_selection
+        ? blujay_with_alpha(m_colors.selection_text, 0.16)
+        : (is_folder_row
+                ? blujay_with_alpha(m_colors.accent, m_colors.is_dark ? (is_selected ? 0.22 : 0.14) : (is_selected ? 0.16 : 0.11))
+                : blujay_with_alpha(m_colors.text, m_colors.is_dark ? (is_selected ? 0.10 : 0.07) : (is_selected ? 0.06 : 0.05)));
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(badge_bg);
+    painter.drawRoundedRect(badge_rect, badge_radius, badge_radius);
+
+    painter.save();
+    if (is_faded && !is_selected)
+        painter.setOpacity(0.54);
+    auto icon = index.data(Qt::DecorationRole).value<QIcon>();
+    if (!icon.isNull() && !is_folder_row) {
+        QPainterPath badge_clip;
+        badge_clip.addRoundedRect(badge_rect, badge_radius, badge_radius);
+        painter.setClipPath(badge_clip);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        auto dpr = painter.device() ? painter.device()->devicePixelRatioF() : 1.0;
+        auto pixmap = icon.pixmap(QSize(qRound(badge_size), qRound(badge_size)), dpr, QIcon::Normal);
+        if (!pixmap.isNull()) {
+            auto target = badge_rect;
+            auto pw = static_cast<qreal>(pixmap.width());
+            auto ph = static_cast<qreal>(pixmap.height());
+            if (pw > 0.0 && ph > 0.0 && std::abs(pw - ph) > 0.5) {
+                auto scale = min(badge_rect.width() / pw, badge_rect.height() / ph);
+                QSizeF fitted(pw * scale, ph * scale);
+                target = QRectF(
+                    badge_rect.center().x() - fitted.width() / 2.0,
+                    badge_rect.center().y() - fitted.height() / 2.0,
+                    fitted.width(),
+                    fitted.height());
+            }
+            painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()));
+        }
+    } else {
+        bool is_verbatim_search = index.data(ROW_IS_VERBATIM_SEARCH_ROLE).toBool();
+        QColor private_accent = m_colors.is_dark ? QColor(0xb2, 0x8a, 0xff) : QColor(0x6d, 0x42, 0xc7);
+        QColor isolated_accent = m_colors.is_dark ? QColor(0x4f, 0xd1, 0xc5) : QColor(0x0d, 0x7a, 0x72);
+        auto glyph_color = has_solid_selection
+            ? m_colors.selection_text
+            : ((is_folder_row && session_mode == BlujayTabTree::FolderMode::Private) ? private_accent
+                  : ((is_folder_row && session_mode == BlujayTabTree::FolderMode::Isolated) ? isolated_accent
+                        : ((row_kind == BlujayOverlayRowKind::Go || is_verbatim_search || is_folder_row) ? m_colors.accent : (is_selected ? secondary_color : m_colors.muted_text))));
+        draw_fallback_row_icon(painter, badge_rect, row_kind, is_collapsed, glyph_color);
+    }
+    painter.restore();
+
+    // While this row is being renamed in place, let the floating QLineEdit own the label area cleanly.
+    if (index.row() == m_editing_row)
+        return;
+
+    // Right-aligned accessories (laid out right-to-left so text elides cleanly before touching them).
+    qreal right_edge = pill.right() - 10.0;
+
+    // Subtle close (×) button revealed on hover for Desk tab rows.
+    if (is_hovered && row_has_hover_close(index)) {
+        auto close_rect = QRectF(close_button_rect_for(option.rect));
+        bool close_hovered = m_hovered_pos.x() >= 0 && close_rect.contains(m_hovered_pos);
+        if (close_hovered) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(has_solid_selection
+                    ? blujay_with_alpha(m_colors.selection_text, 0.24)
+                    : blujay_with_alpha(m_colors.text, m_colors.is_dark ? 0.16 : 0.12));
+            painter.drawRoundedRect(close_rect, 6.0, 6.0);
+        }
+        auto x_color = has_solid_selection
+            ? (close_hovered ? m_colors.selection_text : blujay_with_alpha(m_colors.selection_text, 0.78))
+            : (close_hovered ? m_colors.text : secondary_color);
+        auto c = close_rect.center();
+        painter.setPen(QPen(x_color, 1.45, Qt::SolidLine, Qt::RoundCap));
+        painter.drawLine(QPointF(c.x() - 3.5, c.y() - 3.5), QPointF(c.x() + 3.5, c.y() + 3.5));
+        painter.drawLine(QPointF(c.x() + 3.5, c.y() - 3.5), QPointF(c.x() - 3.5, c.y() + 3.5));
+        right_edge = close_rect.left() - 6.0;
+    }
+
+    auto draw_pill = [&](QString const& text, QColor const& bg, QColor const& fg, QColor const& border = Qt::transparent, qreal min_w = 0.0, qreal radius = 6.0) {
+        QFont pill_font = option.font;
+        pill_font.setPixelSize(10);
+        pill_font.setWeight(QFont::DemiBold);
+        QFontMetrics fm(pill_font);
+        qreal w = max(min_w, static_cast<qreal>(fm.horizontalAdvance(text) + 12));
+        qreal h = 19.0;
+        QRectF r(right_edge - w, pill.center().y() - h / 2.0, w, h);
+
+        if (border.alpha() > 0)
+            painter.setPen(QPen(border, 1.0));
+        else
+            painter.setPen(Qt::NoPen);
+        painter.setBrush(bg);
+        painter.drawRoundedRect(r, radius, radius);
+
+        painter.setFont(pill_font);
+        painter.setPen(fg);
+        painter.drawText(r, Qt::AlignCenter, text);
+        right_edge = r.left() - 6.0;
+    };
+
+    // ↵ keycap on the selected row while filtering so the active Enter target is unmistakable across both panes.
+    if (is_selected && (m_is_filtering || row_kind == BlujayOverlayRowKind::Go)) {
+        auto cap_bg = has_solid_selection ? blujay_with_alpha(m_colors.selection_text, 0.16) : blujay_with_alpha(m_colors.accent, 0.14);
+        auto cap_border = has_solid_selection ? blujay_with_alpha(m_colors.selection_text, 0.34) : blujay_with_alpha(m_colors.accent, 0.35);
+        draw_pill(QStringLiteral("↵"), cap_bg, has_solid_selection ? m_colors.selection_text : m_colors.accent, cap_border, 22.0, 6.0);
+    }
+
+    auto draw_session_mode_pill = [&]() {
+        if (session_mode == BlujayTabTree::FolderMode::Default)
+            return;
+        bool is_private = session_mode == BlujayTabTree::FolderMode::Private;
+        QColor mode_accent = is_private
+            ? (m_colors.is_dark ? QColor(0xb2, 0x8a, 0xff) : QColor(0x6d, 0x42, 0xc7))
+            : (m_colors.is_dark ? QColor(0x4f, 0xd1, 0xc5) : QColor(0x0d, 0x7a, 0x72));
+        auto pill_bg = has_solid_selection
+            ? blujay_with_alpha(m_colors.selection_text, 0.20)
+            : blujay_with_alpha(mode_accent, m_colors.is_dark ? 0.22 : 0.13);
+        auto pill_fg = has_solid_selection ? m_colors.selection_text : mode_accent;
+        auto pill_border = has_solid_selection
+            ? blujay_with_alpha(m_colors.selection_text, 0.34)
+            : blujay_with_alpha(mode_accent, 0.42);
+        draw_pill(is_private ? QStringLiteral("Private") : QStringLiteral("Isolated"), pill_bg, pill_fg, pill_border, 0.0, 9.5);
+    };
+
+    // Shelf / Desk folder count pill (and Private / Isolated mode indicator pill).
+    if (is_folder_row) {
+        auto bg = has_solid_selection
+            ? blujay_with_alpha(m_colors.selection_text, 0.18)
+            : (row_kind == BlujayOverlayRowKind::DeskFolder && is_collapsed ? blujay_with_alpha(m_colors.accent, 0.15) : blujay_with_alpha(m_colors.text, is_selected ? 0.10 : 0.07));
+        auto fg = has_solid_selection ? m_colors.selection_text : (row_kind == BlujayOverlayRowKind::DeskFolder && is_collapsed ? m_colors.accent : secondary_color);
+        draw_pill(QString::number(descendant_count), bg, fg, Qt::transparent, 20.0, 9.5);
+        draw_session_mode_pill();
+    }
+
+    // Standalone Private / Isolated Desk tab or Shelf bookmark pill.
+    if ((row_kind == BlujayOverlayRowKind::OpenTab || row_kind == BlujayOverlayRowKind::Bookmark) && session_mode != BlujayTabTree::FolderMode::Default)
+        draw_session_mode_pill();
+
+    // Subtle live accent dot on Shelf favorites that are already active on the Desk.
+    if (row_kind == BlujayOverlayRowKind::Bookmark && is_live_on_desk) {
+        qreal dot_r = 3.2;
+        QPointF dot_center(right_edge - dot_r, pill.center().y());
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(has_solid_selection ? m_colors.selection_text : m_colors.accent);
+        painter.drawEllipse(dot_center, dot_r, dot_r);
+        right_edge -= dot_r * 2.0 + 8.0;
+    }
+
+    // Desk ephemeral-folder / task count pill when a parent tab has forked children.
+    if (row_kind == BlujayOverlayRowKind::OpenTab && descendant_count > 0) {
+        auto label = is_collapsed ? QStringLiteral("+%1").arg(descendant_count) : QString::number(descendant_count);
+        auto bg = has_solid_selection
+            ? blujay_with_alpha(m_colors.selection_text, 0.18)
+            : (is_collapsed ? blujay_with_alpha(m_colors.accent, 0.16) : blujay_with_alpha(m_colors.text, is_selected ? 0.10 : 0.07));
+        auto fg = has_solid_selection ? m_colors.selection_text : (is_collapsed ? m_colors.accent : secondary_color);
+        draw_pill(label, bg, fg, Qt::transparent, 20.0, 9.5);
+    }
+
+    // Audio / Mic live badges on the Desk.
+    if (audio_state == AUDIO_STATE_PLAYING) {
+        auto bg = has_solid_selection ? blujay_with_alpha(m_colors.selection_text, 0.18) : blujay_with_alpha(m_colors.accent, 0.18);
+        auto fg = has_solid_selection ? m_colors.selection_text : m_colors.accent;
+        draw_pill(QStringLiteral("♪ Playing"), bg, fg, Qt::transparent, 0.0, 9.5);
+    } else if (audio_state == AUDIO_STATE_MUTED) {
+        auto bg = has_solid_selection ? blujay_with_alpha(m_colors.selection_text, 0.14) : blujay_with_alpha(m_colors.text, is_selected ? 0.10 : 0.08);
+        draw_pill(QStringLiteral("Muted"), bg, secondary_color, Qt::transparent, 0.0, 9.5);
+    }
+
+    if (mic_active) {
+        QColor mic_color(235, 92, 92);
+        auto bg = has_solid_selection ? blujay_with_alpha(m_colors.selection_text, 0.18) : blujay_with_alpha(mic_color, 0.18);
+        auto fg = has_solid_selection ? m_colors.selection_text : mic_color;
+        draw_pill(QStringLiteral("● Mic"), bg, fg, Qt::transparent, 0.0, 9.5);
+    }
+
+    if (depth > MAX_VISUAL_TREE_DEPTH) {
+        auto bg = has_solid_selection ? blujay_with_alpha(m_colors.selection_text, 0.16) : blujay_with_alpha(m_colors.text, is_selected ? 0.10 : 0.08);
+        draw_pill(QStringLiteral("↳%1").arg(depth), bg, secondary_color, Qt::transparent, 0.0, 6.0);
+    }
+
+    // Title filling remaining horizontal space cleanly.
+    qreal text_left = badge_rect.right() + 10.0;
+    qreal available_w = right_edge - text_left - 4.0;
+    if (available_w <= 12.0)
+        return;
+
+    auto parent_prefix = index.data(ROW_PARENT_PREFIX_ROLE).toString();
+    auto title = index.data(ROW_TITLE_ROLE).toString();
+    if (title.isEmpty())
+        title = index.data(Qt::DisplayRole).toString();
+
+    QFont prefix_font = option.font;
+    prefix_font.setPixelSize(12);
+    prefix_font.setWeight(QFont::Normal);
+    QFontMetrics prefix_metrics(prefix_font);
+
+    if (!parent_prefix.isEmpty() && available_w > 110.0) {
+        auto elided_prefix = prefix_metrics.elidedText(parent_prefix, Qt::ElideRight, qRound(available_w * 0.34));
+        int pw = prefix_metrics.horizontalAdvance(elided_prefix);
+        painter.setFont(prefix_font);
+        painter.setPen(secondary_color);
+        painter.drawText(QRectF(text_left, pill.top(), pw + 2.0, pill.height()), Qt::AlignVCenter | Qt::AlignLeft, elided_prefix);
+        text_left += pw;
+        available_w -= pw;
+    }
+
+    QFont title_font = option.font;
+    title_font.setPixelSize(13);
+    bool emphasize = is_selected || is_current || is_folder_row;
+    title_font.setWeight(emphasize ? QFont::DemiBold : QFont::Medium);
+    QFontMetrics title_metrics(title_font);
+
+    auto elided_title = title_metrics.elidedText(title, Qt::ElideRight, qRound(available_w));
+    painter.setFont(title_font);
+    painter.setPen(primary_color);
+    painter.drawText(QRectF(text_left, pill.top(), available_w, pill.height()), Qt::AlignVCenter | Qt::AlignLeft, elided_title);
+}
+
+BlujayOverlayList::BlujayOverlayList(BlujayOverlayPane pane, QWidget* parent)
+    : QListWidget(parent)
+    , m_pane(pane)
+{
+    setFocusPolicy(Qt::NoFocus);
+    setUniformItemSizes(false);
+    setMouseTracking(true);
+    viewport()->setAttribute(Qt::WA_Hover, true);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    setTextElideMode(Qt::ElideRight);
+    setIconSize({ 24, 24 });
+    setDragEnabled(true);
+    setAcceptDrops(true);
+    setDropIndicatorShown(false);
+    setDragDropMode(QAbstractItemView::DragDrop);
+    setDefaultDropAction(Qt::MoveAction);
+    setSelectionMode(QAbstractItemView::SingleSelection);
+}
+
+void BlujayOverlayList::set_colors(BlujayOverlayColors const& colors)
+{
+    m_colors = colors;
+    viewport()->update();
+}
+
+void BlujayOverlayList::set_drag_drop_enabled(bool enabled)
+{
+    m_drag_drop_enabled = enabled;
+    setDragEnabled(enabled);
+    setAcceptDrops(enabled);
+    clear_drop_indicator();
+}
+
+void BlujayOverlayList::clear_middle_press()
+{
+    m_middle_pressed_row = -1;
+}
+
+void BlujayOverlayList::mousePressEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton) {
+        m_left_press_pos = event->position().toPoint();
+        m_did_drag = false;
+        if (!itemAt(m_left_press_pos) && on_empty_clicked)
+            on_empty_clicked();
+    } else if (event->button() == Qt::MiddleButton) {
+        auto* item = itemAt(event->position().toPoint());
+        m_middle_pressed_row = (item && (item->flags() & Qt::ItemIsSelectable)) ? row(item) : -1;
+        event->accept();
+        return;
+    }
+    QListWidget::mousePressEvent(event);
+}
+
+void BlujayOverlayList::mouseReleaseEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::MiddleButton) {
+        auto pressed_row = m_middle_pressed_row;
+        m_middle_pressed_row = -1;
+        auto* item = itemAt(event->position().toPoint());
+        if (item && row(item) == pressed_row && (item->flags() & Qt::ItemIsSelectable) && on_item_middle_clicked)
+            on_item_middle_clicked(*item);
+        event->accept();
+        return;
+    }
+    if (event->button() == Qt::LeftButton && !m_did_drag) {
+        auto pos = event->position().toPoint();
+        if (auto* item = itemAt(pos); item && (item->flags() & Qt::ItemIsSelectable) && on_item_clicked) {
+            QListWidget::mouseReleaseEvent(event);
+            on_item_clicked(*item, pos);
+            return;
+        }
+    }
+    QListWidget::mouseReleaseEvent(event);
+}
+
+void BlujayOverlayList::mouseMoveEvent(QMouseEvent* event)
+{
+    if (on_hover_moved)
+        on_hover_moved(event->position().toPoint());
+    QListWidget::mouseMoveEvent(event);
+}
+
+void BlujayOverlayList::leaveEvent(QEvent* event)
+{
+    if (on_hover_moved)
+        on_hover_moved({ -1, -1 });
+    QListWidget::leaveEvent(event);
+}
+
+void BlujayOverlayList::contextMenuEvent(QContextMenuEvent* event)
+{
+    auto* item = itemAt(event->pos());
+    if (item && (item->flags() & Qt::ItemIsSelectable) && on_item_context_menu) {
+        on_item_context_menu(*item, event->globalPos());
+        event->accept();
+        return;
+    }
+    QListWidget::contextMenuEvent(event);
+}
+
+void BlujayOverlayList::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton) {
+        auto* item = itemAt(event->position().toPoint());
+        if (item && (item->flags() & Qt::ItemIsSelectable) && on_item_double_clicked) {
+            on_item_double_clicked(*item);
+            event->accept();
+            return;
+        }
+    }
+    QListWidget::mouseDoubleClickEvent(event);
+}
+
+void BlujayOverlayList::startDrag(Qt::DropActions)
+{
+    if (!m_drag_drop_enabled)
+        return;
+    auto* item = currentItem();
+    if (!item || !(item->flags() & Qt::ItemIsSelectable))
+        return;
+
+    auto kind = static_cast<BlujayOverlayRowKind>(item->data(ROW_KIND_ROLE).toInt());
+    auto* mime = new QMimeData;
+    if (m_pane == BlujayOverlayPane::Desk && kind == BlujayOverlayRowKind::OpenTab && item->data(ROW_TAB_PTR_ROLE).isValid()) {
+        mime->setData(MIME_DESK_TAB, QByteArray::number(item->data(ROW_TAB_PTR_ROLE).toULongLong()));
+    } else if (m_pane == BlujayOverlayPane::Desk && kind == BlujayOverlayRowKind::DeskFolder && item->data(ROW_DESK_FOLDER_ID_ROLE).isValid()) {
+        mime->setData(MIME_DESK_FOLDER, QByteArray::number(item->data(ROW_DESK_FOLDER_ID_ROLE).toULongLong()));
+    } else if (m_pane == BlujayOverlayPane::Shelf && (kind == BlujayOverlayRowKind::Bookmark || kind == BlujayOverlayRowKind::ShelfFolder)) {
+        auto shelf_id = item->data(ROW_SHELF_ID_ROLE).toString();
+        if (shelf_id.isEmpty()) {
+            delete mime;
+            return;
+        }
+        mime->setData(MIME_SHELF_ITEM, shelf_id.toUtf8());
+    } else {
+        delete mime;
+        return;
+    }
+
+    m_did_drag = true;
+
+    // Render a clean translucent floating pill preview for the dragged row.
+    auto label = item->data(ROW_TITLE_ROLE).toString();
+    if (label.isEmpty())
+        label = item->text();
+    QFont drag_font = font();
+    drag_font.setPixelSize(13);
+    drag_font.setWeight(QFont::DemiBold);
+    QFontMetrics fm(drag_font);
+    auto elided = fm.elidedText(label, Qt::ElideRight, 240);
+    QSize pill_size(fm.horizontalAdvance(elided) + 28, 32);
+    QPixmap preview(pill_size * devicePixelRatioF());
+    preview.setDevicePixelRatio(devicePixelRatioF());
+    preview.fill(Qt::transparent);
+    {
+        QPainter p(&preview);
+        p.setRenderHint(QPainter::Antialiasing);
+        auto bg = m_colors.selection.isValid() ? blujay_with_alpha(m_colors.selection, 0.92) : QColor(60, 120, 220, 230);
+        auto fg = m_colors.selection_text.isValid() ? m_colors.selection_text : QColor(Qt::white);
+        if (m_colors.selection_border.isValid()) {
+            p.setPen(QPen(m_colors.selection_border, 1.0));
+            p.setBrush(bg);
+            p.drawRoundedRect(QRectF(0.5, 0.5, pill_size.width() - 1.0, pill_size.height() - 1.0), 9.0, 9.0);
+        } else {
+            p.setPen(Qt::NoPen);
+            p.setBrush(bg);
+            p.drawRoundedRect(QRectF(0, 0, pill_size.width(), pill_size.height()), 9.0, 9.0);
+        }
+        p.setFont(drag_font);
+        p.setPen(fg);
+        p.drawText(QRect(14, 0, pill_size.width() - 28, pill_size.height()), Qt::AlignVCenter | Qt::AlignLeft, elided);
+    }
+
+    auto* drag = new QDrag(this);
+    drag->setMimeData(mime);
+    drag->setPixmap(preview);
+    drag->setHotSpot(QPoint(16, pill_size.height() / 2));
+    drag->exec(Qt::MoveAction | Qt::CopyAction, Qt::MoveAction);
+}
+
+void BlujayOverlayList::dragEnterEvent(QDragEnterEvent* event)
+{
+    if (can_accept_mime(event->mimeData())) {
+        update_drop_target(event->position().toPoint(), event->mimeData());
+        event->acceptProposedAction();
+        return;
+    }
+    event->ignore();
+}
+
+void BlujayOverlayList::dragMoveEvent(QDragMoveEvent* event)
+{
+    if (can_accept_mime(event->mimeData())) {
+        update_drop_target(event->position().toPoint(), event->mimeData());
+        event->acceptProposedAction();
+        return;
+    }
+    clear_drop_indicator();
+    event->ignore();
+}
+
+void BlujayOverlayList::dragLeaveEvent(QDragLeaveEvent* event)
+{
+    clear_drop_indicator();
+    QListWidget::dragLeaveEvent(event);
+}
+
+void BlujayOverlayList::dropEvent(QDropEvent* event)
+{
+    if (!can_accept_mime(event->mimeData())) {
+        clear_drop_indicator();
+        event->ignore();
+        return;
+    }
+
+    update_drop_target(event->position().toPoint(), event->mimeData());
+    auto* target = (m_drop_row >= 0 && m_drop_row < count()) ? item(m_drop_row) : nullptr;
+    auto zone = m_drop_zone;
+    clear_drop_indicator();
+
+    auto const* mime = event->mimeData();
+    if (mime->hasFormat(MIME_DESK_TAB)) {
+        bool ok = false;
+        auto tab_ptr = static_cast<quintptr>(mime->data(MIME_DESK_TAB).toULongLong(&ok));
+        if (ok && tab_ptr != 0 && on_desk_drop)
+            on_desk_drop(tab_ptr, target, zone);
+        event->acceptProposedAction();
+        return;
+    }
+    if (mime->hasFormat(MIME_DESK_FOLDER)) {
+        bool ok = false;
+        auto folder_id = static_cast<BlujayTabTree::DeskFolderId>(mime->data(MIME_DESK_FOLDER).toULongLong(&ok));
+        if (ok && folder_id != 0 && on_desk_folder_drop)
+            on_desk_folder_drop(folder_id, target, zone);
+        event->acceptProposedAction();
+        return;
+    }
+    if (mime->hasFormat(MIME_SHELF_ITEM)) {
+        auto shelf_id = ak_string_from_qstring(QString::fromUtf8(mime->data(MIME_SHELF_ITEM)));
+        if (!shelf_id.is_empty() && on_shelf_drop)
+            on_shelf_drop(shelf_id, target, zone);
+        event->acceptProposedAction();
+        return;
+    }
+    event->ignore();
+}
+
+void BlujayOverlayList::paintEvent(QPaintEvent* event)
+{
+    QListWidget::paintEvent(event);
+    if (!m_has_drop_target)
+        return;
+
+    QPainter painter(viewport());
+    painter.setRenderHint(QPainter::Antialiasing);
+    auto accent = m_colors.accent.isValid() ? m_colors.accent : palette().color(QPalette::Highlight);
+
+    int gutter = m_pane == BlujayOverlayPane::Shelf ? LEFT_NUMBER_GUTTER_PX : DESK_LEFT_GUTTER_PX;
+
+    if (m_drop_row >= 0 && m_drop_row < count()) {
+        auto* target = item(m_drop_row);
+        auto rect = visualItemRect(target);
+        int depth = qMin(target->data(ROW_DEPTH_ROLE).toInt(), MAX_VISUAL_TREE_DEPTH);
+        int left = rect.left() + gutter + depth * TREE_INDENT_PX;
+        int right = rect.right() - 6;
+
+        if (m_drop_zone == DropZone::Onto) {
+            QRectF ring(left + 1.0, rect.top() + 2.5, max(16, right - left), rect.height() - 5.0);
+            painter.setPen(QPen(accent, 2.0));
+            painter.setBrush(blujay_with_alpha(accent, 0.14));
+            painter.drawRoundedRect(ring, 9.0, 9.0);
+        } else {
+            qreal y = (m_drop_zone == DropZone::Above) ? (rect.top() + 1.0) : (rect.bottom() - 1.0);
+            painter.setPen(QPen(accent, 2.0));
+            painter.drawLine(QPointF(left + 6.0, y), QPointF(right, y));
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(accent);
+            painter.drawEllipse(QPointF(left + 3.0, y), 3.5, 3.5);
+        }
+    } else {
+        // Dropping in empty space below the last item: draw indicator under the last item (or near top if empty).
+        qreal y = 10.0;
+        for (int i = count() - 1; i >= 0; --i) {
+            auto* candidate = item(i);
+            if (candidate->flags() & Qt::ItemIsSelectable) {
+                y = visualItemRect(candidate).bottom() + 2.0;
+                break;
+            }
+        }
+        int left = gutter + 4;
+        int right = viewport()->width() - 10;
+        painter.setPen(QPen(accent, 2.0));
+        painter.drawLine(QPointF(left + 6.0, y), QPointF(right, y));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(accent);
+        painter.drawEllipse(QPointF(left + 3.0, y), 3.5, 3.5);
+    }
+}
+
+bool BlujayOverlayList::can_accept_mime(QMimeData const* mime) const
+{
+    if (!m_drag_drop_enabled || !mime)
+        return false;
+    if (m_pane == BlujayOverlayPane::Shelf)
+        return mime->hasFormat(MIME_SHELF_ITEM) || mime->hasFormat(MIME_DESK_TAB) || mime->hasFormat(MIME_DESK_FOLDER);
+    return mime->hasFormat(MIME_DESK_TAB) || mime->hasFormat(MIME_DESK_FOLDER);
+}
+
+void BlujayOverlayList::update_drop_target(QPoint pos, QMimeData const*)
+{
+    m_has_drop_target = true;
+    auto* target = itemAt(pos);
+    if (!target || !(target->flags() & Qt::ItemIsSelectable)) {
+        m_drop_row = -1;
+        m_drop_zone = DropZone::Below;
+        viewport()->update();
+        return;
+    }
+
+    m_drop_row = row(target);
+    auto rect = visualItemRect(target);
+    qreal rel_y = rect.height() > 0 ? static_cast<qreal>(pos.y() - rect.top()) / rect.height() : 0.5;
+    auto target_kind = static_cast<BlujayOverlayRowKind>(target->data(ROW_KIND_ROLE).toInt());
+
+    // Shelf folders, Desk folders, and Desk tabs accept "Onto" drops in the middle 50%.
+    bool allows_onto = (m_pane == BlujayOverlayPane::Shelf && target_kind == BlujayOverlayRowKind::ShelfFolder)
+        || (m_pane == BlujayOverlayPane::Desk && (target_kind == BlujayOverlayRowKind::OpenTab || target_kind == BlujayOverlayRowKind::DeskFolder));
+    if (allows_onto) {
+        if (rel_y < 0.25)
+            m_drop_zone = DropZone::Above;
+        else if (rel_y > 0.75)
+            m_drop_zone = DropZone::Below;
+        else
+            m_drop_zone = DropZone::Onto;
+    } else {
+        m_drop_zone = rel_y < 0.5 ? DropZone::Above : DropZone::Below;
+    }
+    viewport()->update();
+}
+
+void BlujayOverlayList::clear_drop_indicator()
+{
+    if (!m_has_drop_target)
+        return;
+    m_has_drop_target = false;
+    m_drop_row = -1;
+    viewport()->update();
+}
+
+}

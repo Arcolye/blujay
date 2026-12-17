@@ -16,7 +16,7 @@
 - [ ] Change "Private" to "Ghost" in UI? Conveys ephemeral nature of session.
 - [x] Asymmetrical: there's "+Tab" on desk header, and "+Folder" on shelf header, even though you can make folders on desk, and the URL bar already has a "+" to the right of it. Not sure what to do there. *(added arbitrarily nested Desk folders with session inheritance, made both Desk and Shelf headers `+ Folder`, and kept top-bar `+` as the single scope-aware New Tab button with right-click session menu)*
 - [x] Add energy saver option: overlay live blur or snapshot blur or depends on power source. Background: I think the live blur (at least on linux) is CPU intensive, so we can save energy by capturing and blurring the page once on opening the overlay. *(added Appearance → Overlay blur: Auto / Live / Still on non-macOS, defaulting to Auto using fast sysfs power check on overlay open)*
-- [ ] Make default page zoom 110% the initial setting. "Content-forward".
+- [x] Make default page zoom 110% the initial setting. "Content-forward".
 
 ## Features
 
@@ -30,7 +30,7 @@
 - [x] Use SVG from worktree (may need to recreate it from original white background image) *(replaced all logo PNGs with pure vector `blujay.svg`, vector freedesktop/macOS AppIcon SVGs, and SVG-rendered PNG sizes)*
 - [x] "Trails" as a term to better convey the reality of "Tabs" was smart, but after 20 years of using the word "Tab" to describe a...tab, well I think we should completely eliminate the word "trail" and stick with the word "tab" in the UI, and in the code to the extent Ladybird uses that term. Also "trail" adds an incongruent metaphor to our Desk & Shelf analogy.
 - [ ] **Rebindable keys**: pick your own keys in `about:shortcuts`; the overlay and the page already read one table, in `UI/Qt/BlujayKeymap.cpp`
-- [ ] Onboarding: don't start with customization. Just show the New Tab page, with instructions: "Tap Ctrl / Right Click"
+- [x] Onboarding: don't start with customization. Just show the New Tab page, with instructions: "Tap Ctrl / Right Click"
 - [ ] Remove irrelevant Ladybird menu bar items
 - [ ] Remove irrelevant Ladybird settings
 

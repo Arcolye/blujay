@@ -267,10 +267,14 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 ### 2.14 Branding, Default Settings & Persistence Files
 - **Identity & Packaging:**
   - Application name, window titles, user-facing copy, desktop/Flatpak/AppImage/macOS bundle IDs, and runtime/profile paths are branded **Blujay** (`org.blujay.Blujay.*`, `UI/Info.plist`, `UI/CMakeLists.txt`, `Meta/ladybird.py`, `Libraries/LibWebView/Profile.cpp`, `Libraries/LibCore/StandardPaths.cpp`).
-  - Pure vector logo `blujay.svg` / `Base/res/ladybird/blujay.svg`, freedesktop SVG icon `Meta/CMake/freedesktop/org.blujay.Blujay.svg`, macOS AppIcon SVGs & rendered PNG iconset, and centered Blujay logo on `about:newtab` (`Base/res/ladybird/about-pages/newtab.html`).
+  - Pure vector logo `blujay.svg` / `Base/res/ladybird/blujay.svg`, freedesktop SVG icon `Meta/CMake/freedesktop/org.blujay.Blujay.svg`, macOS AppIcon SVGs & rendered PNG iconset, and centered Blujay logo with `"Tap Ctrl / Right Click"` (or `⌘` on macOS) instructions on `about:newtab` (`Base/res/ladybird/about-pages/newtab.html`).
+- **Onboarding:**
+  - Skips Ladybird's `about:welcome` customization wizard on first run (`Libraries/LibWebView/Application.cpp`), opening `about:newtab` directly (or any requested CLI URLs).
+  - Leaves the first-run New Tab page unobstructed (`UI/Qt/Application.cpp` skips auto-focusing the location editor while `!first_run_complete()`) so the user sees `"Tap Ctrl / Right Click"`, and marks `first_run_complete` on first `BlujayOverlay::open()`.
 - **Default Settings Changes (`Libraries/LibWebView/Settings.{h,cpp}`):**
   - `m_restore_previous_session` defaults to **`true`** (in both member initializer and JSON fallback).
   - `TabSettings::nested_tabs_enabled` defaults to **`true`** (`"nestedTabsEnabled"`).
+  - `ContentSettings::default_zoom_level_factor` defaults to **`1.1`** (110%, content-forward; `1.0` is kept for test mode, headless mode, and WebDriver), and `ViewImplementation::reset_zoom()` resets to `default_zoom_level_factor`.
 - **Blujay Persistence Files (inside `<profile>/data/`):**
   - `BlujayTabTree.json` — Desk parent/child tree, collapsed states, custom tab titles, non-Private Desk folders (`mode`, `session_key`), and standalone Isolated tab `session_key`s keyed by `SessionTabId`.
   - `BlujayShelfState.json` — Collapsed Shelf folder IDs and Shelf folder/bookmark `Isolated` / `Private` session configs (`"folder_modes"` with `"container_id"`).
@@ -286,12 +290,12 @@ Most of Blujay lives in self-contained `UI/Qt/Blujay*` files, keeping upstream d
 | Upstream Area | What Blujay Hooks Into (Must Preserve) |
 | :--- | :--- |
 | `Libraries/LibWebView/BrowsingSession.{h,cpp}` | `m_storage_key`, `cache_directory`, and `database` declared *before* store `OwnPtr`s |
-| `Libraries/LibWebView/Application.{h,cpp}` | `session_for_new_view(IsPrivate, Optional<String> const& session_key)`, `open_page_for_new_tab(BrowsingSession&)` (spare process only for `m_default_session`), `clear_session_site_data`, `delete_isolated_session_storage`, container DB creation & expiry iteration |
-| `Libraries/LibWebView/ViewImplementation.{h,cpp}` | `m_session_key` stored and passed to `session_for_new_view`; `initialize_tab` calls `open_page_for_new_tab(*m_session)` and aligns `m_session` with `page().client().session()` |
+| `Libraries/LibWebView/Application.{h,cpp}` | `session_for_new_view(IsPrivate, Optional<String> const& session_key)`, `open_page_for_new_tab(BrowsingSession&)` (spare process only for `m_default_session`), `clear_session_site_data`, `delete_isolated_session_storage`, container DB creation & expiry iteration, skipping `about:welcome` on first run, and unscaled `1.0` default zoom for test/headless/WebDriver |
+| `Libraries/LibWebView/ViewImplementation.{h,cpp}` | `m_session_key` stored and passed to `session_for_new_view`; `initialize_tab` calls `open_page_for_new_tab(*m_session)` and aligns `m_session` with `page().client().session()`; `reset_zoom()` resets to `default_zoom_level_factor` |
 | `Libraries/LibWebView/RequestServerManager.{h,cpp}` | `cache_path_for_site` mixes `session.storage_key()` into HMAC; `clear_cache_for_session`; `retire_all_for_session`; `client_disconnected` retires idle non-default `RequestServerInstance`s |
 | `Libraries/LibWebView/{CookieJar,WorkerAgentManager,CanonicalNavigable,CanonicalTraversable,WebContentPage,WebWorkerClient}.*` | Session isolation by `BrowsingSession` pointer / `id()` rather than `IsPrivate` boolean |
 | `Libraries/LibWebView/ApplyHistoryStep.h` & `CanonicalTraversable.cpp` | `has_begun_applying_continuations()` preventing mid-continuation history traversal superseding |
-| `Libraries/LibWebView/Settings.{h,cpp}` | `m_restore_previous_session = true` default; `TabSettings::nested_tabs_enabled` |
+| `Libraries/LibWebView/Settings.{h,cpp}` | `m_restore_previous_session = true` default; `TabSettings::nested_tabs_enabled`; `ContentSettings::default_zoom_level_factor = 1.1`; `complete_first_run()` calling `on_persist` |
 | `Services/Hub/{HubServer.ipc,HubClient.ipc,ConnectionFromUI.*,View.*}` | `session_key` in `CreateViewRequest` / `View::InitialState`; `clear_session_site_data` & `delete_isolated_session_storage` IPCs; `is_interactive` in context menu IPC |
 | `Services/WebContent/{PageClient.cpp,WebContentClient.ipc}` | `is_interactive_context_menu_target()` for right-click dead-space overlay toggle |
 | `Libraries/LibGfx/VulkanImage.{h,cpp}` & `UI/Qt/WebContentViewLinux.cpp` | `read_linux_dmabuf_into_scaled_bitmap()` and `FloatingSurfaceCoverage::OpaqueFullView` skipping full-res readbacks/repaints under the overlay |

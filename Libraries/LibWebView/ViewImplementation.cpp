@@ -1464,7 +1464,7 @@ void ViewImplementation::set_zoom(double zoom_level)
 
 void ViewImplementation::reset_zoom()
 {
-    set_zoom(1.0);
+    set_zoom(Application::settings().content_settings().default_zoom_level_factor);
     page().async_reset_zoom();
 
     if (m_is_private == IsPrivate::No)

@@ -722,8 +722,13 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
 
     // Test results must not depend on the languages of the machine running the tests.
     auto platform_languages = m_web_content_options.is_test_mode == IsTestMode::Yes ? Vector<String> {} : platform_preferred_languages();
+    // Blujay: Use 110% content-forward default zoom for interactive browsing while keeping 100% for tests, headless, and WebDriver.
+    auto use_unscaled_default_zoom = m_web_content_options.is_test_mode == IsTestMode::Yes
+        || m_browser_options.headless_mode.has_value()
+        || m_browser_options.webdriver_browser_endpoint.has_value();
+    auto initial_default_zoom_level_factor = use_unscaled_default_zoom ? 1.0 : ContentSettings::DEFAULT_ZOOM_LEVEL_FACTOR;
 
-    m_settings = make<Settings>(Settings::create(LexicalPath::join(profile().paths().config, "Settings.json"sv).string(), move(platform_languages)));
+    m_settings = make<Settings>(Settings::create(LexicalPath::join(profile().paths().config, "Settings.json"sv).string(), move(platform_languages), initial_default_zoom_level_factor));
     // A browser that crashed left a report that was recovered before the settings were read.
     if (m_settings->crash_report_sending() == CrashReportSending::NeverSend)
         CrashReportOutbox::the().discard_all();
@@ -741,13 +746,8 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     m_content_blocker_lists_directory = LexicalPath::join(profile().paths().data, "ContentBlocking/Lists"sv).string();
     rebuild_content_blocker_list_paths();
 
-    if (!m_settings->first_run_complete() && !m_browser_options.headless_mode.has_value()
-        && !m_browser_options.webdriver_browser_endpoint.has_value() && m_browser_options.new_window != NewWindow::Private) {
-        if (m_browser_options.raw_urls.is_empty())
-            m_browser_options.urls = { URL::about_welcome() };
-        else if (!m_browser_options.urls.contains_slow(URL::about_welcome()))
-            m_browser_options.urls.prepend(URL::about_welcome());
-    }
+    // Blujay: Skip Ladybird's about:welcome customization wizard on first run; start directly on about:newtab
+    //         (or any requested URLs), where the New Tab page displays the "Tap Ctrl / Right Click" onboarding hint.
 
     m_font_service = FontService::create(m_browser_options.additional_font_directories);
 

@@ -17,8 +17,10 @@
 
             body {
                 display: flex;
+                flex-direction: column;
                 align-items: center;
                 justify-content: center;
+                gap: 28px;
                 overflow: hidden;
             }
 
@@ -28,6 +30,34 @@
                 user-select: none;
                 pointer-events: none;
                 filter: drop-shadow(0 12px 32px rgba(0, 0, 0, 0.14));
+            }
+
+            .hint {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                color: var(--muted);
+                font-size: 14px;
+                letter-spacing: 0.01em;
+                user-select: none;
+                pointer-events: none;
+            }
+
+            .hint kbd {
+                display: inline-block;
+                padding: 2px 8px;
+                border: 1px solid var(--edge);
+                border-bottom-width: 2px;
+                border-radius: 6px;
+                background-color: var(--tile);
+                color: var(--text);
+                font: inherit;
+                font-size: 13px;
+                font-weight: 500;
+            }
+
+            .hint .separator {
+                opacity: 0.55;
             }
 
             @media (prefers-color-scheme: dark) {
@@ -40,5 +70,10 @@
     </head>
     <body>
         <img class="logo" src="resource://ladybird/blujay.svg" alt="Blujay" draggable="false" />
+        <p class="hint">Tap <kbd id="overlay-key">Ctrl</kbd> <span class="separator">/</span> Right Click</p>
+        <script>
+            if (/Mac/i.test(navigator.platform))
+                document.getElementById("overlay-key").textContent = "⌘";
+        </script>
     </body>
 </html>

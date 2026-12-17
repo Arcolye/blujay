@@ -95,7 +95,10 @@ enum class HostSetting : u8 {
 };
 
 struct ContentSettings {
-    double default_zoom_level_factor { 1.0 };
+    // Blujay: Content-forward default page zoom (110%).
+    static constexpr double DEFAULT_ZOOM_LEVEL_FACTOR = 1.1;
+
+    double default_zoom_level_factor { DEFAULT_ZOOM_LEVEL_FACTOR };
     HashMap<String, double> zoom_per_host;
 
     bool enable_force_dark { false };
@@ -285,7 +288,7 @@ public:
     AK_ALLOC_WITH_KMALLOC;
 
     // The platform's languages stand in for the user's list until the settings file carries one.
-    static Settings create(ByteString settings_path, Vector<String> platform_languages = {});
+    static Settings create(ByteString settings_path, Vector<String> platform_languages = {}, double initial_default_zoom_level_factor = ContentSettings::DEFAULT_ZOOM_LEVEL_FACTOR);
 
     // Settings that live in another process, and are never read from or written to a file here.
     static Settings create_from_json(JsonValue const&);
@@ -333,7 +336,7 @@ public:
     Appearance const& appearance() const { return m_appearance; }
     void set_appearance(Appearance);
 
-    static ContentSettings parse_content_settings(JsonValue const&);
+    static ContentSettings parse_content_settings(JsonValue const&, double default_zoom_level_factor = ContentSettings::DEFAULT_ZOOM_LEVEL_FACTOR);
     ContentSettings const& content_settings() const { return m_content_settings; }
     void set_content_settings(ContentSettings);
 
@@ -428,7 +431,7 @@ public:
     void remove_observer(Badge<SettingsObserver>, SettingsObserver&);
 
 private:
-    explicit Settings(ByteString settings_path);
+    explicit Settings(ByteString settings_path, double initial_default_zoom_level_factor = ContentSettings::DEFAULT_ZOOM_LEVEL_FACTOR);
 
     void reset_to_defaults();
     void load_from_json(JsonValue const&);
@@ -437,6 +440,7 @@ private:
     ErrorOr<void> write_settings_file(JsonValue const&);
 
     ByteString m_settings_path;
+    double m_initial_default_zoom_level_factor { ContentSettings::DEFAULT_ZOOM_LEVEL_FACTOR };
     bool m_last_save_failed { false };
     bool m_dns_override_by_command_line { false };
 

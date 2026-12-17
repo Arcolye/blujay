@@ -3003,6 +3003,8 @@ void BlujayOverlay::paintEvent(QPaintEvent* event)
 
 void BlujayOverlay::open(Mode mode, Focus focus)
 {
+    if (!Application::settings().first_run_complete())
+        (void)Application::settings().complete_first_run();
     if (auto* trail = m_window.blujay_history_trail())
         trail->hide();
     cancel_inline_edit();

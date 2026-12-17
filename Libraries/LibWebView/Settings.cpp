@@ -514,7 +514,7 @@ void Settings::load_from_json(JsonValue const& json_value)
         m_appearance = parse_appearance(*appearance);
 
     if (auto content_settings = json.get(CONTENT_SETTINGS_KEY); content_settings.has_value())
-        m_content_settings = parse_content_settings(*content_settings);
+        m_content_settings = parse_content_settings(*content_settings, m_initial_default_zoom_level_factor);
 
     if (auto tab_settings = json.get(TAB_SETTINGS_KEY); tab_settings.has_value())
         m_tab_settings = parse_tab_settings(*tab_settings);
@@ -787,9 +787,9 @@ void Settings::apply_changes(JsonObject& settings, JsonObject const& changes)
     });
 }
 
-Settings Settings::create(ByteString settings_path, Vector<String> platform_languages)
+Settings Settings::create(ByteString settings_path, Vector<String> platform_languages, double initial_default_zoom_level_factor)
 {
-    Settings settings { move(settings_path) };
+    Settings settings { move(settings_path), initial_default_zoom_level_factor };
 
     // The user's first platform language, then that language alone (en-US, then en): the list a browser starts with.
     platform_languages.remove_all_matching([](auto const& language) { return !Unicode::is_locale_available(language); });
@@ -814,8 +814,9 @@ Settings Settings::create(ByteString settings_path, Vector<String> platform_lang
     return settings;
 }
 
-Settings::Settings(ByteString settings_path)
+Settings::Settings(ByteString settings_path, double initial_default_zoom_level_factor)
     : m_settings_path(move(settings_path))
+    , m_initial_default_zoom_level_factor(initial_default_zoom_level_factor)
 {
     reset_to_defaults();
 }
@@ -823,6 +824,7 @@ Settings::Settings(ByteString settings_path)
 void Settings::reset_to_defaults()
 {
     static_cast<SettingsData&>(*this) = SettingsData();
+    m_content_settings.default_zoom_level_factor = m_initial_default_zoom_level_factor;
 
     m_new_tab_page_url = default_new_tab_page_url();
     m_languages = Web::default_preferred_languages();
@@ -1089,11 +1091,16 @@ ErrorOr<void> Settings::complete_first_run()
 {
     auto was_complete = m_first_run_complete;
     m_first_run_complete = true;
-    auto result = write_settings_file(serialize_json());
-    if (result.is_error()) {
-        m_first_run_complete = was_complete;
-        return result.release_error();
+    auto settings = serialize_json();
+    if (!m_settings_path.is_empty()) {
+        auto result = write_settings_file(settings);
+        if (result.is_error()) {
+            m_first_run_complete = was_complete;
+            return result.release_error();
+        }
     }
+    if (on_persist)
+        on_persist(settings);
     return {};
 }
 
@@ -1236,15 +1243,15 @@ void Settings::set_appearance(Appearance appearance)
         observer.appearance_changed();
 }
 
-ContentSettings Settings::parse_content_settings(JsonValue const& settings)
+ContentSettings Settings::parse_content_settings(JsonValue const& settings, double default_zoom_level_factor)
 {
-    if (!settings.is_object())
-        return {};
-
     ContentSettings content_settings;
+    content_settings.default_zoom_level_factor = default_zoom_level_factor;
+    if (!settings.is_object())
+        return content_settings;
 
-    if (auto default_zoom_level_factor = settings.as_object().get_double_with_precision_loss(DEFAULT_ZOOM_LEVEL_FACTOR_KEY); default_zoom_level_factor.has_value())
-        content_settings.default_zoom_level_factor = *default_zoom_level_factor;
+    if (auto parsed_default_zoom_level_factor = settings.as_object().get_double_with_precision_loss(DEFAULT_ZOOM_LEVEL_FACTOR_KEY); parsed_default_zoom_level_factor.has_value())
+        content_settings.default_zoom_level_factor = *parsed_default_zoom_level_factor;
     if (auto zoom_per_host = settings.as_object().get_object(ZOOM_PER_HOST_KEY); zoom_per_host.has_value()) {
         zoom_per_host->for_each_member([&](auto const& host, JsonValue const& value) {
             if (auto zoom_level = value.get_double_with_precision_loss(); zoom_level.has_value())

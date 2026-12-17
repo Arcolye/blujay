@@ -1391,8 +1391,8 @@ BrowserWindow& Application::new_window(Vector<URL::URL> const& initial_urls, Win
 {
     auto* window = new BrowserWindow(initial_urls, is_popup_window, is_private, hub_view_id);
 
-    auto should_focus_location_editor = initial_urls.size() == 1 && initial_urls.first() == Application::settings().new_tab_page_url();
-    if (should_focus_location_editor) {
+    auto is_new_tab_only = initial_urls.size() == 1 && initial_urls.first() == Application::settings().new_tab_page_url();
+    if (is_new_tab_only) {
         if (auto* tab = window->current_tab())
             tab->set_url_is_hidden(true);
     }
@@ -1409,6 +1409,9 @@ BrowserWindow& Application::new_window(Vector<URL::URL> const& initial_urls, Win
             tab.navigate(initial_urls[initial_url_index - 1]);
     });
 
+    // Blujay: On first run, leave the New Tab page unobstructed so the user sees the "Tap Ctrl / Right Click" hint
+    //         instead of covering it immediately with the overlay.
+    auto should_focus_location_editor = is_new_tab_only && Application::settings().first_run_complete();
     if (should_focus_location_editor && show_window == ShowWindow::Yes) {
         QTimer::singleShot(0, window, [window] {
             if (auto* tab = window->current_tab())
@@ -1709,10 +1712,12 @@ void Application::open_startup_tabs(BrowserWindow& window, Vector<URL::URL> cons
         auto& tab = window.new_tab_from_url(urls[i], i == 0 ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, BrowserWindow::TabLocation::end());
         if (urls.size() == 1 && urls[i] == new_tab_page_url) {
             tab.set_url_is_hidden(true);
-            QTimer::singleShot(0, &window, [tab = QPointer<Tab>(&tab)] {
-                if (tab)
-                    tab->focus_location_editor();
-            });
+            if (Application::settings().first_run_complete()) {
+                QTimer::singleShot(0, &window, [tab = QPointer<Tab>(&tab)] {
+                    if (tab)
+                        tab->focus_location_editor();
+                });
+            }
         }
     }
 }

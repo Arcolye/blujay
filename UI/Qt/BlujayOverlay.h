@@ -303,8 +303,8 @@ private:
     };
 
     void rebuild_rows();
-    DeskRebuildResult rebuild_desk_rows(bool is_switcher, bool is_filtering, bool looks_like_url, bool allow_folder_first, QString const& text, QString const& filter, QSet<QString>& listed_urls);
-    BestFilterMatch rebuild_shelf_rows(bool is_switcher, bool is_filtering, bool allow_folder_first, QString const& filter, QSet<QString> const& open_urls, QSet<QString>& listed_urls);
+    DeskRebuildResult rebuild_desk_rows(bool is_switcher, bool is_filtering, bool looks_like_url, QString const& text, QString const& filter, QSet<QString>& listed_urls);
+    BestFilterMatch rebuild_shelf_rows(bool is_switcher, bool is_filtering, QString const& filter, QSet<QString> const& open_urls, QSet<QString>& listed_urls);
     void note_tab_activated(Tab*);
     Vector<Tab*> tabs_by_recency();
     Vector<void*> all_window_tabs() const;
@@ -349,6 +349,14 @@ private:
     void reload_selected_tab(bool bypass_cache);
     void toggle_mute_selected_tab();
     bool is_dead_space_for_right_click(QPoint const& overlay_pos) const;
+    struct TargetSession {
+        WebView::IsPrivate is_private { WebView::IsPrivate::No };
+        Optional<String> session_key;
+        bool is_explicit { false };
+    };
+    Tab* untouched_blank_placeholder() const;
+    TargetSession resolve_target_session() { return resolve_target_session(ShelfFolderSession {}); }
+    TargetSession resolve_target_session(ShelfFolderSession const& item_session);
     void navigate_to(URL::URL const&, bool in_new_tab);
     void open_shelf_url(URL::URL const& url, bool force_new_tab) { open_shelf_url(url, force_new_tab, ShelfFolderSession {}); }
     void open_shelf_url(URL::URL const&, bool force_new_tab, ShelfFolderSession const&);

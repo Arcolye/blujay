@@ -2277,11 +2277,7 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
     case RowKind::History:
         if (auto url = URL::Parser::basic_parse(row_url); url.has_value()) {
             record_overlay_engagement(text, to_underlying(BlujayPickKind::History), url->serialize());
-            bool open_fresh = in_new_tab || m_mode == Mode::NewTab;
-            if (open_fresh)
-                open_shelf_url(*url, in_new_tab);
-            else
-                navigate_to(*url, false);
+            navigate_to(*url, in_new_tab);
         }
         return;
     case RowKind::SearchSuggestion:
@@ -2395,10 +2391,30 @@ void BlujayOverlay::toggle_mute_selected_tab()
     }
 }
 
+Tab* BlujayOverlay::untouched_blank_placeholder() const
+{
+    return (m_window.tab_count() == 1 && is_untouched_blank_tab(m_window.current_tab())) ? m_window.current_tab() : nullptr;
+}
+
+BlujayOverlay::TargetSession BlujayOverlay::resolve_target_session(ShelfFolderSession const& item_session)
+{
+    if (item_session.mode == BlujayTabTree::FolderMode::Isolated && item_session.container_id.has_value() && !item_session.container_id->is_empty())
+        return { WebView::IsPrivate::No, item_session.container_id, true };
+    if (m_pending_new_tab_mode == BlujayTabTree::FolderMode::Private)
+        return { WebView::IsPrivate::Yes, next_private_session_key(), true };
+    if (m_pending_new_tab_mode == BlujayTabTree::FolderMode::Isolated && !is_in_private_scope())
+        return { WebView::IsPrivate::No, next_isolated_container_id(), true };
+    if (is_in_private_scope())
+        return { WebView::IsPrivate::Yes, scoped_folder_session_key(), false };
+    if (is_in_isolated_scope())
+        return { WebView::IsPrivate::No, scoped_folder_session_key(), false };
+    return {};
+}
+
 void BlujayOverlay::open_url_in_private_tab(URL::URL const& url)
 {
     auto session_key = next_private_session_key();
-    QPointer<Tab> placeholder = (m_window.tab_count() == 1 && is_untouched_blank_tab(m_window.current_tab())) ? m_window.current_tab() : nullptr;
+    QPointer<Tab> placeholder = untouched_blank_placeholder();
     if (isVisible())
         close();
     (void)m_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab(), WebView::IsPrivate::Yes, AK::move(session_key));
@@ -2409,7 +2425,7 @@ void BlujayOverlay::open_url_in_private_tab(URL::URL const& url)
 void BlujayOverlay::open_url_in_isolated_tab(URL::URL const& url)
 {
     auto container_id = next_isolated_container_id();
-    QPointer<Tab> placeholder = (m_window.tab_count() == 1 && is_untouched_blank_tab(m_window.current_tab())) ? m_window.current_tab() : nullptr;
+    QPointer<Tab> placeholder = untouched_blank_placeholder();
     if (isVisible())
         close();
     if (is_in_private_scope())
@@ -2654,50 +2670,37 @@ void BlujayOverlay::create_new_private_folder(Optional<URL::URL> initial_url, Op
 
 void BlujayOverlay::open_shelf_url(URL::URL const& url, bool force_new_tab, ShelfFolderSession const& item_session)
 {
-    if (item_session.mode == BlujayTabTree::FolderMode::Private) {
-        if (!is_in_private_scope()) {
-            open_url_in_private_tab(url);
-            return;
-        }
-    } else if (item_session.mode == BlujayTabTree::FolderMode::Isolated && item_session.container_id.has_value()) {
-        if (!force_new_tab) {
-            if (auto* existing = find_open_tab_with_url(url, WebView::IsPrivate::No, item_session.container_id)) {
-                activate_desk_tab(existing);
-                close();
-                return;
-            }
-        }
-        QPointer<Tab> placeholder = (m_window.tab_count() == 1 && is_untouched_blank_tab(m_window.current_tab())) ? m_window.current_tab() : nullptr;
-        close();
-        (void)m_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab(), WebView::IsPrivate::No, item_session.container_id);
-        cleanup_untouched_blank_placeholder(placeholder);
-        schedule_persist_tab_tree();
+    if (item_session.mode == BlujayTabTree::FolderMode::Private && !is_in_private_scope()) {
+        open_url_in_private_tab(url);
         return;
     }
 
-    auto const scope_mode = scoped_folder_mode();
-    auto const want_private = (m_pending_new_tab_mode == BlujayTabTree::FolderMode::Private || scope_mode == BlujayTabTree::FolderMode::Private)
-        ? WebView::IsPrivate::Yes
-        : WebView::IsPrivate::No;
-    auto const want_session_key = (m_pending_new_tab_mode != BlujayTabTree::FolderMode::Default)
-        ? Optional<String> {}
-        : scoped_folder_session_key();
+    auto target = resolve_target_session(item_session);
 
-    // If this Shelf favorite is already open on the Desk in the matching session, jump straight to it unless Ctrl+Enter forced a new tab.
+    // Jump to an already-open tab in the matching session unless Ctrl+Enter forced a new tab or P/I asked for a fresh one.
     if (!force_new_tab && m_pending_new_tab_mode == BlujayTabTree::FolderMode::Default) {
-        if (auto* existing = find_open_tab_with_url(url, want_private, want_session_key, m_task_scope_folder_id)) {
+        auto jump_scope = target.is_explicit ? Optional<BlujayTabTree::DeskFolderId> {} : m_task_scope_folder_id;
+        if (auto* existing = find_open_tab_with_url(url, target.is_private, target.session_key, jump_scope)) {
             activate_desk_tab(existing);
             close();
             return;
         }
     }
 
+    if (target.is_explicit) {
+        QPointer<Tab> placeholder = untouched_blank_placeholder();
+        close();
+        (void)m_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab(), target.is_private, AK::move(target.session_key));
+        cleanup_untouched_blank_placeholder(placeholder);
+        schedule_persist_tab_tree();
+        return;
+    }
+
     // Reuse a blank page if the user is sitting on one in the matching session; otherwise open a new tab so the previous page stays warm on the Desk.
     auto* current = m_tab_under_overlay ? m_tab_under_overlay.data() : m_window.current_tab();
     bool current_matches_session = current
-        && m_pending_new_tab_mode == BlujayTabTree::FolderMode::Default
-        && current->is_private() == want_private
-        && current->session_key() == want_session_key
+        && current->is_private() == target.is_private
+        && current->session_key() == target.session_key
         && (!m_task_scope_folder_id.has_value() || m_tab_tree.folder_of(current) == m_task_scope_folder_id);
     bool reuse_blank = !force_new_tab && current_matches_session && is_blank_url(current->url());
     navigate_to(url, !reuse_blank);
@@ -2728,7 +2731,7 @@ void BlujayOverlay::open_shelf_folder_all(String const& folder_id)
     auto root_shelf_session = shelf_folder_session(folder_id);
 
     // Clear any prior task scope first so new_tab_from_url doesn't attach these pages into an unrelated folder.
-    QPointer<Tab> placeholder = (m_window.tab_count() == 1 && is_untouched_blank_tab(m_window.current_tab())) ? m_window.current_tab() : nullptr;
+    QPointer<Tab> placeholder = untouched_blank_placeholder();
     m_task_scope_folder_id.clear();
     close();
 
@@ -2819,36 +2822,24 @@ void BlujayOverlay::navigate_to(URL::URL const& url, bool in_new_tab)
     }
     clear_pending_pasted_link();
     auto const pending_mode = m_pending_new_tab_mode;
-    QPointer<Tab> blank_placeholder = (!in_new_tab && m_window.tab_count() == 1 && is_untouched_blank_tab(m_window.current_tab())) ? m_window.current_tab() : nullptr;
+    QPointer<Tab> blank_placeholder = in_new_tab ? nullptr : untouched_blank_placeholder();
     bool const reuse_blank_placeholder = blank_placeholder
         && pending_mode == BlujayTabTree::FolderMode::Default
         && !is_in_private_scope()
         && !is_in_isolated_scope()
         && (!m_edit_target_tab || m_edit_target_tab == blank_placeholder);
     bool const open_in_new_tab = !reuse_blank_placeholder && (in_new_tab || (isVisible() && m_mode == Mode::NewTab) || pending_mode != BlujayTabTree::FolderMode::Default || !tab);
-    Optional<WebView::IsPrivate> new_tab_private;
-    Optional<String> new_tab_session_key;
-    if (open_in_new_tab) {
-        if (pending_mode == BlujayTabTree::FolderMode::Private) {
-            new_tab_private = WebView::IsPrivate::Yes;
-            new_tab_session_key = next_private_session_key();
-        } else if (pending_mode == BlujayTabTree::FolderMode::Isolated && !is_in_private_scope()) {
-            new_tab_private = WebView::IsPrivate::No;
-            new_tab_session_key = next_isolated_container_id();
-        } else if (is_in_private_scope()) {
-            new_tab_private = WebView::IsPrivate::Yes;
-            new_tab_session_key = scoped_folder_session_key();
-        } else if (is_in_isolated_scope()) {
-            new_tab_private = WebView::IsPrivate::No;
-            new_tab_session_key = scoped_folder_session_key();
-        }
-    }
+    Optional<TargetSession> target_session;
+    if (open_in_new_tab)
+        target_session = resolve_target_session();
     close();
     if (open_in_new_tab) {
-        auto& new_tab = m_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab(), new_tab_private, AK::move(new_tab_session_key));
-        if (pending_title.has_value()) {
+        Optional<WebView::IsPrivate> new_tab_private;
+        if (target_session->is_private == WebView::IsPrivate::Yes || target_session->session_key.has_value())
+            new_tab_private = target_session->is_private;
+        auto& new_tab = m_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab(), new_tab_private, AK::move(target_session->session_key));
+        if (pending_title.has_value())
             m_tab_tree.set_custom_title(&new_tab, *pending_title);
-        }
         cleanup_untouched_blank_placeholder(blank_placeholder);
         schedule_persist_tab_tree();
         return;
@@ -2868,16 +2859,8 @@ void BlujayOverlay::navigate_to(URL::URL const& url, bool in_new_tab)
 
 void BlujayOverlay::open_page(StringView url)
 {
-    if (auto parsed = URL::Parser::basic_parse(url); parsed.has_value()) {
-        auto const want_private = is_in_private_scope() ? WebView::IsPrivate::Yes : WebView::IsPrivate::No;
-        auto const want_session_key = scoped_folder_session_key();
-        if (auto* existing = find_open_tab_with_url(*parsed, want_private, want_session_key, m_task_scope_folder_id)) {
-            activate_desk_tab(existing);
-            close();
-            return;
-        }
-        navigate_to(*parsed, true);
-    }
+    if (auto parsed = URL::Parser::basic_parse(url); parsed.has_value())
+        open_shelf_url(*parsed, false);
 }
 
 Tab* BlujayOverlay::selected_tab() const

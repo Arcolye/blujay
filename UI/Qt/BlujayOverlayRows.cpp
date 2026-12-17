@@ -130,7 +130,7 @@ void BlujayOverlay::record_overlay_engagement(QString const& typed_input, u8 pic
         m_autocomplete->record_engagement(engagement.release_value());
 }
 
-BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_filtering, bool looks_like_url, bool allow_folder_first, QString const& text, QString const& filter, QSet<QString>& listed_urls)
+BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switcher, bool is_filtering, bool looks_like_url, QString const& text, QString const& filter, QSet<QString>& listed_urls)
 {
     DeskRebuildResult result;
     m_desk_rows->clear();
@@ -363,7 +363,7 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
             int row = matched.is_folder
                 ? add_desk_folder_row(matched.folder_id, 0, true, true)
                 : add_tab_row(matched.entry);
-            if (row >= 0 && result.best_match.row < 0 && (allow_folder_first || !matched.is_folder)) {
+            if (row >= 0 && result.best_match.row < 0) {
                 result.best_match = { .row = row, .score = matched.score };
             }
         }
@@ -487,7 +487,7 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
     return result;
 }
 
-BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switcher, bool is_filtering, bool allow_folder_first, QString const& filter, QSet<QString> const& open_urls, QSet<QString>& listed_urls)
+BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switcher, bool is_filtering, QString const& filter, QSet<QString> const& open_urls, QSet<QString>& listed_urls)
 {
     BestFilterMatch best_match;
     m_shelf_rows->clear();
@@ -638,7 +638,7 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
                 row_item->setData(ROW_SESSION_MODE_ROLE, to_underlying(matched.session_mode));
             }
             int row = m_shelf_rows->count() - 1;
-            if (best_match.row < 0 && (allow_folder_first || !matched.is_folder))
+            if (best_match.row < 0)
                 best_match = { .row = row, .score = matched.score };
         }
 
@@ -723,7 +723,6 @@ void BlujayOverlay::rebuild_rows()
         && text == qstring_from_ak_string(m_pending_pasted_url->serialize());
     auto looks_like_url = is_filtering
         && (has_pending_pasted_url || should_prioritize_blujay_literal_url(ak_string_from_qstring(text)));
-    auto allow_folder_first = m_mode == Mode::NewTab;
 
     m_desk_delegate->set_filtering(is_filtering);
     m_shelf_delegate->set_filtering(is_filtering);
@@ -745,8 +744,8 @@ void BlujayOverlay::rebuild_rows()
 
     // Build Shelf first so listed_urls includes Shelf URLs when deduplicating deeper History on the Desk.
     QSet<QString> listed_urls;
-    auto shelf_best = rebuild_shelf_rows(is_switcher, is_filtering, allow_folder_first, filter, open_urls, listed_urls);
-    auto desk_result = rebuild_desk_rows(is_switcher, is_filtering, looks_like_url, allow_folder_first, text, filter, listed_urls);
+    auto shelf_best = rebuild_shelf_rows(is_switcher, is_filtering, filter, open_urls, listed_urls);
+    auto desk_result = rebuild_desk_rows(is_switcher, is_filtering, looks_like_url, text, filter, listed_urls);
 
     if (is_filtering) {
         int desk_first = first_selectable_row(m_desk_rows);

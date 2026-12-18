@@ -38,14 +38,14 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
 ---
 
 ### 2.2 Modal Keyboard Command System & `about:shortcuts`
-- **Single Source of Truth:** `UI/Qt/BlujayKeymap.{h,cpp}` defines every overlay command binding, page-level shortcut, and address-field shortcut in one table. Both `BlujayOverlay::handle_overlay_key()` and the `about:shortcuts` WebUI page read this table.
+- **Single Source of Truth:** `UI/Qt/BlujayKeymap.{h,cpp}` owns every overlay binding, toggle key, editing-mode command, and page-level shortcut, driving both `BlujayOverlay::handle_overlay_key()` and `about:shortcuts`.
 - **Command Mode vs. Address Editing Mode:**
   - Opening the overlay with a modifier tap (or right-clicking dead space) enters **Command Mode** (`m_is_editing == false`), where single keys execute commands on the highlighted row.
   - Pressing `L`, `T`, `/`, `P`, `I`, or clicking the address bar enters **Editing Mode** (`m_is_editing == true`). `Esc` returns from Editing Mode to Command Mode; a second `Esc` closes the overlay.
 - **Core Overlay Command Bindings:**
-  - **Navigation & Focus:** `↑`/`↓` (`PgUp`/`PgDn`) select rows; `Tab`/`Shift+Tab` switch between Desk and Shelf; `Enter` activates row (`Ctrl+Enter`/`⌘+Enter` opens in new tab); `1`–`9` jump to or open that numbered Shelf bookmark; `→` steps into a Desk folder (or converts a tab/branch into a Desk folder) or expands a Shelf folder; `←` / `Backspace` steps out of a Desk folder, collapses a branch, or jumps to parent; `Space` folds/unfolds; `Esc` closes.
-  - **Opening & Address:** `L` edits the selected tab's address; `T` or `/` opens unified jump/search/new-tab mode; `P` opens a new Private tab; `I` opens a new Isolated tab; `V` pastes an address (opens a new tab rather than clobbering the current page) or imports pasted Markdown/URLs.
-  - **Organizing & Shelf:** `G` creates a new folder on the active pane (Desk or Shelf) with inline `Normal | Isolated | Private` mode chips (`Tab` cycles modes); `E` / `F2` renames the selected Desk tab, Desk folder, or Shelf item in place; `S` saves the selected Desk tab/folder to the Shelf; `Shift+S` saves a tab and its children as a Shelf folder; `D` toggles bookmarking on the Shelf.
+  - **Navigation & Focus:** `↑`/`↓` (`PgUp`/`PgDn`) select rows; `Tab`/`Shift+Tab` switch between Desk and Shelf; `Enter` activates row (`Ctrl+Enter`/`⌘+Enter` opens in new tab); `1`–`9` open that numbered Shelf bookmark; `→` expands a collapsed row first, or steps into a Desk folder / promotes a tab; `←` / `Backspace` steps out, collapses, or jumps to parent; `Space` folds/unfolds (visual only); `Esc` closes.
+  - **Opening & Address:** `L` edits the selected tab's address; `T` or `/` opens unified jump/search/new-tab mode; `P` opens a new Private tab; `I` opens a new Isolated tab; `V` pastes an address into a new tab or imports pasted Markdown/URLs.
+  - **Organizing & Shelf:** `G` creates a new folder on the active pane (Desk or Shelf) with inline `Normal | Isolated | Private` mode chips (`Tab` cycles modes); `E` / `F2` renames the selected Desk tab, Desk folder, or Shelf item in place; `S` saves the selected Desk tab or folder to the Shelf root; `Shift+S` saves a tab and its children as a Shelf folder.
   - **Closing & Undo:** `W` closes the selected Desk tab or entire Desk folder, or removes the selected Shelf item/folder; `Shift+W` closes a tab and its forked children; `U` undoes the last close, Shelf removal, or rename; `Shift+T` reopens the last closed tab.
   - **Page & Utility:** `R`/`F5` reloads; `Shift+R` hard reloads; `M` toggles mute on the selected tab; `C` copies URL; `Shift+C` copies selected item/branch/folder as Markdown; `X` copies Desk & Shelf as Markdown; `Shift+X` saves Desk & Shelf to a `.md` file; `F` find in page; `H` history; `J` downloads; `,` settings; `N` new window; `Shift+N` new Private folder; `+`/`-`/`0` zoom; `?` opens `about:shortcuts`.
 - **Page-Level Shortcuts:** `Ctrl+←`/`→` (Linux) or `⌘+←`/`→` (macOS) navigate back/forward with the History Trail HUD (ignored while editing text in a page); `Ctrl+1–9` / `⌘+1–9` (and `Alt+1–9` on Linux) jump to or open bookmarks in Shelf overlay order; `Ctrl+Tab` / `Ctrl+Shift+Tab` open the MRU Switcher (hold `Ctrl`, release to commit); `Ctrl+Shift+C` / `⌘+Shift+C` copies the current page URL with a toast; `Ctrl+Shift+N` / `⌘+Shift+N` opens a new Private folder.
@@ -61,7 +61,7 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
   - Top bar `+` button is the single New Tab trigger (updating its tooltip to reflect the active Desk folder scope, with right-click access to `New Tab`, `New Isolated Tab`, and `New Private Tab`).
   - Desk header displays `"Desk"` (or a multi-segment clickable breadcrumb `"‹ DESK › Parent › 📁 Current"` with mode pill when stepped into a Desk folder) and a right-aligned `+ Folder` ghost action (creating a top-level folder or subfolder in the active scope).
   - Shelf header displays `"Shelf"` and a matching right-aligned `+ Folder` ghost action.
-- **Custom Row Rendering (`OverlayRowDelegate`):**
+- **Custom Row Rendering (`OverlayRowDelegate` in `UI/Qt/BlujayOverlayWidgets.{h,cpp}`):**
   - **Favicon badges** scale images to fill the `24×24` rounded icon container (`badge_rect`) cleanly.
   - **1–9 keycaps** sit in the left gutter of the Shelf for the first nine visible bookmarks.
   - **Currently displayed indicator** flush inside the left edge of Desk rows:
@@ -72,9 +72,9 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
   - **Tree indentation** draws crisp 1px vertical guide lines up to `MAX_VISUAL_TREE_DEPTH = 4`.
 - **Full Mouse & Drag-and-Drop Support:**
   - Single-click activates (toggles collapse on chevrons, closes on hover `×`, steps into a Desk folder, or switches to a Desk tab); middle-click closes a Desk tab or opens a Shelf/history item in a new tab; right-click opens themed context menus for Desk tabs, Desk folders, Shelf bookmarks, Shelf folders, history rows, and pane headers.
-  - Drag-and-drop supports: reordering/nesting Desk tabs onto other Desk tabs or Desk folders (including dragging Normal tabs into Isolated/Private folders/tabs to reopen them in that session), dragging Desk tabs/branches/folders onto the Shelf, and reordering/moving Shelf items and folders.
+  - Drag-and-drop supports: reordering/nesting Desk tabs and folders (dropping into a folder or under a parent tab tightens sessions monotonically; dropping beside a standalone Isolated/Private tab preserves the dragged tab's own session), dragging Desk tabs or folders onto the Shelf, and reordering/moving Shelf items and folders.
 
-**Key files:** `UI/Qt/BlujayOverlay.{h,cpp}`.
+**Key files:** `UI/Qt/BlujayOverlay.{h,cpp}`, `UI/Qt/BlujayOverlayWidgets.{h,cpp}`, `UI/Qt/BlujayOverlayRows.cpp`, `UI/Qt/BlujayOverlayMenus.cpp`.
 
 ---
 
@@ -96,7 +96,7 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
   - Closing the current tab returns focus to the previously visited tab using `m_activation_history` (strictly tabs the user actually visited, distinct from `m_recent_tabs` which places freshly forked background tabs at index 1 for `Ctrl+Tab`), falling back to parent tab, then `m_recent_tabs`.
 - **Persistence:** Saved asynchronously to `<profile>/data/BlujayTabTree.json` keyed by `SessionTabId` (parents/children, collapsed tabs, custom titles, non-Private folders with `mode` & `session_key`, and standalone Isolated tabs' `tab_sessions`). Private folders and tabs are never persisted.
 
-**Key files:** `UI/Qt/BlujayTabTree.{h,cpp}`, `UI/Qt/BlujayOverlay.cpp`, `Libraries/LibWebView/Settings.{h,cpp}`, `Base/res/ladybird/about-pages/settings/tabs.js`, `Tests/UI/Qt/TestBlujayTabTree.cpp`.
+**Key files:** `UI/Qt/BlujayTabTree.{h,cpp}`, `UI/Qt/BlujayOverlay.{h,cpp}`, `UI/Qt/BlujayOverlayRows.cpp`, `UI/Qt/BlujayOverlayMenus.cpp`, `Libraries/LibWebView/Settings.{h,cpp}`, `Base/res/ladybird/about-pages/settings/tabs.js`, `Tests/UI/Qt/TestBlujayTabTree.cpp`.
 
 ---
 
@@ -130,21 +130,18 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 
 #### UI & Workflow Behavior
 - **Creating Isolated / Private Sessions:**
-  - `P` in overlay → standalone Private tab (unique ephemeral `session_key`).
-  - `I` in overlay → standalone Isolated tab (unique persistent `container_id`).
-  - `G` in overlay → create Desk or Shelf folder with `Normal | Isolated | Private` mode chips.
-  - `Ctrl+Shift+N` / `Shift+N` → `New Private Folder` (replaces "New Private Window" in menus/actions).
-- **Inheritance:** Links forked from a Private or Isolated tab (`Ctrl+Click`, middle-click, `window.open`, `Duplicate Tab`, Picture-in-Picture) inherit the parent's `is_private()` and `session_key()`.
-- **Shelf Folders & Individual Shelf Bookmarks:**
-  - Both Shelf folders and individual Shelf bookmarks store their `{ mode, container_id }` in `<profile>/data/BlujayShelfState.json` (under `"folder_modes"`, keyed by bookmark/folder UUID).
-  - Saving a Desk folder (`S`) or individual Desk tab (`S` / drag-to-Shelf) preserves its `Isolated` `container_id` or `Private` mode automatically.
-  - Right-clicking any Desk folder, Shelf folder, or Shelf bookmark provides a **Mode** switcher (`Normal`, `Isolated (Own Cookies)`, `Private (No History)`) and **Clear Cookies & Site Data** (for Isolated/Private sessions).
-  - Clicking an Isolated Shelf bookmark opens (or jumps to) a tab with that exact `container_id`—enabling multiple independent persistent logins to the same site (e.g. `Facebook A` and `Facebook B` side by side on the Shelf).
-  - Switching a Desk folder to Private, dragging a Normal tab onto an Isolated/Private folder or tab, or choosing **Close & Erase History** reopens/closes the tabs cleanly and erases their URLs from `HistoryStore` and `SessionStore` when transitioning to Private.
-- **Visual Cues:** Violet `Private` pill and teal `Isolated` pill appear inside the overlay (on folders, standalone tabs, standalone Shelf bookmarks, and the Desk scope header). The overlay switches to the dark-violet private palette whenever stepped into a Private folder or creating a Private tab/folder. Rendered web pages show no border or chrome.
+  - `P` (Private tab), `I` (Isolated tab), `G` (folder with mode chips), and `Ctrl+Shift+N` / `Shift+N` (`New Private Folder`).
+  - Explicit `P`/`I` requests always win—picking a matched Desk tab, Shelf bookmark, history/search row, or pasting URLs/Markdown opens them in that requested session.
+- **Inheritance & Private Monotonicity:**
+  - Forked links (`Ctrl+Click`, middle-click, `window.open`, `Duplicate Tab`, PiP) inherit their parent's session.
+  - Private is monotonic across both Desk and Shelf: nothing inside a Private folder can downgrade to persistent Isolated mode, and switching a folder to Private clears descendant Isolated overrides.
+- **Shelf Folders & Bookmarks:**
+  - Stored in `<profile>/data/BlujayShelfState.json` (`"folder_modes"`). Saving a Desk tab or folder (`S` / drag) preserves its mode and `container_id`; clicking an Isolated bookmark opens/jumps to that exact container (supporting multiple persistent logins to the same site).
+  - Right-clicking any Desk folder, Shelf folder, or Shelf bookmark offers the same inheritance-aware **Mode** submenu and **Clear Cookies & Site Data**. Transitioning Desk tabs to Private or choosing **Close & Erase History** erases their URLs from `HistoryStore` and `SessionStore`.
+- **Visual Cues:** Violet `Private` and teal `Isolated` pills show own mode in tree view and effective mode in flat search. The overlay switches to the dark-violet palette in Private contexts; rendered web pages stay chromeless.
 - **Session Restore:** `BrowserWindow::create_restored_tab()` looks up `BlujayOverlay::saved_session_key_for_tab(restored.tab_id)` so Isolated tabs restore directly into their persistent container.
 
-**Key files:** `Libraries/LibWebView/{Application,BrowsingSession,CookieJar,RequestServerManager,ViewImplementation,CanonicalNavigable,CanonicalTraversable,WebContentPage,WebWorkerClient,WorkerAgentManager}.{h,cpp}`, `Services/Hub/{HubServer.ipc,ConnectionFromUI,View}.{h,cpp}`, `UI/Qt/{RemoteView,WebContentView,Tab,BrowserWindow,Application,ApplicationActions,PictureInPictureWindow,BlujayOverlay,BlujayTabTree,BlujayTheme,Theme}.{h,cpp}`, `Tests/LibWebView/TestRequestServerClientSessions.cpp`.
+**Key files:** `Libraries/LibWebView/{Application,BrowsingSession,CookieJar,RequestServerManager,ViewImplementation,CanonicalNavigable,CanonicalTraversable,WebContentPage,WebWorkerClient,WorkerAgentManager}.{h,cpp}`, `Services/Hub/{HubServer.ipc,ConnectionFromUI,View}.{h,cpp}`, `UI/Qt/{RemoteView,WebContentView,Tab,BrowserWindow,Application,ApplicationActions,PictureInPictureWindow,BlujayOverlay,BlujayTabTree,BlujayTheme,Theme}.{h,cpp}`, `UI/Qt/BlujayOverlayMenus.cpp`, `UI/Qt/BlujayOverlayRows.cpp`, `Tests/LibWebView/TestRequestServerClientSessions.cpp`, `Tests/UI/Qt/TestBlujayOverlayBlur.cpp`.
 
 ---
 
@@ -178,7 +175,7 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
   - Concise toasts inform the user (e.g., `"Closed tab — press U to undo"`, `"Closed folder — press U to undo"`—deliberately omitting tab/folder names to keep toasts scannable).
 - **`Shift+T` Deduplication:** When `U` restores closed tabs, `consume_session_closed_tabs()` removes matching entries from Ladybird's `SessionStore` recently-closed units so pressing `Shift+T` afterward won't reopen duplicates; conversely, `did_reopen_tab()` consumes matching entries from `m_undo_stack` when `Shift+T` is used directly.
 
-**Key files:** `UI/Qt/BlujayOverlay.{h,cpp}`.
+**Key files:** `UI/Qt/BlujayOverlay.{h,cpp}`, `UI/Qt/BlujayOverlayUndo.cpp`.
 
 ---
 
@@ -186,13 +183,13 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 - **Unified `T` and `/` Modes:** Both open the overlay with an empty address/search bar focused so typing filters the Desk and Shelf live while also querying history and search suggestions.
 - **Smart Ranking & Literal URL Detection (`UI/Qt/BlujayAutocomplete.{h,cpp}`):**
   - `should_prioritize_blujay_literal_url()` checks whether the input looks like a real address (`https://...`, `x.com`, `localhost:3000`, `about:settings`, IPv4/IPv6) while ignoring accidental relative filenames in the current working directory.
-  - Until input looks like a literal URL, `score_blujay_filter_match()` ranks matching Desk tabs/folders and Shelf bookmarks/folders **ahead** of the `"Go to <input>"` / search row so pressing `Enter` jumps directly to your matching tab or Shelf item.
+  - Until input looks like a literal URL, `score_blujay_filter_match()` ranks matching Desk and Shelf items **ahead** of the `"Go to <input>"` / search row uniformly across all editing modes (`L`, `T`, `/`, `P`, `I`).
 - **History & Search Engine Suggestions:**
   - Queries Ladybird's `WebView::Autocomplete` (using a separate private autocomplete instance in Private contexts).
   - `partition_blujay_autocomplete_suggestions()` splits results into History matches (deduplicated against normalized URLs already listed on Desk/Shelf) and Search Engine suggestions (omitted when in local-only search mode).
 - **Autocomplete Learning (`record_engagement`):** Every pick from the overlay (Go, OpenTab, Bookmark, History, SearchSuggestion) reports a `WebView::OmniboxEngagement` back to Ladybird's autocomplete service (suppressed in Private contexts) so history ranking improves over time.
 
-**Key files:** `UI/Qt/BlujayAutocomplete.{h,cpp}`, `UI/Qt/BlujayOverlay.cpp`, `Tests/UI/Qt/TestBlujayAutocomplete.cpp`.
+**Key files:** `UI/Qt/BlujayAutocomplete.{h,cpp}`, `UI/Qt/BlujayOverlay.cpp`, `UI/Qt/BlujayOverlayRows.cpp`, `Tests/UI/Qt/TestBlujayAutocomplete.cpp`.
 
 ---
 
@@ -204,9 +201,9 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
   - `parse_blujay_markdown_import()` classifies pasted text into three actions:
     - `None` (plain text or single bare URL) → normal paste (`V` in Command Mode opens a new tab with the pasted URL instead of replacing the current page).
     - `FillSingleUrl` (a single `[Title](url)` link) → fills the clean URL into the address bar and remembers the title so navigating applies it as the tab's custom title.
-    - `ImportToDesk` (multiple URLs, nested Markdown lists, or headed sections/folders) → creates deferred tabs (`new_deferred_tab_from_url`) and Desk folders/branches directly on the Desk (scoped to the active Desk folder if stepped in) without closing the overlay.
+    - `ImportToDesk` (multiple URLs, nested Markdown lists, or headed sections/folders) → creates deferred tabs (`new_deferred_tab_from_url`) and Desk folders/branches directly on the Desk (scoped to the active Desk folder and session) without closing the overlay.
 
-**Key files:** `UI/Qt/BlujayMarkdown.{h,cpp}`, `UI/Qt/BlujayOverlay.cpp`, `Tests/UI/Qt/TestBlujayMarkdown.cpp`.
+**Key files:** `UI/Qt/BlujayMarkdown.{h,cpp}`, `UI/Qt/BlujayOverlayMarkdown.cpp`, `Tests/UI/Qt/TestBlujayMarkdown.cpp`.
 
 ---
 
@@ -230,12 +227,12 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 
 ### 2.11 Click-Anchored Page Toasts & Utility Shortcuts
 - **Click Position Tracking (`UI/Qt/WebContentView.{h,cpp}`):** Records the logical viewport position and timestamp of the most recent mouse click or context-menu open (`recent_click_position(max_age_ms = 1500)`).
-- **Anchored Feedback Pills (`BlujayOverlay::show_toast` + `toast_position_for_viewport`):**
+- **Anchored Feedback Pills (`BlujayToast` in `UI/Qt/BlujayToast.{h,cpp}` + `toast_position_for_viewport`):**
   - Opening a link in a background tab shows **`"Forked ↴"`** anchored right above/below the click point (instead of top-center).
   - Opening a link in a foreground child tab (`target="_blank"` or `window.open()`) shows **`"New tab ↗"`** anchored near the click point so left-clicks that open a new tab are unmistakable.
   - Other status toasts (`Copied ...`, `Saved to Shelf ★`, `Closed tab — press U to undo`, etc.) float cleanly at top-center.
 
-**Key files:** `UI/Qt/WebContentView.{h,cpp}`, `UI/Qt/BlujayOverlay.{h,cpp}`, `UI/Qt/BrowserWindow.cpp`.
+**Key files:** `UI/Qt/WebContentView.{h,cpp}`, `UI/Qt/BlujayToast.{h,cpp}`, `UI/Qt/BlujayOverlay.{h,cpp}`, `UI/Qt/BrowserWindow.cpp`.
 
 ---
 
@@ -260,7 +257,7 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
   4. **System Neutral Fallback** → neutral Light/Dark surfaces with the system accent color.
 - **Contrast & Scrollbars:** `contrasting_text_color()` selects legible foreground colors using WCAG relative luminance. Overlay list scrollbars are custom-styled to match the active theme.
 
-**Key files:** `UI/Qt/BlujayTheme.{h,cpp}`, `UI/Qt/Theme.{h,cpp}`, `UI/Qt/BlujayOverlay.cpp`, `Tests/UI/Qt/TestBlujayTheme.cpp`.
+**Key files:** `UI/Qt/BlujayTheme.{h,cpp}`, `UI/Qt/Theme.{h,cpp}`, `UI/Qt/BlujayOverlay.cpp`, `UI/Qt/BlujayOverlayWidgets.{h,cpp}`, `UI/Qt/BlujayToast.{h,cpp}`, `Tests/UI/Qt/TestBlujayTheme.cpp`.
 
 ---
 
@@ -308,6 +305,7 @@ Most of Blujay lives in self-contained `UI/Qt/Blujay*` files, keeping upstream d
 ### 3.2 Explicitly Removed / Rejected Features (Do Not Re-Introduce)
 - **Hold / Pinned tabs tier:** Removed (`e82d8fe70c5`); legacy pinned tabs from older sessions are automatically unpinned on restore.
 - **Separate Private Windows:** Replaced by Private Desk folders (`Shift+N` / `Ctrl+Shift+N`) and standalone Private tabs (`P`).
+- **`D` (`ToggleBookmark`) overlay command:** Removed (`dd36de78434`); superseded by `S` (save to Shelf root) and `W` (undoable remove from Shelf), avoiding URL-only ambiguity across Isolated bookmarks.
 - **12-hour auto-archive / Little Arc / Peek / Arc Spaces:** Explicitly rejected in `TODO.md`.
 
 ### 3.3 Desired features that may become more feasible in a future version of Ladybird

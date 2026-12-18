@@ -442,7 +442,6 @@ private:
     QString selected_shelf_id() const;
     QString selected_row_url() const;
     void go_to_shelf_number(int number);
-    void toggle_bookmark();
     void rebuild_rows_keeping_selection();
     // Rebuilds the lists with the same row selected, wherever it moved to, such as when history arrives after typing.
     void rebuild_rows_keeping_current_item();

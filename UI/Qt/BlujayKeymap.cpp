@@ -45,7 +45,6 @@ static constexpr auto s_command_bindings = to_array<BlujayBinding>({
     { Qt::Key_X, Qt::ShiftModifier, BlujayCommand::SaveMarkdownFile, 0, "Shift X"sv, "Save Desk and Shelf tabs and folders to a Markdown file"sv },
     { Qt::Key_V, Qt::NoModifier, BlujayCommand::PasteAddress, 0, "V"sv, "Paste an address, or import Markdown / URLs onto the Desk"sv },
     { Qt::Key_F, Qt::NoModifier, BlujayCommand::FindInPage, 0, "F"sv, "Find in page"sv },
-    { Qt::Key_D, Qt::NoModifier, BlujayCommand::ToggleBookmark, 0, "D"sv, "Toggle the selected page on the Shelf"sv },
     { Qt::Key_H, Qt::NoModifier, BlujayCommand::History, 0, "H"sv, "History"sv },
     { Qt::Key_J, Qt::NoModifier, BlujayCommand::Downloads, 0, "J"sv, "Downloads"sv },
     { Qt::Key_Comma, Qt::NoModifier, BlujayCommand::Settings, 0, ","sv, "Settings"sv },

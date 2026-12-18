@@ -36,7 +36,6 @@ enum class BlujayCommand : u8 {
     SaveMarkdownFile,
     PasteAddress,
     FindInPage,
-    ToggleBookmark,
     History,
     Downloads,
     Settings,

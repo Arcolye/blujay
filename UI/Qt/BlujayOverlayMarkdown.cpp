@@ -103,16 +103,12 @@ bool BlujayOverlay::try_import_pasted_markdown(QString const& raw_text, bool fro
     auto active_scope = (m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id))
         ? m_task_scope_folder_id
         : Optional<BlujayTabTree::DeskFolderId> {};
+    auto target_session = resolve_target_session();
     Optional<WebView::IsPrivate> import_private;
     Optional<String> import_session_key;
-    if (active_scope.has_value()) {
-        if (m_tab_tree.is_folder_private(*active_scope)) {
-            import_private = WebView::IsPrivate::Yes;
-            import_session_key = m_tab_tree.folder_session_key(*active_scope);
-        } else if (m_tab_tree.is_folder_isolated(*active_scope)) {
-            import_private = WebView::IsPrivate::No;
-            import_session_key = m_tab_tree.folder_session_key(*active_scope);
-        }
+    if (target_session.is_private == WebView::IsPrivate::Yes || target_session.session_key.has_value()) {
+        import_private = target_session.is_private;
+        import_session_key = target_session.session_key;
     }
 
     size_t imported_tab_count = 0;
@@ -157,7 +153,15 @@ bool BlujayOverlay::try_import_pasted_markdown(QString const& raw_text, bool fro
     auto import_node_into = [&](auto& self, BlujayMarkdownNode const& node, Optional<BlujayTabTree::DeskFolderId> target_folder) -> void {
         if (node.is_folder()) {
             auto title = node.title.is_empty() ? MUST(String::from_utf8("Imported"sv)) : node.title;
-            auto folder_id = m_tab_tree.create_empty_folder(title, BlujayTabTree::FolderMode::Default, {}, target_folder);
+            auto folder_mode = BlujayTabTree::FolderMode::Default;
+            Optional<String> folder_session_key;
+            if (target_session.is_explicit && target_folder == active_scope) {
+                folder_mode = target_session.is_private == WebView::IsPrivate::Yes
+                    ? BlujayTabTree::FolderMode::Private
+                    : BlujayTabTree::FolderMode::Isolated;
+                folder_session_key = import_session_key;
+            }
+            auto folder_id = m_tab_tree.create_empty_folder(title, folder_mode, AK::move(folder_session_key), target_folder);
             for (auto const& child : node.children)
                 self(self, child, folder_id);
             m_tab_tree.prune_folder_if_empty(folder_id);

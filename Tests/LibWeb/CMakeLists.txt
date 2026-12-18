@@ -30,8 +30,10 @@ set(TEST_SOURCES
     TestImageData.cpp
     TestInlineStyle.cpp
     TestLoaderConfig.cpp
+    TestLocalTraversableNavigable.cpp
     TestMimeSniff.cpp
     TestNumbers.cpp
+    TestPageHoverLink.cpp
     TestSecureContexts.cpp
     TestSessionHistoryEntry.cpp
     TestSharedCompiledStyleSheet.cpp

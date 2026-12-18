@@ -3678,13 +3678,14 @@ void BlujayOverlay::commit_inline_edit()
             }
         } else {
             if (item->bookmark().title != new_title) {
+                auto const& bookmark = item->bookmark();
                 push_undo_entry(UndoRenamedShelfItem {
                     .id = id,
                     .is_folder = false,
-                    .url = item->bookmark().url,
-                    .previous_title = item->bookmark().title,
+                    .url = bookmark.url,
+                    .previous_title = bookmark.title,
                 });
-                store.edit_bookmark(id, item->bookmark().url, new_title);
+                store.edit_bookmark(id, bookmark.url, new_title, bookmark.favicon_hash, bookmark.favicon_is_site_fallback);
             }
         }
         show_toast(tr("Renamed to “%1”").arg(text));

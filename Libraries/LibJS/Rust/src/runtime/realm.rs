@@ -29,6 +29,14 @@ use crate::runtime::intrinsics::Intrinsics;
 use crate::runtime::object::allocate_object;
 use crate::runtime::realm_watchpoints::{DefaultArrayPrototypeChain, WatchedCondition};
 use crate::runtime::shape::Shape;
+use crate::runtime::weak_map::WeakMap;
+
+/// Whether to install the global property for %SharedArrayBuffer%. The intrinsic itself is always available.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SharedArrayBufferBinding {
+    Exposed,
+    Hidden,
+}
 
 /// The parts of a realm the interpreter does not read.
 #[derive(Default)]
@@ -51,6 +59,10 @@ pub struct RealmStorage {
     /// Whether ToPrimitive of a String object that inherits from %String.prototype% gives its [[StringData]] (see
     /// `runtime::realm_watchpoints`).
     pub(crate) string_objects_convert_to_their_string_data: WatchedCondition,
+    /// The stack strings that the stack getter built for objects of the realm whose error data the objects of several
+    /// realms share, keyed weakly by the object. The stack getter creates the map on the first such read (see
+    /// `ErrorData::cached_string()`).
+    pub(crate) stack_strings_of_objects_with_shared_error_data: Cell<Option<Gc<WeakMap>>>,
     /// Whether this is the VM's empty realm, which nothing may fill (see `Vm::empty_realm()`).
     empty: bool,
 }
@@ -74,6 +86,9 @@ unsafe impl Trace for Realm {
             .trace(visitor);
         self.storage.string_objects_convert_to_their_string_data.trace(visitor);
         self.storage.default_array_prototype_chain.trace(visitor);
+        self.storage
+            .stack_strings_of_objects_with_shared_error_data
+            .trace(visitor);
         // NB: JIT code reads the sets through these fields, so they are visited in place, where a collection that
         //     moves the sets rewrites them.
         self.array_iterator_next_watchpoint_set.trace(visitor);
@@ -193,7 +208,13 @@ impl Realm {
     ) -> ThrowCompletionOr<OwnedExecutionContext> {
         // 7. Let newContext be a new execution context.
         let new_context = OwnedExecutionContext::create(0, 0, 0);
-        Self::initialize_host_defined_realm_in(vm, &new_context, create_global_object, create_global_this_value)?;
+        Self::initialize_host_defined_realm_in(
+            vm,
+            &new_context,
+            create_global_object,
+            create_global_this_value,
+            SharedArrayBufferBinding::Exposed,
+        )?;
         Ok(new_context)
     }
 
@@ -205,6 +226,7 @@ impl Realm {
         new_context: &ExecutionContext,
         create_global_object: Option<&dyn Fn(Gc<Realm>) -> Gc<Object>>,
         create_global_this_value: Option<&dyn Fn(Gc<Realm>) -> Gc<Object>>,
+        shared_array_buffer: SharedArrayBufferBinding,
     ) -> ThrowCompletionOr<Gc<Realm>> {
         // 1. Let realm be a new Realm Record
         let realm = Realm::create(vm);
@@ -262,11 +284,15 @@ impl Realm {
         // 16. Set realm.[[GlobalObject]] to global.
         realm.global_object.set(Some(global));
 
+        // OPTIMIZATION: No other object has the properties of the global object, so it gets a shape of its own. The JIT
+        //               only treats global variables that are never assigned as constants in an object with such a shape.
+        global.start_with_dictionary_shape(vm);
+
         // 17. Set realm.[[GlobalEnv]] to NewGlobalEnvironment(global, thisValue).
         realm.set_global_environment(GlobalEnvironment::create(vm, global, this_value));
 
         // 18. Perform ? SetDefaultGlobalBindings(realm).
-        set_default_global_bindings(vm, realm);
+        set_default_global_bindings(vm, realm, shared_array_buffer);
 
         // 19. Create any host-defined global object properties on global.
         global.initialize(vm, realm);

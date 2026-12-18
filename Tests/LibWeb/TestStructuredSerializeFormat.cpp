@@ -19,10 +19,8 @@
 #include <LibWeb/Geometry/DOMRect.h>
 #include <LibWeb/Geometry/DOMRectReadOnly.h>
 #include <LibWeb/HTML/ImageBitmap.h>
-#include <LibWeb/HTML/ImageData.h>
 #include <LibWeb/HTML/MessagePort.h>
 #include <LibWeb/WebIDL/DOMException.h>
-#include <LibWeb/WebIDL/QuotaExceededError.h>
 
 #if !defined(AK_OS_WINDOWS)
 #    include <fcntl.h>
@@ -389,8 +387,8 @@ TEST_CASE(geometry_serializables_encode_to_frozen_bytes)
         auto record = serializable_storage_record("DOMMatrixReadOnly"sv, 1, body);
         expect_storage_encoding(MUST(storage_deserialize(record)), record);
 
-        auto mutable_matrix = Web::Geometry::DOMMatrix::create();
-        expect_storage_encoding(mutable_matrix, serializable_storage_record("DOMMatrix"sv, 1, body));
+        auto mutable_record = serializable_storage_record("DOMMatrix"sv, 1, body);
+        expect_storage_encoding(MUST(storage_deserialize(mutable_record)), mutable_record);
     }
 
     {
@@ -412,7 +410,6 @@ TEST_CASE(image_serializables_encode_to_frozen_bytes)
     {
         // NB: The global object of a principal realm has the interface objects.
         auto image_wrapper = create_test_value(principal_test_settings(), "new ImageData(1, 1)"sv);
-        auto image = GC::Ref { unwrap_wrappable<Web::HTML::ImageData>(image_wrapper) };
         auto pixels = property_of(image_wrapper, "data"sv);
 
         // Build the data sub-value from the live typed array.
@@ -422,7 +419,7 @@ TEST_CASE(image_serializables_encode_to_frozen_bytes)
         append_storage_signed_leb128(body, 1); // width
         append_storage_signed_leb128(body, 1); // height
         append_storage_string(body, "srgb"sv);
-        expect_storage_encoding(image, serializable_storage_record("ImageData"sv, 1, body));
+        expect_storage_encoding(image_wrapper, serializable_storage_record("ImageData"sv, 1, body));
     }
 
     {
@@ -609,8 +606,11 @@ static Web::HTML::SerializedTransferRecord decode_queued_message(IPC::Decoder& d
     }
 
     auto shared_buffers = MUST(decoder.decode<Vector<Core::AnonymousBuffer>>());
+    Vector<Core::ImmutableBytes> shared_blob_bytes;
+    for (auto count = MUST(decoder.decode_size()); count > 0; --count)
+        shared_blob_bytes.append(Core::ImmutableBytes::adopt(MUST(decoder.decode<ByteBuffer>())));
     auto shared_store_lifeline = MUST(decoder.decode<Web::HTML::SharedStoreLifeline>());
-    return { move(serialized), move(data_holders), move(shared_buffers), move(shared_store_lifeline) };
+    return { move(serialized), move(data_holders), move(shared_buffers), move(shared_blob_bytes), move(shared_store_lifeline) };
 }
 
 TEST_CASE(image_bitmaps_queued_on_a_transferred_message_port_keep_their_pixels)
@@ -743,6 +743,14 @@ TEST_CASE(image_bitmap_transfer_protects_against_backing_truncation)
     record.shared_buffers[0].bytes().copy_to({ backing.data<u8>(), backing.size() });
     record.shared_buffers[0] = move(backing);
 #    endif
+#    if defined(AK_OS_MACOS)
+    // macOS refuses a regular file as an anonymous buffer.
+    auto deserialized = Web::Bindings::structured_deserialize_with_transfer_for_testing(settings, record, "transferredForTesting"_utf16_fly_string);
+    EXPECT(deserialized.is_error());
+    if (deserialized.is_error())
+        Web::WebIDL::discard_exception(deserialized.release_error());
+    return;
+#    endif
     auto buffer = record.shared_buffers[0];
     EXPECT_EQ(transfer_data_holder_bytes(record.transfer_data_holders[0].buffer())[0], image_bitmap_transfer_type);
     EXPECT_EQ(deserialize_transferred_values(settings, record), 1u);
@@ -822,26 +830,27 @@ TEST_CASE(file_api_serializables_encode_to_frozen_bytes)
         expect_storage_encoding(blob, serializable_storage_record("Blob"sv, 1, body));
     }
 
-    auto file = Web::FileAPI::File::create("data"sv.bytes(), "f.txt"_utf16, {});
     {
+        // NB: The global object of a principal realm has the interface objects.
+        auto file = create_test_value(principal_test_settings(), "new File(['data'], 'f.txt', { lastModified: 1234 })"sv);
         Vector<u8> body;
         append_storage_string(body, ""sv); // default type
         append_storage_bytes(body, "data"sv.bytes());
         append_storage_string(body, "f.txt"sv);
-        append_storage_signed_leb128(body, file->last_modified());
+        append_storage_signed_leb128(body, 1234);
         expect_storage_encoding(file, serializable_storage_record("File"sv, 1, body));
     }
 
     {
         auto list = Web::FileAPI::FileList::create();
-        list->add_file(file);
+        list->add_file(Web::FileAPI::File::create("data"sv.bytes(), "f.txt"_utf16, {}, 1234));
         Vector<u8> body;
         append_storage_leb128(body, 1);
         Vector<u8> file_body;
         append_storage_string(file_body, ""sv);
         append_storage_bytes(file_body, "data"sv.bytes());
         append_storage_string(file_body, "f.txt"sv);
-        append_storage_signed_leb128(file_body, file->last_modified());
+        append_storage_signed_leb128(file_body, 1234);
         frozen_serializable_value(body, "File"sv, 1, file_body);
         expect_storage_encoding(list, serializable_storage_record("FileList"sv, 1, body));
     }
@@ -859,7 +868,7 @@ TEST_CASE(webidl_serializables_encode_to_frozen_bytes)
     }
 
     {
-        auto error = Web::WebIDL::QuotaExceededError::create("over"_utf16);
+        auto error = create_test_value(test_settings(), "new QuotaExceededError(\"over\")"sv);
         Vector<u8> body;
         append_storage_string(body, "QuotaExceededError"sv);
         append_storage_string(body, "over"sv);

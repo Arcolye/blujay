@@ -93,38 +93,6 @@ function (generate_css_implementation)
         arguments -j "${LIBWEB_INPUT_FOLDER}/CSS/Units.json"
     )
 
-    embed_as_string(
-        "DefaultStyleSheetSource.cpp"
-        "${LIBWEB_INPUT_FOLDER}/CSS/Default.css"
-        "CSS/DefaultStyleSheetSource.cpp"
-        "default_stylesheet_source"
-        NAMESPACE "Web::CSS"
-    )
-
-    embed_as_string(
-        "QuirksModeStyleSheetSource.cpp"
-        "${LIBWEB_INPUT_FOLDER}/CSS/QuirksMode.css"
-        "CSS/QuirksModeStyleSheetSource.cpp"
-        "quirks_mode_stylesheet_source"
-        NAMESPACE "Web::CSS"
-    )
-
-    embed_as_string(
-        "MathMLStyleSheetSource.cpp"
-        "${LIBWEB_INPUT_FOLDER}/MathML/Default.css"
-        "MathML/MathMLStyleSheetSource.cpp"
-        "mathml_stylesheet_source"
-        NAMESPACE "Web::CSS"
-    )
-
-    embed_as_string(
-        "SVGStyleSheetSource.cpp"
-        "${LIBWEB_INPUT_FOLDER}/SVG/Default.css"
-        "SVG/SVGStyleSheetSource.cpp"
-        "svg_stylesheet_source"
-        NAMESPACE "Web::CSS"
-    )
-
     set(CSS_GENERATED_HEADERS
        "CSS/Enums.h"
        "CSS/Keyword.h"
@@ -180,6 +148,18 @@ function (generate_html_implementation)
     endif()
     list(APPEND LIBWEB_ALL_GENERATED_HEADERS ${HTML_GENERATED_HEADERS})
     set(LIBWEB_ALL_GENERATED_HEADERS ${LIBWEB_ALL_GENERATED_HEADERS} PARENT_SCOPE)
+endfunction()
+
+function (generate_web_extensions_implementation)
+    set(LIBWEB_INPUT_FOLDER "${CMAKE_CURRENT_SOURCE_DIR}")
+
+    embed_as_string(
+        "ExtensionAPISurfaceScriptSource.cpp"
+        "${LIBWEB_INPUT_FOLDER}/WebExtensions/ExtensionAPI.js"
+        "WebExtensions/ExtensionAPISurfaceScriptSource.cpp"
+        "extension_api_surface_script_source"
+        NAMESPACE "Web::WebExtensions"
+    )
 endfunction()
 
 function (generate_picture_in_picture_implementation)

@@ -63,11 +63,18 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
         let mark = self.scratch.len();
         self.scratch.push(first);
         while self.eat(T::Comma) {
+            self.discard_last_item();
             let next = self.parse_assign(no_in, cover_ok);
             self.scratch.push(next);
         }
         let list = self.finish_list(mark);
         self.ast.push(tag::SEQUENCE, start, list, 0)
+    }
+
+    fn discard_last_item(&mut self) {
+        let item = *self.scratch.last().expect("a comma comes after something");
+        self.note_result_use(item, result_use::NONE);
+        self.mark(tag::MARK_DISCARD, 0);
     }
 
     pub(crate) fn parse_assign(&mut self, no_in: bool, cover_ok: bool) -> u32 {
@@ -155,6 +162,7 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
             return test;
         }
         let operator_pos = self.tok_start;
+        self.note_result_use(test, result_use::TEST);
         self.mark(tag::MARK_CONDITIONAL_TEST, 0);
         self.next();
         let consequent = self.parse_assign(false, false);
@@ -203,9 +211,7 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
             let right_start = self.tok_start;
             let operand = self.parse_unary(false, false, no_in);
             let right = self.parse_binary_operators(operand, right_start, right_precedence, no_in);
-            if self.ast.tag[right as usize] == tag::PRIVATE_NAME {
-                self.fail(right_start, "A private name can only be the left side of `in`");
-            }
+            self.check_right_operand(right, right_start);
             let _ = left_start;
             left = self.ast.push(
                 tag::BINARY_BASE + (kind as u8 - T::Nullish as u8),
@@ -219,6 +225,12 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                     "`??` cannot be mixed with `||` or `&&` without parentheses",
                 );
             }
+        }
+    }
+
+    fn check_right_operand(&mut self, right: u32, start: u32) {
+        if self.ast.tag[right as usize] == tag::PRIVATE_NAME {
+            self.fail(start, "A private name can only be the left side of `in`");
         }
     }
 
@@ -276,6 +288,9 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                     if kind == T::KTypeof {
                         self.mark_at(tag::MARK_TYPEOF, 0, start);
                     }
+                    if kind == T::KVoid {
+                        self.note_result_use(argument, result_use::NONE);
+                    }
                     if kind == T::KDelete {
                         self.note_arguments_property_called_or_deleted(argument);
                         self.mark_at(tag::MARK_DELETE, 0, start);
@@ -323,7 +338,9 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
             }
             let operator_pos = self.tok_start;
             self.next();
+            let right_start = self.tok_start;
             let right = self.parse_operand(false, false, no_in);
+            self.check_right_operand(right, right_start);
             return self.ast.push(
                 tag::BINARY_BASE + (T::StarStar as u8 - T::Nullish as u8),
                 operator_pos,
@@ -434,15 +451,11 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                         self.uses_this_from_environment |= self.in_arrow;
                     }
                     let call_tag = if self.ast.tag[callee as usize] == tag::SUPER_CALLEE {
-                        tag::SUPER_CALL
+                        self.call_tag(tag::SUPER_CALL, tag::SUPER_CALL_ARRAY)
                     } else if self.marks && is_eval {
-                        if self.arguments_in_array {
-                            tag::CALL_DIRECT_EVAL_ARRAY
-                        } else {
-                            tag::CALL_DIRECT_EVAL
-                        }
+                        self.call_tag(tag::CALL_DIRECT_EVAL, tag::CALL_DIRECT_EVAL_ARRAY)
                     } else {
-                        self.call_tag(tag::CALL)
+                        self.call_tag(tag::CALL, tag::CALL_ARRAY)
                     };
                     base = self.ast.push(call_tag, operator_pos, base, arguments);
                 }
@@ -477,9 +490,12 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                     match self.tok {
                         T::LParen => {
                             let arguments = self.parse_arguments(chain_pos);
-                            base = self
-                                .ast
-                                .push(self.call_tag(tag::OPT_CALL), operator_pos, base, arguments);
+                            base = self.ast.push(
+                                self.call_tag(tag::OPT_CALL, tag::CALL_ARRAY),
+                                operator_pos,
+                                base,
+                                arguments,
+                            );
                         }
                         T::LBracket => {
                             self.next();
@@ -561,9 +577,9 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
 
     /// What a call with the list of arguments that was parsed last is, of a tree for a sweep too.
     #[inline(always)]
-    fn call_tag(&self, plain: u8) -> u8 {
+    fn call_tag(&self, plain: u8, array: u8) -> u8 {
         if self.marks && self.arguments_in_array {
-            tag::CALL_ARRAY
+            array
         } else {
             plain
         }
@@ -997,8 +1013,8 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
         } else {
             self.finish_list(self.scratch.len())
         };
-        let new_tag = if self.marks && has_arguments && self.arguments_in_array {
-            tag::NEW_ARRAY
+        let new_tag = if has_arguments {
+            self.call_tag(tag::NEW, tag::NEW_ARRAY)
         } else {
             tag::NEW
         };
@@ -1152,9 +1168,8 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
         }
         self.expect(T::RBrace);
         if self.marks {
-            // NB: A literal of nothing but plain properties can cache its shape.
-            let is_simple = self.scratch.len() > mark
-                && !has_proto
+            // NB: A literal of nothing but plain properties can cache its shape. The mark says how many it has.
+            let is_simple = !has_proto
                 && self.scratch[mark..].iter().all(|&property| {
                     let property = property as usize;
                     match self.ast.tag[property] {
@@ -1173,7 +1188,8 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                         _ => false,
                     }
                 });
-            self.ast.a[object_mark] = u32::from(is_simple);
+            let property_count = (self.scratch.len() - mark) as u32;
+            self.ast.a[object_mark] = if is_simple { property_count } else { 0 };
         }
         let list = self.finish_list(mark);
         self.ast.push(
@@ -1333,6 +1349,7 @@ impl<'a: 'k, 'k, U: Unit> Parser<'a, 'k, U> {
                     last_is_comma = true;
                     break;
                 }
+                self.discard_last_item();
             }
             first = false;
             if self.tok == T::Ellipsis {

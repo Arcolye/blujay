@@ -70,7 +70,7 @@ String restore_shelf_item_recursive(BookmarkStore& store, BookmarkItem const& it
     }
 
     auto const& bookmark = item.bookmark();
-    store.add_bookmark(bookmark.url, bookmark.title, bookmark.favicon_hash, parent_ref);
+    store.add_bookmark(bookmark.url, bookmark.title, bookmark.favicon_hash, parent_ref, bookmark.favicon_is_site_fallback);
     String new_id;
     if (parent_folder_id.has_value()) {
         if (auto parent = store.find_item_by_id(*parent_folder_id); parent.has_value() && parent->is_folder() && !parent->folder().children.is_empty())
@@ -693,8 +693,10 @@ void BlujayOverlay::undo()
                     return false;
                 if (renamed.is_folder && item->is_folder())
                     store.edit_folder(renamed.id, renamed.previous_title);
-                else if (!renamed.is_folder && item->is_bookmark())
-                    store.edit_bookmark(renamed.id, renamed.url, renamed.previous_title);
+                else if (!renamed.is_folder && item->is_bookmark()) {
+                    auto const& bookmark = item->bookmark();
+                    store.edit_bookmark(renamed.id, renamed.url, renamed.previous_title, bookmark.favicon_hash, bookmark.favicon_is_site_fallback);
+                }
                 else
                     return false;
                 rebuild_rows_keeping_current_item();

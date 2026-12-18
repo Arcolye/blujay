@@ -10,6 +10,7 @@
 
 #include <AK/ByteBuffer.h>
 #include <AK/Debug.h>
+#include <AK/NeverDestroyed.h>
 #include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibGC/Heap.h>
 #include <LibHTTP/Header.h>
@@ -35,7 +36,7 @@
 #include <LibWeb/Page/Page.h>
 #include <LibWeb/Platform/EventLoopPlugin.h>
 #include <LibWeb/XHR/XMLHttpRequest.h>
-#include <LibWeb/XML/XMLDocumentBuilder.h>
+#include <LibWeb/XML/XMLParser.h>
 
 namespace Web::XHR {
 
@@ -58,9 +59,6 @@ void* web_rust_xhr_create(HTML::EnvironmentSettingsObject&);
 void web_rust_xhr_process_request_body_chunk_length(void* xhr, Fetch::Infrastructure::Request*, u64 request_body_length, u64 bytes_length);
 void web_rust_xhr_process_request_end_of_body(void* xhr, Fetch::Infrastructure::Request*, u64 request_body_length);
 void web_rust_xhr_process_response(void* xhr, Fetch::Infrastructure::Request*, Fetch::Infrastructure::ResponseView*);
-void web_rust_xhr_process_body_chunk(void* xhr, Fetch::Infrastructure::Request*, u64 length, ReadonlyBytes);
-void web_rust_xhr_process_end_of_body(void* xhr, Fetch::Infrastructure::Request*);
-void web_rust_xhr_process_body_error(void* xhr, Fetch::Infrastructure::Request*);
 void web_rust_xhr_process_response_consume_body(void* xhr, void* sync_send, Fetch::Infrastructure::ResponseView*, u8 kind, ReadonlyBytes);
 void web_rust_xhr_fetch_stopped(void* xhr, Fetch::Infrastructure::FetchController*);
 bool web_rust_xhr_sync_send_is_over(void* sync_send);
@@ -71,9 +69,8 @@ bool web_xhr_is_forbidden_method(ReadonlyBytes method);
 void web_xhr_normalize_method(ReadonlyBytes method, void* bytes, void (*on_bytes)(void*, ReadonlyBytes));
 bool web_xhr_document_is_html_document(DOM::Document const& document);
 Fetch::Infrastructure::Body* web_xhr_document_as_body(Streams::ReadableStream& stream, DOM::Document& document);
-Fetch::Infrastructure::Request* web_xhr_create_request(HTML::EnvironmentSettingsObject*, RequestABI const*);
+Fetch::Infrastructure::Request* web_xhr_create_request(HTML::EnvironmentSettingsObject*, Bindings::HostDefined const*, RequestABI const*);
 Fetch::Infrastructure::FetchController* web_xhr_fetch(HTML::EnvironmentSettingsObject&, Fetch::Infrastructure::Request*, void* xhr, void* sync_send, u64 request_body_length);
-void web_xhr_incrementally_read_body(HTML::EnvironmentSettingsObject&, Fetch::Infrastructure::ResponseView*, void* xhr, Fetch::Infrastructure::Request*, u64 length);
 void web_xhr_pause_until_sync_send_is_over(void* sync_send);
 DOM::Document* web_xhr_create_document_response(HTML::EnvironmentSettingsObject&, Fetch::Infrastructure::ResponseView*, ReadonlyBytes received_bytes, FlatPtr final_mime, bool final_mime_is_html, ReadonlyBytes final_encoding, bool has_final_encoding);
 }
@@ -108,13 +105,14 @@ bool web_xhr_document_is_html_document(DOM::Document const& document)
 Fetch::Infrastructure::Body* web_xhr_document_as_body(Streams::ReadableStream& stream, DOM::Document& document)
 {
     // If body is a Document, then set this’s request body to body, serialized, converted, and UTF-8 encoded.
-    auto string_serialized_document = MUST(document.serialize_fragment(HTML::RequireWellFormed::No));
+    auto string_serialized_document = document.serialize_fragment(HTML::RequireWellFormed::No).release_value();
     auto string_serialized_document_utf8 = string_serialized_document.to_well_formed_utf8();
     return Fetch::Infrastructure::byte_sequence_as_body(stream, string_serialized_document_utf8.bytes()).ptr();
 }
 
 // https://xhr.spec.whatwg.org/#dom-xmlhttprequest-send
-Fetch::Infrastructure::Request* web_xhr_create_request(HTML::EnvironmentSettingsObject* settings_object, RequestABI const* request_abi)
+// NB: The host defined data is that of this's relevant realm.
+Fetch::Infrastructure::Request* web_xhr_create_request(HTML::EnvironmentSettingsObject* settings_object, Bindings::HostDefined const* host_defined, RequestABI const* request_abi)
 {
     auto& relevant_settings_object = *settings_object;
 
@@ -171,7 +169,25 @@ Fetch::Infrastructure::Request* web_xhr_create_request(HTML::EnvironmentSettings
     //    "xmlhttprequest".
     request->set_initiator_type(Fetch::Infrastructure::Request::InitiatorType::XMLHttpRequest);
 
+    Fetch::Fetching::give_request_origin_of_wrapper_world(*request, *host_defined);
+
     return &request.leak_ref();
+}
+
+// The requests that the synchronous send() calls of the thread wait for, by the state of each call.
+static HashMap<GC::Cell const*, NonnullRefPtr<Fetch::Infrastructure::Request>>& synchronous_requests()
+{
+    static thread_local NeverDestroyed<HashMap<GC::Cell const*, NonnullRefPtr<Fetch::Infrastructure::Request>>> requests;
+    return *requests;
+}
+
+bool is_synchronous_request_in_progress(URL::URL const& url, StringView method)
+{
+    for (auto const& [sync_send, request] : synchronous_requests()) {
+        if (request->current_url() == url && request->method() == method)
+            return true;
+    }
+    return false;
 }
 
 // https://xhr.spec.whatwg.org/#dom-xmlhttprequest-send
@@ -222,6 +238,7 @@ Fetch::Infrastructure::FetchController* web_xhr_fetch(HTML::EnvironmentSettingsO
 
     // 12. Otherwise, if this’s synchronous flag is set:
     GC::Ref<GC::Cell> sync_send_cell = *static_cast<GC::Cell*>(sync_send);
+    synchronous_requests().set(sync_send_cell.ptr(), *request);
 
     // 2. Let processResponseConsumeBody, given a response and nullOrFailureOrBytes, be these steps:
     auto process_response_consume_body = GC::create_function(GC::Heap::the(), GC::captures(xhr_cell, sync_send_cell), [](auto& xhr, auto& sync_send, GC::Ref<Fetch::Infrastructure::ResponseView> response, Fetch::Infrastructure::FetchAlgorithms::BodyBytes null_or_failure_or_bytes) {
@@ -241,26 +258,6 @@ Fetch::Infrastructure::FetchController* web_xhr_fetch(HTML::EnvironmentSettingsO
     Fetch::Infrastructure::FetchAlgorithms::Input fetch_algorithms_input { Fetch::Engine::BodyIntent::SyncAccumulate };
     fetch_algorithms_input.process_response_consume_body = process_response_consume_body;
     return Fetch::Fetching::fetch(settings_object, *request, Fetch::Infrastructure::FetchAlgorithms::create(move(fetch_algorithms_input)), Fetch::Fetching::UseParallelQueue::Yes).ptr();
-}
-
-// https://xhr.spec.whatwg.org/#dom-xmlhttprequest-send
-void web_xhr_incrementally_read_body(HTML::EnvironmentSettingsObject& settings_object, Fetch::Infrastructure::ResponseView* response, void* xhr, Fetch::Infrastructure::Request* request, u64 length)
-{
-    GC::Ref<GC::Cell> xhr_cell = *static_cast<GC::Cell*>(xhr);
-    NonnullRefPtr fetched_request { *request };
-
-    auto process_body_chunk = GC::create_function(GC::Heap::the(), GC::captures(xhr_cell, fetched_request, length), [](auto& xhr, auto& request, auto& length, ByteBuffer bytes) {
-        web_rust_xhr_process_body_chunk(xhr.ptr(), request.ptr(), length, bytes);
-    });
-    auto process_end_of_body = GC::create_function(GC::Heap::the(), GC::captures(xhr_cell, fetched_request), [](auto& xhr, auto& request) {
-        web_rust_xhr_process_end_of_body(xhr.ptr(), request.ptr());
-    });
-    auto process_body_error = GC::create_function(GC::Heap::the(), GC::captures(xhr_cell, fetched_request), [](auto& xhr, auto& request, Streams::StreamError) {
-        web_rust_xhr_process_body_error(xhr.ptr(), request.ptr());
-    });
-
-    // 13. Incrementally read this’s response’s body, given processBodyChunk, processEndOfBody, processBodyError, and this’s relevant global object.
-    response->body()->incrementally_read(settings_object, process_body_chunk, process_end_of_body, process_body_error, GC::Ref { settings_object });
 }
 
 // https://xhr.spec.whatwg.org/#dom-xmlhttprequest-send
@@ -284,6 +281,7 @@ void web_xhr_pause_until_sync_send_is_over(void* sync_send)
     Platform::EventLoopPlugin::the().spin_until(GC::create_function(GC::Heap::the(), GC::captures(sync_send_cell), [](auto& sync_send) {
         return web_rust_xhr_sync_send_is_over(sync_send.ptr());
     }));
+    synchronous_requests().remove(sync_send_cell.ptr());
 }
 
 // https://xhr.spec.whatwg.org/#document-response
@@ -326,7 +324,7 @@ DOM::Document* web_xhr_create_document_response(HTML::EnvironmentSettingsObject&
         auto scripting_mode = document->is_scripting_enabled() ? HTML::ParserScriptingMode::Normal : HTML::ParserScriptingMode::Disabled;
         auto charset_for_parser = charset->to_utf8();
         auto parser = HTML::HTMLParser::create_from_byte_string(*document, received_bytes, scripting_mode, charset_for_parser);
-        parser->run(document->url());
+        parser->run_and_record_source();
 
         // 5.5. Flag document as an HTML document.
         document->set_document_type(DOM::Document::Type::HTML);
@@ -335,7 +333,7 @@ DOM::Document* web_xhr_create_document_response(HTML::EnvironmentSettingsObject&
     // 6. Otherwise, let document be a document that represents the result of running the XML parser with XML scripting support disabled on xhr’s received bytes. If that fails (unsupported character encoding, namespace well-formedness error, etc.), then return null.
     else {
         document = DOM::XMLDocument::create(page, global_scope.this_impl(), response->url().value_or({}));
-        if (!Web::build_xml_document(*document, MUST(ByteBuffer::copy(received_bytes)), final_encoding_name, XMLScriptingSupport::Disabled))
+        if (!Web::build_xml_document(*document, received_bytes, final_encoding_name, XMLScriptingSupport::Disabled))
             return nullptr;
     }
 

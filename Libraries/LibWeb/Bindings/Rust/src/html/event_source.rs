@@ -20,11 +20,14 @@ use liburl_rust::{BasicParseOptions, RustUrl, Url, basic_parse};
 
 use crate::bindings::conversions::UsvString;
 use crate::bindings::environment_settings_object::{relevant_settings_object, settings_object_of_realm};
-use crate::bindings::event_target::{CppEvent, CppEventTarget, GetTheParent};
+use crate::bindings::event_target::{CppEventTarget, GetTheParent};
 use crate::bindings::interface::{Ref, Wrappable, Wrapped, allocate, cell_into_abi};
 use crate::bindings::promise::{TaskSource, queue_a_task};
-use crate::bindings::{CallContext, Exception, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
+use crate::bindings::{Exception, WebIdlResult};
+use crate::dom::event::Event;
 use crate::domurl::url_input;
+use crate::fetch::body::{ProcessBodyIncrementally, incrementally_read};
 use crate::fetch::infrastructure::fetch_controller::CppFetchController;
 use crate::fetch::infrastructure::http::requests::CppRequest;
 use crate::fetch::infrastructure::http::response_view::CppResponseView;
@@ -42,11 +45,24 @@ unsafe extern "C" {
         request: *mut c_void,
         event_source: *mut c_void,
     ) -> *mut c_void;
-    fn web_html_event_source_incrementally_read_body(
-        settings_object: *mut c_void,
-        response: *mut c_void,
-        event_source: *mut c_void,
-    );
+}
+
+/// The processBodyChunk, the processEndOfBody and the processBodyError with which an EventSource reads the body of
+/// its response.
+#[derive(Trace)]
+struct ResponseBodySteps {
+    event_source: Ref<EventSource>,
+}
+
+impl ProcessBodyIncrementally for ResponseBodySteps {
+    fn process_body_chunk(&self, vm: &Vm, bytes: &[u8]) {
+        EventSource::process_body_chunk(self.event_source, vm, bytes);
+    }
+
+    // NB: processEventSourceEndOfBody handles the end of the body and its errors.
+    fn process_end_of_body(&self, _: &Vm) {}
+
+    fn process_body_error(&self, _: &Vm) {}
 }
 
 /// The dictionary EventSourceInit of HTML/EventSource.idl.
@@ -193,7 +209,7 @@ fn for_each_line(string: &str, last_was_cr: &mut bool, mut callback: impl FnMut(
 impl EventSource {
     // https://html.spec.whatwg.org/multipage/server-sent-events.html#dom-eventsource
     pub(crate) fn construct(
-        cx: &mut CallContext,
+        cx: &BrandedCallContext<'_>,
         url: UsvString,
         event_source_init_dict: EventSourceInit,
     ) -> WebIdlResult<Ref<Self>> {
@@ -311,13 +327,15 @@ impl EventSource {
             })
         };
 
+        let is_network_error = response.is_network_error();
+
         // 1. If res is an aborted network error, then fail the connection.
-        if response.is_network_error() && response.aborted() {
+        if is_network_error && response.aborted() {
             Self::fail_the_connection(this, vm);
         }
         // 2. Otherwise, if res is a network error, then reestablish the connection, unless the user agent knows that
         //    to be futile, in which case the user agent may fail the connection.
-        else if response.is_network_error() {
+        else if is_network_error {
             Self::reestablish_the_connection(this, vm);
         }
         // 3. Otherwise, if res's status is not 200, or if res's `Content-Type` is not `text/event-stream`, then fail
@@ -347,14 +365,13 @@ impl EventSource {
             this.event_type.borrow_mut().clear();
             *this.last_event_id_buffer.borrow_mut() = this.last_event_id.borrow().clone();
 
-            // SAFETY: The settings object, the response and this are live.
-            unsafe {
-                web_html_event_source_incrementally_read_body(
-                    settings_object_of_realm(vm, this.realm).as_ptr(),
-                    response.as_ptr(),
-                    cell_into_abi(this),
-                );
-            }
+            let body = response.body().expect("the response's body is not null");
+            incrementally_read(
+                vm,
+                &body,
+                ResponseBodySteps { event_source: this },
+                settings_object_of_realm(vm, this.realm).realm(),
+            );
         }
     }
 
@@ -377,18 +394,18 @@ impl EventSource {
     }
 
     // https://html.spec.whatwg.org/multipage/server-sent-events.html#dom-eventsource-url
-    pub(crate) fn url(&self, _: &mut CallContext) -> WebIdlResult<UsvString> {
+    pub(crate) fn url(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<UsvString> {
         let url = self.url.get().expect("The constructor sets the URL");
         Ok(UsvString::from_utf8(url.serialize(ExcludeFragment::No)))
     }
 
     // https://html.spec.whatwg.org/multipage/server-sent-events.html#dom-eventsource-withcredentials
-    pub(crate) fn with_credentials(&self, _: &mut CallContext) -> WebIdlResult<bool> {
+    pub(crate) fn with_credentials(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
         Ok(self.with_credentials.get())
     }
 
     // https://html.spec.whatwg.org/multipage/server-sent-events.html#dom-eventsource-readystate
-    pub(crate) fn ready_state(&self, _: &mut CallContext) -> WebIdlResult<u16> {
+    pub(crate) fn ready_state(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<u16> {
         Ok(self.ready_state.get() as u16)
     }
 
@@ -412,7 +429,7 @@ impl EventSource {
     }
 
     // https://html.spec.whatwg.org/multipage/server-sent-events.html#dom-eventsource-close
-    pub(crate) fn close(&self, _: &mut CallContext) -> WebIdlResult<()> {
+    pub(crate) fn close(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<()> {
         // The close() method must abort any instances of the fetch algorithm started for this EventSource object, and must
         // set the readyState attribute to CLOSED.
         self.abort_the_fetch();
@@ -452,7 +469,7 @@ impl EventSource {
         queue_a_task(vm, TaskSource::RemoteEvent, this, |_, this| {
             if this.ready_state.get() != ReadyState::Closed {
                 this.set_ready_state(ReadyState::Open);
-                this.event_target.dispatch_event(&this.create_associated_event("open"));
+                this.event_target.dispatch_event(this.create_associated_event("open"));
             }
         });
     }
@@ -478,7 +495,7 @@ impl EventSource {
             this.set_ready_state(ReadyState::Connecting);
 
             // 3. Fire an event named error at the EventSource object.
-            this.event_target.dispatch_event(&this.create_associated_event("error"));
+            this.event_target.dispatch_event(this.create_associated_event("error"));
 
             // NB: Step 4 waits for this task to finish, and an error event handler can spin a nested event loop. So the
             //     timer for the rest of the delay of step 2 starts only once this task has finished.
@@ -551,7 +568,7 @@ impl EventSource {
         queue_a_task(vm, TaskSource::RemoteEvent, this, |_, this| {
             if this.ready_state.get() != ReadyState::Closed {
                 this.set_ready_state(ReadyState::Closed);
-                this.event_target.dispatch_event(&this.create_associated_event("error"));
+                this.event_target.dispatch_event(this.create_associated_event("error"));
             }
         });
     }
@@ -678,7 +695,7 @@ impl EventSource {
             .as_ref()
             .expect("Interpreting the event stream follows its response");
         let mut event_init = MessageEventInit::new(vm);
-        event_init.data = Value::from_string(PrimitiveString::create(vm, Utf16String::from_utf8(data_buffer)));
+        event_init.data = Value::from_string(PrimitiveString::create(vm, Utf16String::from_utf8(data_buffer))).into();
         event_init.last_event_id = Utf16String::from_utf8(&last_event_id);
         let event = MessageEvent::create(
             vm,
@@ -696,12 +713,12 @@ impl EventSource {
         //    event at the EventSource object.
         queue_a_task(vm, TaskSource::RemoteEvent, (this, event), |_, (this, event)| {
             if this.ready_state.get() != ReadyState::Closed {
-                this.event_target.dispatch_event(event.event());
+                this.event_target.dispatch_event(event);
             }
         });
     }
 
-    fn create_associated_event(&self, event_name: &str) -> CppEvent {
-        CppEvent::create(self.realm, event_name, false, false, false)
+    fn create_associated_event(&self, event_name: &str) -> Ref<Event> {
+        Event::create(self.realm, event_name, false, false, false)
     }
 }

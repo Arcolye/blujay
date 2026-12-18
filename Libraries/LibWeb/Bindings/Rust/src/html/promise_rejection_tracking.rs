@@ -9,7 +9,7 @@
 //! https://html.spec.whatwg.org/multipage/webappapis.html#unhandled-promise-rejections
 
 use ak::Utf16String;
-use libjs_rust::api::{Gc, GcWeak, Object, Promise, Realm, RejectionOperation, ScriptOrModule, Vm, wrappable_of};
+use libjs_rust::api::{Gc, GcWeak, Promise, Realm, RejectionOperation, ScriptOrModule, Value, Vm, wrappable_of};
 
 use crate::bindings::cpp_cell::{LentCppCell, cpp_class};
 use crate::bindings::environment_settings_object::{CppEnvironmentSettingsObject, settings_object_of_realm};
@@ -42,6 +42,9 @@ fn global_event_target(realm: Gc<Realm>) -> CppEventTarget {
 
 /// The PromiseRejectionEvent with the type, whose promise attribute is the promise and whose reason attribute is the
 /// value of its [[PromiseResult]] internal slot.
+/// NB: The event is dispatched only to the listeners of the wrapper world of the realm of the promise. The global's
+///     lists have the promises of every world, as the realm of a world other than the main one has the settings object
+///     of the window's principal realm, but script of another world must not see what a promise was rejected with.
 fn create_promise_rejection_event(
     vm: &Vm,
     realm: Gc<Realm>,
@@ -49,7 +52,7 @@ fn create_promise_rejection_event(
     cancelable: bool,
     promise: Gc<Promise>,
 ) -> Ref<PromiseRejectionEvent> {
-    PromiseRejectionEvent::create(
+    let event = PromiseRejectionEvent::create(
         vm,
         realm,
         &Utf16String::from_utf8(event_name),
@@ -59,10 +62,12 @@ fn create_promise_rejection_event(
                 cancelable,
                 composed: false,
             },
-            promise: promise.upcast::<Object>(),
-            reason: Some(promise.result()),
+            promise: Value::from_object(promise).into(),
+            reason: Some(promise.result().into()),
         },
-    )
+    );
+    event.set_for_world_of(promise.shape().realm());
+    event
 }
 
 /// HostPromiseRejectionTracker(promise, operation), https://html.spec.whatwg.org/multipage/webappapis.html#the-hostpromiserejectiontracker-implementation
@@ -149,7 +154,7 @@ pub(crate) fn host_promise_rejection_tracker(vm: &Vm, promise: Gc<Promise>, oper
                 (realm, promise),
                 |vm, (realm, promise)| {
                     let event = create_promise_rejection_event(vm, realm, "rejectionhandled", false, promise);
-                    global_event_target(realm).dispatch_event(event.event());
+                    global_event_target(realm).dispatch_event(event);
                 },
             );
         }
@@ -218,7 +223,7 @@ fn fire_unhandled_rejection_events(vm: &Vm, (realm, list): (Gc<Realm>, Vec<Gc<Pr
         //    initialized to p, and the reason attribute initialized to the value of p's [[PromiseResult]] internal
         //    slot.
         let event = create_promise_rejection_event(vm, realm, "unhandledrejection", true, promise);
-        let not_handled = global_event_target(realm).dispatch_event(event.event());
+        let not_handled = global_event_target(realm).dispatch_event(event);
 
         // 3. If notHandled is false, then the promise rejection is handled. Otherwise, the promise rejection is not
         //    handled.

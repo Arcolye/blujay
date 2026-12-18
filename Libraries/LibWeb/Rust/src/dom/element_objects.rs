@@ -42,6 +42,7 @@ use super::attributes;
 use super::attributes::HTML_NAMESPACE;
 use super::element_core::ELEMENT_USES_DOCUMENT_GLOBAL_CUSTOM_ELEMENT_REGISTRY;
 use super::element_core::ElementCore;
+use super::element_factory::ElementRegistry;
 use super::element_steps;
 use super::element_steps::CreationStep;
 use super::node::NodeCell;
@@ -66,6 +67,7 @@ use super::prefix::ParentNodePrefix;
 use super::qualified_name::QualifiedNameImpl;
 use super::strings::units_contain_ascii;
 use super::strings::units_equal_ascii;
+use crate::html::custom_element_registry::CustomElementRegistry;
 use crate::stage::MainThread;
 
 crate::stage::main_thread_ffi_entries!(without_host);
@@ -383,6 +385,11 @@ unsafe fn destroy<T: ElementLayoutObject>(object: &T) {
             .event_target
             .wrappable
             .release_main_world_wrapper(objects.null_weak_impl);
+        if has_payload
+            && NodeClassId::of_cell(core::ptr::from_ref(object).cast::<c_void>()) == NodeClassId::HTMLLinkElement
+        {
+            crate::html::link::release(&main_thread, object.node());
+        }
         if has_payload || element.needs_cxx_destroy() {
             (objects.hooks.destroy)(object.node());
         }
@@ -632,7 +639,7 @@ pub(super) fn create_element(
         vtable: vtables.vtable.addr() as u64,
         null_weak_impl: objects.null_weak_impl,
     };
-    let document_pointer = document.pointer();
+    let document_pointer = document.core().document();
     let element = move |node| {
         let element = ElementPrefix::new(
             ParentNodePrefix::new(NodePrefix::new(
@@ -673,13 +680,13 @@ pub(super) fn create_element(
 /// The copy that "clone a single node" makes of the element `node` into `document`, but for its attributes, where Rust
 /// can make it without C++: where the class of `node` is one whose objects Rust defines, and the element holds nothing
 /// in the slots C++ keeps that cloning reads or that the cloning steps of other specifications copy. Otherwise none, and
-/// C++ makes the copy. `uses_fallback_registry` says whether the clone has a fallback registry, which is non-null.
+/// C++ makes the copy.
 /// https://dom.spec.whatwg.org/#clone-a-single-node
 pub(super) fn clone_element(
     main_thread: &mut MainThread<'_>,
     document: NodeRef,
     node: NodeRef,
-    uses_fallback_registry: bool,
+    fallback_registry: Option<CustomElementRegistry>,
 ) -> Option<NodeRef> {
     let index = RUST_OWNED_ELEMENT_CLASS_INDICES[node.class_id().index()];
     // NB: C++ constructs the payload of an element, and copies it in the cloning steps of its class.
@@ -708,18 +715,27 @@ pub(super) fn clone_element(
     }
 
     // 1. Let registry be node's custom element registry.
-    // 2. If registry is null, then set registry to fallbackRegistry.
+    // 2. If registry is null and node's keep custom element registry null is false, then set registry to
+    //    fallbackRegistry.
     // 3. If registry is a global custom element registry, then set registry to document's effective global custom
     //    element registry.
-    // NB: The registry of an element without rare data is null, or its node document's registry, which is then global.
-    //     Its copy's registry is then the document's registry where that is global, and null otherwise, unless the
-    //     fallback registry stands in for a null one.
+    // NB: The registry of an element without rare data is null, or its node document's registry, which is then global,
+    //     and its keep custom element registry null is false. Its copy's registry is then the document's registry where
+    //     that is global, and null otherwise, unless the fallback registry stands in for a null one.
     let uses_document_global_registry =
         element.core.flags() & ELEMENT_USES_DOCUMENT_GLOBAL_CUSTOM_ELEMENT_REGISTRY != 0;
-    if !uses_document_global_registry && uses_fallback_registry {
-        return None;
-    }
-    let flags = if uses_document_global_registry && document.document_core().custom_element_registry_is_global() {
+    // When importing from a template the source registry is often null and the fallback is the destination's
+    // global registry. Both cloning with that fallback and cloning with a global registry set the same flag.
+    let uses_global_registry = if uses_document_global_registry {
+        document.document_core().custom_element_registry_is_global()
+    } else {
+        match ElementRegistry::new(document, fallback_registry) {
+            ElementRegistry::GlobalRegistryOfDocument => true,
+            ElementRegistry::Other(None) => false,
+            ElementRegistry::Other(Some(_)) => return None,
+        }
+    };
+    let flags = if uses_global_registry {
         ELEMENT_USES_DOCUMENT_GLOBAL_CUSTOM_ELEMENT_REGISTRY
     } else {
         0
@@ -729,6 +745,8 @@ pub(super) fn clone_element(
     //    namespace prefix, node's is value, false, and registry.
     // NB: Without a definition, which only a name with a hyphen or an is value looks up, creating the element gives it
     //     the interface that the class of node is, and the state "uncustomized".
+    // 5. Set copy's keep custom element registry null to node's keep custom element registry null.
+    // NB: It is false for both.
     let name = attributes::hold_qualified_name(name.parts());
     Some(create_element(
         main_thread,
@@ -740,30 +758,38 @@ pub(super) fn clone_element(
     ))
 }
 
+unsafe extern "C" {
+    /// Constructs the payload of `element`, a new element of the class `class_id` whose prefix Rust made with the custom
+    /// element state `custom_element_state`, over that prefix, and initializes the element. Runs no script.
+    fn web_dom_construct_element_payload(element: NonNull<NodeCell>, class_id: NodeClassId, custom_element_state: u8);
+}
+
 /// A new element of the class `class_id` with the node document `document`, named `name`, with the ELEMENT_* flags
-/// `flags` and the custom element state "uncustomized", as creating an element without a custom element definition makes
-/// it, where Rust makes the elements of the class whole. Otherwise none, and C++ makes the element.
-pub(crate) fn create_uncustomized_element_without_cxx_payload(
+/// `flags` and the custom element state `custom_element_state`, and otherwise as the constructors of the class make it.
+pub(super) fn create_element_of_class(
     main_thread: &mut MainThread<'_>,
     document: NodeRef,
     class_id: NodeClassId,
     name: &QualifiedNameImpl,
     flags: u8,
-) -> Option<NodeRef> {
+    custom_element_state: u8,
+) -> NodeRef {
     let index = RUST_OWNED_ELEMENT_CLASS_INDICES[class_id.index()];
-    // NB: C++ constructs the payload of an element of a class with one.
-    if index == u8::MAX || class_id.facts().flags & NODE_OBJECT_HAS_PAYLOAD != 0 {
-        return None;
-    }
+    assert!(index != u8::MAX, "Rust defines the objects of every class of elements");
     let name = attributes::hold_qualified_name(name);
-    Some(create_element(
+    let element = create_element(
         main_thread,
         document,
         usize::from(index),
         name,
         flags,
-        CUSTOM_ELEMENT_STATE_UNCUSTOMIZED,
-    ))
+        custom_element_state,
+    );
+    if class_id.facts().flags & NODE_OBJECT_HAS_PAYLOAD != 0 {
+        // SAFETY: The element is new, and only its prefix is made.
+        unsafe { web_dom_construct_element_payload(NonNull::from(element.cell()), class_id, custom_element_state) };
+    }
+    element
 }
 
 /// A new element of the class `class_id`, whose objects Rust defines, with the node document `document`, named `name`,
@@ -785,9 +811,7 @@ pub unsafe extern "C" fn rust_dom_create_element(
     custom_element_state: u8,
 ) -> NonNull<NodeCell> {
     // SAFETY: Guaranteed by the caller.
-    let mut main_thread = unsafe { main_thread() };
-    // SAFETY: Guaranteed by the caller.
-    let document = unsafe { NodeRef::from_cell(document, &main_thread) };
+    let (mut main_thread, document) = unsafe { main_thread_and_node(document) };
     let index = RUST_OWNED_ELEMENT_CLASS_INDICES[class_id.index()];
     debug_assert!(index != u8::MAX, "Rust defines the objects of the class");
     let name = attributes::hold_qualified_name(name);

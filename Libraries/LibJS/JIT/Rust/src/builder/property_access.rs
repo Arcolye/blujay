@@ -44,11 +44,13 @@ use crate::ir::AccessorPart;
 use crate::ir::Block;
 use crate::ir::BranchCondition;
 use crate::ir::Comparison;
+use crate::ir::FrameField;
 use crate::ir::NodeId;
 use crate::ir::Op;
 use crate::ir::ShapeCheck;
 use crate::ir::value;
 use crate::snapshot::CellId;
+use crate::snapshot::DirectGetter;
 use crate::snapshot::Intrinsic;
 use crate::snapshot::NativeCallTarget;
 use crate::snapshot::PrimitiveReceiver;
@@ -73,7 +75,7 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
     /// the same place is never made again.
     pub(super) fn may_speculate(&self, kind: ExitKind) -> bool {
         let executable = self.function.executable;
-        if executable.builtin {
+        if executable.is_inlined_builtin() {
             let site = (executable.cell, self.function.pc, kind);
             return !self.snapshot[self.snapshot.executables[0].builtin_exit_sites].contains(&site);
         }
@@ -386,14 +388,18 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
         {
             return Ok(false);
         }
+        self.build_checked_array_length(dst, base)?;
+        Ok(true)
+    }
+
+    pub(super) fn build_checked_array_length(&mut self, dst: Operand, base: Operand) -> Result<(), CompileFailure> {
         let object = self.read(base)?;
         let array = self.emit_checked(Op::CheckArray, &[object], Some(Repr::Tagged));
         let address = self.cell_address(array);
         let length = self.emit(Op::LoadElementsLength, &[address], Some(Repr::Int32));
         let length = self.emit_checked(Op::CheckNonNegativeInt32, &[length], Some(Repr::Int32));
         let boxed = self.emit(Op::BoxInt32, &[length], Some(Repr::Tagged));
-        self.write(dst, boxed)?;
-        Ok(true)
+        self.write(dst, boxed)
     }
 
     /// Builds `dst = base.length` for typed arrays, whose `length` the
@@ -492,7 +498,7 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
         let entries = self.cache_entries(cache)?;
         let first = entries[0];
         let accessor = first.accessor_function?;
-        let mut target = accessor.native?;
+        let target = accessor.native?;
         let location = first.accessor_location(part)?;
         let same_accessor = entries.iter().all(|entry| {
             entry.holds_accessor
@@ -502,16 +508,6 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
         let gates = [ExitKind::NotObject, ExitKind::BadShape, ExitKind::UnexpectedValue];
         if !same_accessor || !gates.into_iter().all(|kind| self.may_speculate(kind)) {
             return None;
-        }
-        // NB: Like the interpreter, read a getter's value without calling it only for shapes it ran on.
-        let validated = |entry: &CacheEntry| {
-            entry
-                .accessor_function
-                .and_then(|accessor| accessor.native)
-                .is_some_and(|native| native.direct_getter.is_some())
-        };
-        if !entries.iter().all(validated) {
-            target.direct_getter = None;
         }
         Some((entries, target))
     }
@@ -595,10 +591,35 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
         };
         let (object, getter) = self.check_accessor_call(base, entries, AccessorPart::Getter)?;
         debug_assert!(getter.is_none(), "all entries have the same checked getter");
-        let value =
-            self.emit_native_accessor_call(AccessorPart::Getter, target, &[object], dst.raw(), inlined_frame_bytes);
+        // OPTIMIZATION: A field read that exits where the getter needs to run is a load the optimizer can move
+        //               out of loops. After such an exit, keep the inline read with a call as its fallback.
+        let value = if let Some(descriptor) = target.direct_getter
+            && self.may_speculate(ExitKind::SlowPath)
+        {
+            self.build_direct_getter(object, target.function, descriptor)
+        } else {
+            self.emit_native_accessor_call(AccessorPart::Getter, target, &[object], dst.raw(), inlined_frame_bytes)
+        };
         self.write(dst, value)?;
         Ok(true)
+    }
+
+    /// Both a checked accessor and a zero-argument method can read a field directly.
+    pub(super) fn build_direct_getter(
+        &mut self,
+        object: NodeId,
+        getter: CellId,
+        descriptor: &'static DirectGetter,
+    ) -> NodeId {
+        let receiver = self.cell_address(object);
+        let repr = crate::snapshot::direct_getter_repr(descriptor.field.kind);
+        let load = Op::LoadDirectGetter { getter, descriptor };
+        let value = self.emit_checked(load, &[receiver], Some(repr));
+        match repr {
+            Repr::Bool => self.emit(Op::BoxBool, &[value], Some(Repr::Tagged)),
+            Repr::Float64 => self.emit(Op::BoxFloat64, &[value], Some(Repr::Tagged)),
+            _ => self.tagged(value),
+        }
     }
 
     /// Builds `base.property = src` for a property that a prototype holds as
@@ -1000,6 +1021,50 @@ impl<'a, 'z> GraphBuilder<'a, 'z> {
             cell,
         });
         Ok(Some((entries, key_check)))
+    }
+
+    /// Builds `dst = base.#property` from the instruction's property cache.
+    pub(super) fn try_build_get_private_by_id(
+        &mut self,
+        dst: Operand,
+        base: Operand,
+        cache: u32,
+    ) -> Result<bool, CompileFailure> {
+        let Some((entries, key_check)) = self.private_cache_entries(cache)? else {
+            return Ok(false);
+        };
+        self.build_get(dst, base, entries, key_check)
+    }
+
+    /// Builds `base.#property = src` from the instruction's property cache.
+    pub(super) fn try_build_put_private_by_id(
+        &mut self,
+        base: Operand,
+        src: Operand,
+        cache: u32,
+    ) -> Result<bool, CompileFailure> {
+        let Some((entries, key_check)) = self.private_cache_entries(cache)? else {
+            return Ok(false);
+        };
+        self.build_put(base, src, entries, key_check)
+    }
+
+    /// The entries of a private access's cache, whose key is the private
+    /// environment, with the check that it is the running one. Returns
+    /// nothing if the cache saw several.
+    fn private_cache_entries(&mut self, cache: u32) -> Result<Option<KeyedEntries<'a>>, CompileFailure> {
+        let Some(entries) = self.cache_entries(cache) else {
+            return Ok(None);
+        };
+        let Some((expected, cell)) = entries[0].key else {
+            return Ok(None);
+        };
+        if entries.iter().any(|entry| entry.key != entries[0].key) || !self.may_speculate(ExitKind::UnexpectedValue) {
+            return Ok(None);
+        }
+        let environment = self.frame_field(FrameField::PrivateEnvironment)?;
+        let key = self.emit(Op::BoxCell, &[environment], Some(Repr::Tagged));
+        Ok(Some((entries, Some(KeyCheck { key, expected, cell }))))
     }
 
     /// Checks that a key that is not a constant is the one speculated on.

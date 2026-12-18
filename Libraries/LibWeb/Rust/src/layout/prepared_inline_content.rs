@@ -8,7 +8,7 @@ use super::fc_run_cache::{FcRunCacheValidity, run_root_validity};
 use super::inline_level_iterator::ItemType;
 use super::*;
 use libgfx_rust::font::FontHandle;
-use libgfx_rust::text_layout::SharedShape;
+use libgfx_rust::text_layout::{ShapingLanguage, SharedShape};
 use std::sync::Arc;
 
 pub(crate) struct PreparedInlineContent {
@@ -16,11 +16,13 @@ pub(crate) struct PreparedInlineContent {
     pub(super) items: Box<[PreparedItem]>,
     pub(super) box_events: Box<[InlineBoxEvent]>,
     pub(super) fonts: Box<[FontHandle]>,
+    /// The language the text is shaped in, other than in the text nodes of [`Self::other_languages`].
+    pub(super) language: ShapingLanguage,
+    pub(super) other_languages: Option<Box<HashMap<Node, ShapingLanguage>>>,
     pub(super) tab_stops: Box<[PreparedTabStop]>,
-    /// The prepared item index of each tab stop, in the same order.
-    pub(super) tab_stop_items: Box<[u32]>,
     /// Prepared item indices paired with UTF-16 offsets in their text nodes, ordered by item and then offset.
     pub(super) soft_wraps: Box<[(u32, u32)]>,
+    pub(super) has_soft_hyphen: bool,
     pub(super) bidi: Option<Box<PreparedBidi>>,
 }
 
@@ -69,9 +71,9 @@ const _: () = {
 };
 
 impl PreparedItem {
-    // The three low bits store either the item type or, when the text tag is set, the glyph run's text type.
+    // The three low bits store either the item type or, when the item has a shape, the glyph run's text type.
     const TYPE_MASK: u16 = 0b111;
-    const TEXT_ITEM_TAG: u16 = 1 << 3;
+    pub(super) const PRESERVED_ASCII_WHITESPACE: u16 = 1 << 3;
     pub(super) const COLLAPSIBLE_WHITESPACE: u16 = 1 << 4;
     pub(super) const CAN_BREAK_BEFORE: u16 = 1 << 5;
     pub(super) const TRAILING_WHITESPACE_IS_WHOLE_ITEM: u16 = 1 << 6;
@@ -84,6 +86,7 @@ impl PreparedItem {
     pub(super) const IS_ONLY_GRAPHEME_CONTINUATION: u16 = 1 << 13;
     /// Collapsible white space that follows another collapsible space, which it collapses into.
     pub(super) const COLLAPSES_INTO_PRECEDING_SPACE: u16 = 1 << 14;
+    pub(super) const BREAK_AFTER_WBR: u16 = 1 << 15;
 
     pub(super) fn new(type_: ItemType, node: Node, flags: u16) -> Self {
         debug_assert_ne!(type_, ItemType::Text);
@@ -119,13 +122,13 @@ impl PreparedItem {
             node,
             offset_in_node: u32::try_from(text_range.start).expect("text offsets fit in 32 bits"),
             length_in_node: u32::try_from(text_range.len()).expect("text lengths fit in 32 bits"),
-            bits: Self::TEXT_ITEM_TAG | u16::from(text_type) | flags,
+            bits: u16::from(text_type) | flags,
             font_index,
         }
     }
 
     pub(super) fn type_(&self) -> ItemType {
-        if self.bits & Self::TEXT_ITEM_TAG != 0 {
+        if self.shape.is_some() {
             ItemType::Text
         } else {
             ITEM_TYPES_BY_DISCRIMINANT[usize::from(self.bits & Self::TYPE_MASK)]
@@ -150,7 +153,7 @@ impl PreparedItem {
     }
 
     pub(super) fn text_type(&self) -> u8 {
-        debug_assert!(self.bits & Self::TEXT_ITEM_TAG != 0);
+        debug_assert!(self.shape.is_some());
         (self.bits & Self::TYPE_MASK) as u8
     }
 
@@ -210,22 +213,25 @@ impl InlineBoxEvent {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PreparedTabStop {
+    pub(super) item_index: u32,
     pub(super) tab_count: u32,
     pub(super) tab_inline_size: CssPixels,
     pub(super) zero_advance: f32,
     pub(super) upright_advance: Option<f32>,
 }
 
-const _: () = assert!(size_of::<PreparedTabStop>() == 20);
+const _: () = assert!(size_of::<PreparedTabStop>() == 24);
 
 #[derive(Default)]
 pub(crate) struct InlineContentPreparationBuffers {
     pub(super) items: Vec<PreparedItem>,
     pub(super) box_events: Vec<InlineBoxEvent>,
     pub(super) fonts: Vec<FontHandle>,
+    /// Each text node's language, once per run of items from that node.
+    pub(super) languages: Vec<(Node, ShapingLanguage)>,
     pub(super) tab_stops: Vec<PreparedTabStop>,
-    pub(super) tab_stop_items: Vec<u32>,
     pub(super) soft_wraps: Vec<(u32, u32)>,
+    pub(super) has_soft_hyphen: bool,
     pub(super) box_stack: Vec<Node>,
 }
 
@@ -242,16 +248,30 @@ impl InlineContentPreparationBuffers {
         u16::try_from(index).expect("inline content is set in fewer than 65536 fonts")
     }
 
+    pub(super) fn note_language(&mut self, text_node: Node, language: ShapingLanguage) {
+        if self.languages.last().is_none_or(|&(node, _)| node != text_node) {
+            self.languages.push((text_node, language));
+        }
+    }
+
     pub(super) fn take_prepared_inline_content(&mut self, validity: FcRunCacheValidity) -> PreparedInlineContent {
         self.box_stack.clear();
+        let language = self
+            .languages
+            .first()
+            .map_or_else(ShapingLanguage::default, |&(_, language)| language);
+        let other_languages: HashMap<_, _> = self.languages.drain(..).filter(|&(_, kept)| kept != language).collect();
+        let other_languages = (!other_languages.is_empty()).then(|| Box::new(other_languages));
         PreparedInlineContent {
             validity,
             items: self.items.drain(..).collect(),
             box_events: self.box_events.drain(..).collect(),
             fonts: self.fonts.drain(..).collect(),
+            language,
+            other_languages,
             tab_stops: self.tab_stops.drain(..).collect(),
-            tab_stop_items: self.tab_stop_items.drain(..).collect(),
             soft_wraps: self.soft_wraps.drain(..).collect(),
+            has_soft_hyphen: std::mem::take(&mut self.has_soft_hyphen),
             bidi: None,
         }
     }
@@ -274,13 +294,24 @@ impl PreparedInlineContent {
 
     /// The tab stop of `item`, a text item that starts with tabs.
     pub(super) fn tab_stop_of_item(&self, item: u32) -> Option<&PreparedTabStop> {
-        let index = self.tab_stop_items.binary_search(&item).ok()?;
+        let index = self
+            .tab_stops
+            .binary_search_by_key(&item, |stop| stop.item_index)
+            .ok()?;
         self.tab_stops.get(index)
     }
 
     /// The font the text of `item`, one of this content's text items, is set in.
     pub(super) fn font_of(&self, item: &PreparedItem) -> &FontHandle {
         &self.fonts[usize::from(item.font_index)]
+    }
+
+    /// The language the text of `item`, one of this content's text items, is shaped in.
+    pub(super) fn language_of(&self, item: &PreparedItem) -> ShapingLanguage {
+        self.other_languages
+            .as_ref()
+            .and_then(|languages| languages.get(&item.node()).copied())
+            .unwrap_or(self.language)
     }
 
     pub(crate) fn for_block_container(
@@ -333,8 +364,10 @@ impl PreparedInlineContent {
             .or_else(|| first_difference("inline box event", &self.box_events, &fresh.box_events))
             .or_else(|| first_difference("font", &self.fonts, &fresh.fonts))
             .or_else(|| first_difference("tab stop", &self.tab_stops, &fresh.tab_stops))
-            .or_else(|| first_difference("tab stop item", &self.tab_stop_items, &fresh.tab_stop_items))
             .or_else(|| first_difference("soft wrap", &self.soft_wraps, &fresh.soft_wraps))
+            .or_else(|| {
+                (self.has_soft_hyphen != fresh.has_soft_hyphen).then(|| "different soft hyphen presence".to_owned())
+            })
             .or_else(|| (self.bidi != fresh.bidi).then(|| "different paragraph bidi data".to_owned()))
     }
 }
@@ -358,7 +391,6 @@ impl PreparedInlineContentMemos {
                     + size_of_val(&*content.box_events)
                     + size_of_val(&*content.fonts)
                     + size_of_val(&*content.tab_stops)
-                    + size_of_val(&*content.tab_stop_items)
                     + size_of_val(&*content.soft_wraps)
                     + content.bidi.as_deref().map_or(0, |bidi| {
                         size_of::<PreparedBidi>()

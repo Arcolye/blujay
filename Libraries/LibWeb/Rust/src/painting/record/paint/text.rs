@@ -184,8 +184,8 @@ fn highlight_offsets_for_fragment<O: Observer>(
                 .iter()
                 .filter(|&&(run_layer, start, end)| {
                     run_layer == layer
-                        && end >= fragment.dom_start_offset_in_node
-                        && start <= fragment.dom_end_offset_with_trailing_whitespace
+                        && end >= fragment.dom_start_offset_in_node()
+                        && start <= fragment.dom_end_offset_with_trailing_whitespace()
                 })
                 .filter_map(|&(_, start, end)| {
                     text_fragment::compute_selection_offsets(
@@ -251,8 +251,8 @@ fn highlight_offsets_for_fragment<O: Observer>(
             // A run that ends before the fragment starts, or starts after it ends, has no part in it.
             runs.iter()
                 .filter(|&&(start, end)| {
-                    end >= fragment.dom_start_offset_in_node
-                        && start <= fragment.dom_end_offset_with_trailing_whitespace
+                    end >= fragment.dom_start_offset_in_node()
+                        && start <= fragment.dom_end_offset_with_trailing_whitespace()
                 })
                 .filter_map(|&(start, end)| {
                     text_fragment::compute_selection_offsets(
@@ -302,9 +302,9 @@ pub(crate) fn search_text_matches_touching_fragment<'a>(
     let offsets_in_node =
         |&(match_index, state): &(u32, u8)| highlights.matches[match_index as usize].offsets_in_node(state);
     // A match that ends before the fragment starts, or starts after it ends, has no part in it.
-    let first = touching.partition_point(|entry| offsets_in_node(entry).1 < fragment.dom_start_offset_in_node);
-    let end =
-        touching.partition_point(|entry| offsets_in_node(entry).0 <= fragment.dom_end_offset_with_trailing_whitespace);
+    let first = touching.partition_point(|entry| offsets_in_node(entry).1 < fragment.dom_start_offset_in_node());
+    let end = touching
+        .partition_point(|entry| offsets_in_node(entry).0 <= fragment.dom_end_offset_with_trailing_whitespace());
     &touching[first..end.max(first)]
 }
 
@@ -541,7 +541,7 @@ pub(crate) fn glyph_run_emission(
     scale: f64,
 ) -> GlyphRunEmission {
     let bounds = run.bounding_box;
-    let baseline_start = FloatPoint {
+    let mut baseline_start = FloatPoint {
         x: (fragment_absolute_rect.x.to_float() as f64 * scale) as f32,
         y: ((fragment_absolute_rect.y.to_float() + fragment.baseline.to_float()) as f64 * scale) as f32,
     };
@@ -552,6 +552,28 @@ pub(crate) fn glyph_run_emission(
         crate::css::css_enums::writing_mode::SIDEWAYS_LR => GlyphRunOrientation::VerticalCounterclockwise,
         _ => GlyphRunOrientation::Vertical,
     };
+    // NB: The player turns a vertical run about the corners of the fragment's device rect, which is rounded out to
+    //     whole pixels. Offset the run by the rounding, so that its glyphs land where the fragment's exact rect puts
+    //     them, and a run that a fragment boundary splits lines up with the unsplit one.
+    let exact = |value: CssPixels| (value.to_float() as f64 * scale) as f32;
+    let (exact_x, exact_y) = (exact(fragment_absolute_rect.x), exact(fragment_absolute_rect.y));
+    let (exact_width, exact_height) = (
+        exact(fragment_absolute_rect.width),
+        exact(fragment_absolute_rect.height),
+    );
+    let (device_x, device_y) = (fragment_device_rect.x as f32, fragment_device_rect.y as f32);
+    let (device_width, device_height) = (fragment_device_rect.width as f32, fragment_device_rect.height as f32);
+    match orientation {
+        GlyphRunOrientation::Horizontal => {}
+        GlyphRunOrientation::Vertical => {
+            baseline_start.x += (exact_y - device_y) - (exact_x - device_x);
+            baseline_start.y += (device_x + device_width + device_y) - (exact_x + exact_width + exact_y);
+        }
+        GlyphRunOrientation::VerticalCounterclockwise => {
+            baseline_start.x += (device_y + device_height + device_x) - (exact_y + exact_height + exact_x);
+            baseline_start.y += (exact_x - device_x) - (exact_y - device_y);
+        }
+    }
     let horizontal_bounds = IntRect::new(
         (bounds.x * scale as f32 + baseline_start.x).round_ties_even() as i32,
         (bounds.y * scale as f32 + baseline_start.y).round_ties_even() as i32,

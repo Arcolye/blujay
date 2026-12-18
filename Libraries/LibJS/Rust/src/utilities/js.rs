@@ -24,6 +24,7 @@ use libgc_api::Trace;
 
 use crate::ast::ProgramType;
 use crate::breakpoint::{Breakpoint, BreakpointID};
+use crate::bytecode::dump_options::set_dump_bytecode;
 use crate::compile::parse;
 use crate::console::{Console, ConsoleClient, ConsoleClientMethods, LogLevel, PrinterArguments};
 use crate::contrib::test262::global_object::Test262GlobalObject;
@@ -31,13 +32,13 @@ use crate::debugger::{Debugger, PauseInfo, PauseOnExceptions, PauseReason, Resum
 use crate::gc::class::{GcCell, cast_ref, define_cell};
 use crate::gc::root::{CellRoot, Root};
 use crate::hash_table::HashTable;
-use crate::interpreter::run::set_dump_bytecode;
 use crate::interpreter::vm::Vm;
 use crate::layout::cell::Gc;
 use crate::layout::object::Object;
 use crate::layout::value::Value;
 use crate::lexical_path;
 use crate::parser_error::ParserError;
+use crate::runtime::common_property_names::NAMES;
 use crate::runtime::completion::{Throw, ThrowCompletionOr};
 use crate::runtime::error::{Error, ErrorKind};
 use crate::runtime::error_data::CompactTraceback;
@@ -298,7 +299,7 @@ impl ReplObject {
         object.define_native_accessor(
             vm,
             realm,
-            &vm.names.underscore,
+            &NAMES.underscore,
             raw_native!(ReplObject::last_value_getter),
             raw_native!(ReplObject::last_value_setter),
             attr,
@@ -316,12 +317,12 @@ impl ReplObject {
         standard_output::outln(b"Disable writing last value to '_'");
 
         // We must delete first otherwise this setter gets called recursively.
-        global_object.internal_delete(vm, &vm.names.underscore)?;
+        global_object.internal_delete(vm, &NAMES.underscore)?;
 
         let value = vm.argument(0);
         global_object.internal_set(
             vm,
-            &vm.names.underscore,
+            &NAMES.underscore,
             value,
             Value::from_object(global_object),
             None,
@@ -1411,6 +1412,7 @@ define_cell!(ReplConsoleClient, Other, extends: [ConsoleClient]);
 
 static REPL_CONSOLE_CLIENT_METHODS: ConsoleClientMethods = ConsoleClientMethods {
     printer: ReplConsoleClient::printer,
+    wants_table: |_| true,
     add_css_style_to_current_message: |_, _| {},
     report_exception: |_, _, _, _, _| {},
     clear: ReplConsoleClient::clear,

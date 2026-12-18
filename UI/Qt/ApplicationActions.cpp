@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <LibCore/BrowserVersion.h>
 #include <LibCore/Environment.h>
 #include <LibURL/InternalURLs.h>
 #include <LibWebCommon/CSS/PreferredContrast.h>
@@ -16,6 +17,7 @@
 #include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/ChromeLayout.h>
 #include <UI/Qt/ChromeStyle.h>
+#include <UI/Qt/ExtensionWindow.h>
 #include <UI/Qt/HubConnection.h>
 #include <UI/Qt/Menu.h>
 #include <UI/Qt/StringUtils.h>
@@ -32,9 +34,16 @@
 
 namespace Ladybird {
 
-static WebContentView* active_view()
+static ExtensionWindow* active_extension_window()
 {
-    if (auto* tab = Application::the().active_tab(); tab && tab->is_loaded())
+    return as_if<ExtensionWindow>(QApplication::activeWindow());
+}
+
+WebContentView* Application::active_view() const
+{
+    if (auto* window = active_extension_window())
+        return &window->view();
+    if (auto* tab = active_tab(); tab && tab->is_loaded())
         return &tab->view();
     return nullptr;
 }
@@ -43,7 +52,7 @@ template<typename Callback>
 static Function<void()> on_active_view(Callback callback)
 {
     return [callback = move(callback)]() {
-        if (auto* view = active_view())
+        if (auto* view = Application::the().active_view())
             callback(*view);
     };
 }
@@ -63,7 +72,7 @@ static Function<void()> on_focused_text_field_or_active_view(TextFieldCallback t
             text_field_callback(*text_edit);
             return;
         }
-        if (auto* view = active_view())
+        if (auto* view = Application::the().active_view())
             view_callback(*view);
     };
 }
@@ -77,13 +86,16 @@ QMenuBar* Application::create_application_menu_bar(ForBrowserWindow for_browser_
     file_menu->addAction(m_new_window_action);
     file_menu->addAction(m_new_private_window_action);
     file_menu->addAction(m_reopen_recently_closed_tab_action);
-    if (for_browser_window == ForBrowserWindow::Yes)
+    if (for_browser_window == ForBrowserWindow::Yes) {
         file_menu->addAction(m_close_current_tab_action);
+        file_menu->addAction(m_close_current_window_action);
+    }
     file_menu->addSeparator();
     file_menu->addAction(m_open_file_action);
     if (for_browser_window == ForBrowserWindow::Yes)
         file_menu->addAction(m_focus_location_action);
     file_menu->addAction(m_open_downloads_action);
+    file_menu->addAction(m_open_extensions_action);
     file_menu->addSeparator();
     file_menu->addAction(m_quit_action);
 
@@ -179,6 +191,7 @@ void Application::add_global_application_actions(QWidget& parent)
     parent.addAction(m_new_private_window_action);
     parent.addAction(m_reopen_recently_closed_tab_action);
     parent.addAction(m_close_current_tab_action);
+    parent.addAction(m_close_current_window_action);
     parent.addAction(m_open_next_tab_action);
     parent.addAction(m_open_previous_tab_action);
     parent.addAction(m_search_tabs_action);
@@ -192,11 +205,25 @@ void Application::add_global_application_actions(QWidget& parent)
     parent.addAction(m_focus_location_action);
     parent.addAction(m_navigate_back_action);
     parent.addAction(m_navigate_forward_action);
+    parent.addAction(m_navigate_home_action);
     parent.addAction(m_reload_action);
     parent.addAction(m_reload_bypassing_cache_action);
     parent.addAction(m_find_in_page_action);
     parent.addAction(m_find_next_action);
     parent.addAction(m_find_previous_action);
+    parent.addAction(m_zoom_in_action);
+    parent.addAction(m_zoom_out_action);
+    parent.addAction(m_reset_zoom_action);
+    parent.addAction(m_quit_action);
+}
+
+// The window of an extension has only the page to act on.
+void Application::add_extension_window_actions(QWidget& parent)
+{
+    parent.addAction(m_close_current_tab_action);
+    parent.addAction(m_close_current_window_action);
+    parent.addAction(m_reload_action);
+    parent.addAction(m_reload_bypassing_cache_action);
     parent.addAction(m_zoom_in_action);
     parent.addAction(m_zoom_out_action);
     parent.addAction(m_reset_zoom_action);
@@ -256,6 +283,11 @@ void Application::create_application_actions(PageOptions const& options)
                 return;
             }
         }
+        if (auto* window = active_extension_window()) {
+            window->close();
+            return;
+        }
+
         auto* tab = active_tab();
         if (!tab)
             return;
@@ -277,6 +309,14 @@ void Application::create_application_actions(PageOptions const& options)
         close_tab_shortcuts.append(control_f4);
 #endif
     m_close_current_tab_action->setShortcuts(close_tab_shortcuts);
+
+    m_close_current_window_action = make_action("Close Current Win&dow"sv, [this]() {
+        if (auto* window = active_extension_window())
+            window->close();
+        else if (auto* window = active_window_if_any())
+            window->close();
+    });
+    m_close_current_window_action->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_W));
 
     m_open_next_tab_action = make_action("Open &Next Tab"sv, [this]() {
         if (auto* window = active_window_if_any())
@@ -329,11 +369,23 @@ void Application::create_application_actions(PageOptions const& options)
     m_open_downloads_action->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_J));
 #endif
 
+    m_open_extensions_action = make_action("Extensions"sv, [this]() { activate_or_open_tab_with_url(URL::about_extensions()); });
+
     m_navigate_back_action = make_action("Back"sv, on_active_view([](auto& view) { view.traverse_the_history_by_delta(-1); }));
     m_navigate_back_action->setShortcuts(history_navigation_shortcuts(QKeySequence::StandardKey::Back));
 
     m_navigate_forward_action = make_action("Forward"sv, on_active_view([](auto& view) { view.traverse_the_history_by_delta(+1); }));
     m_navigate_forward_action->setShortcuts(history_navigation_shortcuts(QKeySequence::StandardKey::Forward));
+
+    m_navigate_home_action = make_action("Home"sv, on_active_view([](auto& view) {
+        view.load_from_user_input(Application::settings().new_tab_page_url());
+        view.setFocus();
+    }));
+#if defined(AK_OS_MACOS)
+    m_navigate_home_action->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_H));
+#else
+    m_navigate_home_action->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Home));
+#endif
 
     m_reload_action = make_action("Reload"sv, on_active_view([](auto& view) {
         view.reload(WebView::BypassCache::No);
@@ -571,7 +623,7 @@ void Application::create_history_actions()
     history_action->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_H));
 #endif
 
-    auto* clear_data_action = add_menu_action(*m_history_menu, "Clear Browsing Data"sv, [this]() {
+    auto* clear_data_action = add_menu_action(*m_history_menu, "Clear Browsing Data…"sv, [this]() {
         auto url = URL::about_settings();
         url.set_fragment("clearBrowsingData"sv);
         activate_or_open_tab_with_url(url);
@@ -582,7 +634,7 @@ void Application::create_history_actions()
     clear_data_action->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Delete));
 #endif
 
-    add_history_navigation_actions(*m_history_menu, *m_navigate_back_action, *m_navigate_forward_action);
+    add_history_navigation_actions(*m_history_menu, *m_navigate_back_action, *m_navigate_forward_action, *m_navigate_home_action);
 
     QObject::connect(m_history_menu, &QMenu::aboutToShow, m_history_menu, [this]() {
         auto* tab = active_tab();
@@ -696,19 +748,15 @@ void Application::create_debug_actions(PageOptions const& options)
         HubConnection::the().async_set_blocks_pop_ups(blocks);
     });
 
-#if defined(LADYBIRD_HAS_UPDATE_CHECK) || defined(AK_OS_LINUX)
     m_debug_menu->addSeparator();
-#endif
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
     add_menu_action(*m_debug_menu, "Simulate Available Update"sv, []() {
         HubConnection::the().async_check_for_updates(WebView::UpdateCheckTrigger::Debug);
     });
 #endif
-#if defined(AK_OS_LINUX)
-    add_menu_action(*m_debug_menu, "Simulate Replaced Installation"sv, [this]() {
+    add_menu_action(*m_debug_menu, "Simulate Restart After Update"sv, [this]() {
         offer_restart_after_update();
     });
-#endif
 }
 
 void Application::create_help_actions()
@@ -732,12 +780,12 @@ void Application::create_help_actions()
         open_feedback_page(new_bug_report_url());
     });
     m_review_crash_reports_action = add_menu_action(*send_feedback_menu, {}, [open_feedback_page]() {
-        open_feedback_page(URL::URL::about("crashes"sv));
+        open_feedback_page(URL::about_crashes());
     });
     update_review_crash_reports_action();
     m_help_menu->addSeparator();
 
-    add_menu_action(*m_help_menu, "About Blujay"sv, [this]() {
+    add_menu_action(*m_help_menu, "About " BROWSER_NAME ""sv, [this]() {
         activate_or_open_tab_with_url(URL::about_version());
     });
 

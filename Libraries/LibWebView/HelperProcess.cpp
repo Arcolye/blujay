@@ -28,6 +28,7 @@
 #include <LibWebView/CameraDaemonSocket.h>
 #include <LibWebView/CameraServerControlClient.h>
 #include <LibWebView/CompositorClient.h>
+#include <LibWebView/ExtensionWebRequests.h>
 #include <LibWebView/FontService.h>
 #include <LibWebView/FontServiceHost.h>
 #include <LibWebView/HelperProcess.h>
@@ -204,7 +205,7 @@ static ErrorOr<ChildIdentity> launch_helper_process(StringView server_name, Vect
     // A policy handed to the wrong helper would confine it as the other one.
     VERIFY(server_name == ByteString::formatted("ladybird-{}", sandbox_policy.name));
 
-    auto candidate_server_paths = TRY(get_paths_for_helper_process(server_name));
+    auto candidates = TRY(Application::the().helper_process_paths(server_name));
 
     if (browser_options.profile_helper_process == process_type && browser_options.profile_tool == ProfileTool::Callgrind) {
         arguments.prepend({
@@ -230,7 +231,7 @@ static ErrorOr<ChildIdentity> launch_helper_process(StringView server_name, Vect
         arguments.append(server.value());
     }
 
-    for (auto [i, path] : enumerate(candidate_server_paths)) {
+    for (auto [i, path] : enumerate(candidates.paths)) {
         auto process_arguments = arguments;
         Core::ProcessSpawnOptions options { .name = server_name };
         options.sandbox = launch_sandbox;
@@ -241,6 +242,9 @@ static ErrorOr<ChildIdentity> launch_helper_process(StringView server_name, Vect
             process_arguments[2] = path;
         } else {
             options.executable = path;
+#if defined(AK_OS_LINUX)
+            options.executable_fd = candidates.executable_fd_for(i);
+#endif
         }
 
         OwnPtr<CrashReport> crash_report;
@@ -327,8 +331,8 @@ static ErrorOr<ChildIdentity> launch_helper_process(StringView server_name, Vect
             return identity;
         }
 
-        if (i == candidate_server_paths.size() - 1) {
-            warnln("Could not launch any of {}: {}", candidate_server_paths, result.error());
+        if (i == candidates.paths.size() - 1) {
+            warnln("Could not launch any of {}: {}", candidates.paths, result.error());
             return result.release_error();
         }
     }
@@ -506,11 +510,11 @@ static ErrorOr<NonnullRefPtr<CameraServerControlClient>> launch_camera_server_pr
     return launch_server_process_for<CameraServerControlClient>(owner_child_id, is_private, "ladybird-camera"sv, arguments, CameraServer::sandbox_policy());
 }
 
-ErrorOr<NonnullRefPtr<MediaClient::Client>> launch_media_server_process(u64 owner_child_id, IsPrivate is_private)
+ErrorOr<NonnullRefPtr<MediaClient::MediaServerControllerClient>> launch_media_server_process(u64 owner_child_id, IsPrivate is_private)
 {
     Vector<ByteString> arguments;
     arguments.append(ByteString::formatted("--platform-features={}", WebView::Application::the().platform_features_for(PlatformFeatures::FeatureProcess::MediaServer).to_byte_string()));
-    return launch_server_process_for<MediaClient::Client>(owner_child_id, is_private, "ladybird-media"sv, arguments, MediaServer::sandbox_policy());
+    return launch_server_process_for<MediaClient::MediaServerControllerClient>(owner_child_id, is_private, "ladybird-media"sv, arguments, MediaServer::sandbox_policy());
 }
 
 static NeverDestroyed<Vector<WeakPtr<VideoDecoderServerControlClient>>> s_video_decoder_servers;
@@ -593,6 +597,10 @@ ErrorOr<NonnullRefPtr<WebView::CompositorClient>> launch_compositor_process(Byte
         arguments.append("--gpu-device"sv);
         arguments.append(gpu_device->to_byte_string());
     }
+    if (auto render_node = WebView::Application::the().platform_presentation_render_node(); render_node.has_value()) {
+        arguments.append("--presentation-render-node"sv);
+        arguments.append(render_node->to_byte_string());
+    }
     if (auto modifiers = WebView::Application::the().platform_presentation_drm_format_modifiers(); !modifiers.is_empty()) {
         StringBuilder builder;
         for (auto modifier : modifiers) {
@@ -611,6 +619,11 @@ ErrorOr<NonnullRefPtr<WebView::CompositorClient>> launch_compositor_process(Byte
 
 void apply_dns_settings(Requests::RequestControlClient& client)
 {
+    Vector<ByteString> exceptions;
+    for (auto const& domain : Application::settings().dns_exceptions())
+        exceptions.append(domain.to_byte_string());
+    client.async_set_dns_exceptions(move(exceptions));
+
     Application::settings().dns_settings().visit(
         [&](SystemDNS) {
             client.async_set_use_system_dns();
@@ -622,6 +635,10 @@ void apply_dns_settings(Requests::RequestControlClient& client)
         [&](DNSOverUDP const& dns_over_udp) {
             dbgln("Setting DNS server to {}:{} ({} local dnssec)", dns_over_udp.server_address, dns_over_udp.port, dns_over_udp.validate_dnssec_locally ? "with" : "without");
             client.async_set_dns_server(dns_over_udp.server_address, dns_over_udp.port, false, dns_over_udp.validate_dnssec_locally);
+        },
+        [&](DNSOverHTTPS const& dns_over_https) {
+            dbgln("Setting DNS server to https://{}:{}{} ({} local dnssec)", dns_over_https.server_address, dns_over_https.port, dns_over_https.path, dns_over_https.validate_dnssec_locally ? "with" : "without");
+            client.async_set_dns_over_https_server(dns_over_https.server_address, dns_over_https.port, dns_over_https.path, dns_over_https.validate_dnssec_locally);
         });
 }
 
@@ -707,6 +724,8 @@ ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_pro
     if (site.has_value())
         client->async_set_top_level_site(*site);
     client->async_set_disk_cache_settings(Application::settings().disk_cache_settings());
+    auto observed_events = ExtensionWebRequests::observed_events(is_private);
+    client->async_set_web_request_interception(observed_events.before_request, observed_events.before_send_headers, observed_events.headers_received, observed_events.finished, observed_events.request_body_url_patterns);
     client->async_set_proxy_configuration(request_server_options.proxy_configuration);
     if (!Application::settings().dns_settings().has<SystemDNS>())
         apply_dns_settings(*client);
@@ -838,7 +857,7 @@ struct AudioServerConnectorHolder : public RefCounted<AudioServerConnectorHolder
 
 }
 
-ErrorOr<MediaServerClientConnection> connect_new_media_server_client(RefPtr<MediaClient::Client>& controller, u64 owner_child_id, IsPrivate is_private, Function<ErrorOr<IPC::TransportHandle>()> connect_audio_server)
+ErrorOr<MediaServerClientConnection> connect_new_media_server_client(RefPtr<MediaClient::MediaServerControllerClient>& controller, u64 owner_child_id, IsPrivate is_private, Function<ErrorOr<IPC::TransportHandle>()> connect_audio_server)
 {
     auto audio_server_connector = make_ref_counted<AudioServerConnectorHolder>(move(connect_audio_server));
     auto launch = [&]() -> ErrorOr<void> {
@@ -864,12 +883,12 @@ ErrorOr<MediaServerClientConnection> connect_new_media_server_client(RefPtr<Medi
     if (!controller || !controller->is_open())
         TRY(launch());
 
-    auto response = send_sync_to_helper<Messages::MediaServer::ConnectNewClient>(*controller);
+    auto response = send_sync_to_helper<Messages::MediaServerControl::ConnectNewClient>(*controller);
     // A server exits once its last renderer has gone, which this process only notices later, so a server that is
     // already exiting can get the request. One that does not answer is replaced by a new one, which is asked instead.
     if (!response) {
         TRY(launch());
-        response = send_sync_to_helper<Messages::MediaServer::ConnectNewClient>(*controller);
+        response = send_sync_to_helper<Messages::MediaServerControl::ConnectNewClient>(*controller);
     }
     if (!response || !response->handle().has_value())
         return Error::from_string_literal("Failed to connect to MediaServer");

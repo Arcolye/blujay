@@ -13,6 +13,7 @@ use crate::css::css_enums::{
 use crate::css::css_pixels::CssPixelRect;
 use crate::css::css_pixels::CssPixels;
 use crate::layout::node_data::NodeSlotId;
+use crate::painting::display_list::builder::PendingInlineClip;
 use crate::painting::display_list::recorder::{PaintStyleOrColor, StrokePathParams};
 use crate::painting::force_dark::ForceDarkRole;
 use crate::painting::record::PaintRecorder;
@@ -55,6 +56,8 @@ pub(crate) struct TextDecorationSet {
     /// text-underline-position: right asks for in vertical text.
     pub lines_swap_sides: bool,
     pub skip_ink: u8,
+    /// Whether text-orientation: sideways sets the decorating box's text in horizontal typographic mode.
+    pub text_is_sideways: bool,
 }
 
 impl TextDecorationSet {
@@ -107,12 +110,17 @@ fn resolve_text_decoration_thickness(
         return one;
     };
     let text_reset = style.text_reset();
-    // https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-thickness-auto
-    // The UA chooses an appropriate thickness for text decoration lines; see below.
     // https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-thickness-from-font
     // If the first available font has metrics indicating a preferred underline width, use that width,
     // otherwise behaves as auto.
-    // FIXME: Implement this properly.
+    if text_reset.text_decoration_thickness_kind == 1
+        && let Some(thickness) =
+            first_available_font(arena, basis_node).and_then(|font| font.math_data().underline_thickness())
+    {
+        return CssPixels::nearest_value_for_f32(thickness).max(one);
+    }
+    // https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-thickness-auto
+    // The UA chooses an appropriate thickness for text decoration lines; see below.
     if text_reset.text_decoration_thickness_kind != 2 {
         return glyph_height.scaled(0.1).max(one);
     }
@@ -251,6 +259,9 @@ pub(crate) fn decoration_sets_for_span(
                 let source = crate::painting::text_fragment::style_source(arena, fragment);
                 first_available_font(arena, source).unwrap_or_else(|| decorating_font.clone())
             };
+            // NB: Like the position of the lines, the typographic mode they follow is that of the decorating box.
+            set.text_is_sideways =
+                decorating_style.text_orientation() == crate::css::css_enums::text_orientation::SIDEWAYS;
             set.decorating_font_pixel_size = decorating_font.facts().pixel_size;
             set.decorating_font_descent = decorating_font.facts().descent;
             set.decorating_font_point_size = decorating_font.facts().point_size as i32;
@@ -874,11 +885,13 @@ impl DecorationLayout {
         let mut box_in_frame = fragment_box;
         // https://drafts.csswg.org/css-text-decor-4/#text-underline-position-property
         // NB: left and right apply in vertical typographic modes only, where the glyphs of a sideways run are turned
-        //     clockwise, so the line-under side of the text is on the left.
-        let is_vertical_typographic_mode = matches!(
+        //     clockwise, so the line-under side of the text is on the left. text-orientation: sideways sets the text
+        //     of a vertical writing mode in horizontal typographic mode, as sideways-rl does.
+        let is_vertical_typographic_mode = (matches!(
             writing_mode,
             crate::css::css_enums::writing_mode::VERTICAL_RL | crate::css::css_enums::writing_mode::VERTICAL_LR
-        ) || is_upright;
+        ) || is_upright)
+            && !set.text_is_sideways;
         // NB: An underline of vertical text that's left to the user agent goes under the em box rather than at the
         //     alphabetic baseline, so that it lines up with the underline of upright glyphs in the same line.
         if is_vertical_typographic_mode {
@@ -1061,17 +1074,18 @@ pub(crate) fn paint_decoration_lines<O: Observer>(
                 set.skip_ink,
             )
         };
+        let line_rect = |segment: DecorationSegment, top: i32| {
+            shift_rect(frame.map_rect(IntRect::new(
+                segment.start_x,
+                top,
+                segment.end_x - segment.start_x,
+                thickness,
+            )))
+        };
         let fill_line = |recorder: &mut PaintRecorder<'_, O>, segment: DecorationSegment, top: i32| {
-            recorder.recorder.fill_rect(
-                shift_rect(frame.map_rect(IntRect {
-                    x: segment.start_x,
-                    y: top,
-                    width: segment.end_x - segment.start_x,
-                    height: thickness,
-                })),
-                line_color,
-                force_dark_role,
-            );
+            recorder
+                .recorder
+                .fill_rect(line_rect(segment, top), line_color, force_dark_role);
         };
         let stroke_line = |recorder: &mut PaintRecorder<'_, O>,
                            segment: DecorationSegment,
@@ -1083,12 +1097,18 @@ pub(crate) fn paint_decoration_lines<O: Observer>(
                 x: segment.start_x as f32,
                 y: center_y,
             });
+            // A round dot can reach into the segment even when its center lies past the end.
+            let overhang = if cap_style == CapStyle::Round {
+                thickness as f32 / 2.0
+            } else {
+                0.0
+            };
             path.line_to(FloatPoint {
-                x: segment.end_x as f32,
+                x: segment.end_x as f32 + overhang,
                 y: center_y,
             });
             let path = shift_path(frame.map_path(path));
-            recorder.recorder.stroke_path(StrokePathParams {
+            let stroke = StrokePathParams {
                 force_dark_role,
                 cap_style,
                 join_style: JoinStyle::Miter,
@@ -1100,7 +1120,19 @@ pub(crate) fn paint_decoration_lines<O: Observer>(
                 paint_style_or_color: PaintStyleOrColor::Color(line_color),
                 thickness: thickness as f32,
                 should_anti_alias: ShouldAntiAlias::Yes,
-            });
+            };
+            if cap_style == CapStyle::Round {
+                let rect = line_rect(segment, top_y);
+                let clip = match recorder.recorder.ambient_inline_transform() {
+                    Some(transform) => PendingInlineClip::intersecting_float_rect(transform.map_rect(rect.to_float())),
+                    None => PendingInlineClip::intersecting_device_rect(rect),
+                };
+                recorder
+                    .recorder
+                    .record_with_inline_clips(&[clip], |recorder| recorder.stroke_path(stroke));
+            } else {
+                recorder.recorder.stroke_path(stroke);
+            }
         };
 
         match geometry.stroke {

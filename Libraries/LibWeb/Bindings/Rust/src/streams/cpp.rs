@@ -13,8 +13,9 @@ use libjs_rust::api::{Gc, Trace, TypedArrayBase, TypedArrayKind, Value};
 
 use crate::bindings::conversions::BufferSource;
 use crate::bindings::cpp_cell::{CppCell, LentCppCell, cpp_class};
-use crate::bindings::promise::{WebIdlPromise, promise_from_abi};
-use crate::webidl::dom_exception::DOMExceptionFields;
+use crate::bindings::promise::promise_from_abi;
+use crate::bindings::world::StoredPromise;
+use crate::webidl::dom_exception::AnyDOMException;
 
 unsafe extern "C" {
     /// Calls a GC::Function<GC::Ref<WebIDL::Promise>()>.
@@ -52,9 +53,9 @@ impl CppPromiseAlgorithm {
         Self(CppCell::from_lent(cell))
     }
 
-    pub(crate) fn call(&self) -> WebIdlPromise {
+    pub(crate) fn call(&self) -> StoredPromise {
         // SAFETY: The cell is a live GC::Function<GC::Ref<WebIDL::Promise>()>, which returns a live promise.
-        unsafe { promise_from_abi(web_streams_call_promise_algorithm(self.0.as_ptr())) }
+        StoredPromise::from(unsafe { promise_from_abi(web_streams_call_promise_algorithm(self.0.as_ptr())) })
     }
 }
 
@@ -130,9 +131,8 @@ enum StreamError {
 
 impl StreamError {
     fn of(error: Value) -> Self {
-        let is_abort_error = error.is_object()
-            && DOMExceptionFields::of_if_dom_exception(error.as_object())
-                .is_some_and(|fields| fields.name == "AbortError");
+        let is_abort_error =
+            AnyDOMException::of_value(error).is_some_and(|exception| *exception.name_string() == "AbortError");
         if is_abort_error { Self::AbortError } else { Self::Other }
     }
 }

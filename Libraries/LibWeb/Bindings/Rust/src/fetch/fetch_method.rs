@@ -14,13 +14,12 @@ use core::ptr::NonNull;
 use ak::Utf16String;
 use libjs_rust::api::{EmbedderCell, EmbedderClass, EmbedderValue, Gc, Realm, Root, Trace, Value, Vm};
 
-use crate::bindings::CallContext;
 use crate::bindings::cpp_cell::{LentCppCell, cpp_class};
 use crate::bindings::environment_settings_object::settings_object_of_realm;
 use crate::bindings::interface::{Ref, allocate, cell_into_abi, with_temporary_execution_context_and_callbacks, wrap};
-use crate::bindings::promise::{
-    OnceSteps, WebIdlPromise, exception_value, reject_promise, reject_promise_with_exception, resolve_promise,
-};
+use crate::bindings::promise::{OnceSteps, exception_value};
+use crate::bindings::world::StoredPromise;
+use crate::bindings::world::with_call_context;
 use crate::bindings::{Exception, WebIdlResult};
 use crate::dom::abort_signal::AbortAlgorithm;
 use crate::fetch::headers::Guard;
@@ -34,10 +33,11 @@ use crate::streams::readable_stream::{ReadableStream, readable_stream_cancel};
 unsafe extern "C" {
     /// Calls fetch given the request of the Request object and processResponse, which runs
     /// web_rust_fetch_method_process_response() given the fetch() call, with the settings object of the principal
-    /// realm of the fetch() call's relevant realm, and returns the controller. The response's body streams are
-    /// created by web_rust_fetch_method_create_body_stream().
+    /// realm of the fetch() call's relevant realm, and returns the controller. The host defined data is that of the
+    /// relevant realm. The response's body streams are created by web_rust_fetch_method_create_body_stream().
     fn web_fetch_fetch_for_fetch_method(
         settings_object: *mut c_void,
+        host_defined: *mut c_void,
         request_object: *mut c_void,
         fetch_call: *mut c_void,
     ) -> *mut c_void;
@@ -49,7 +49,7 @@ unsafe extern "C" {
 /// The state of a call of fetch() that its processResponse and its abort steps share.
 #[derive(Trace)]
 struct FetchCall {
-    promise: WebIdlPromise,
+    promise: StoredPromise,
     request_object: Ref<Request>,
     relevant_realm: Gc<Realm>,
     response_object: Cell<Option<Ref<Response>>>,
@@ -74,7 +74,7 @@ impl FetchCall {
 
 /// Steps 3 and onward of fetch(input, init), given this's relevant realm, p and requestObject,
 /// https://fetch.spec.whatwg.org/#dom-global-fetch
-pub(crate) fn fetch(vm: &Vm, realm: Gc<Realm>, promise: WebIdlPromise, request_object: Ref<Request>) {
+pub(crate) fn fetch(vm: &Vm, realm: Gc<Realm>, promise: StoredPromise, request_object: Ref<Request>) {
     // 3. Let request be requestObject’s request.
     // NB: LibWeb's C++ code reads the request of requestObject when it fetches it.
 
@@ -82,7 +82,7 @@ pub(crate) fn fetch(vm: &Vm, realm: Gc<Realm>, promise: WebIdlPromise, request_o
     let signal = request_object.abort_signal();
     if signal.aborted() {
         // 1. Abort the fetch() call with p, request, null, and requestObject’s signal’s abort reason.
-        abort_the_fetch_call(vm, promise, request_object, None, signal.reason());
+        abort_the_fetch_call(vm, promise, request_object, None, signal.reason().raw());
 
         // 2. Return p.
         return;
@@ -117,11 +117,13 @@ pub(crate) fn fetch(vm: &Vm, realm: Gc<Realm>, promise: WebIdlPromise, request_o
     // NB: The settings object is used for the steps of fetching that are the same in every wrapper world. The body
     //     streams of the response are created in the relevant realm itself.
     let settings_object = settings_object_of_realm(vm, realm);
-    // SAFETY: The settings object, the Request object and the fetch() call are live, and LibWeb returns the live
-    //         controller.
+    let host_defined = realm.host_defined().expect("a realm of LibWeb has host defined data");
+    // SAFETY: The settings object, the host defined data, the Request object and the fetch() call are live, and LibWeb
+    //         returns the live controller.
     let controller = unsafe {
         CppFetchController::from_raw(web_fetch_fetch_for_fetch_method(
             settings_object.as_ptr(),
+            host_defined.as_ptr(),
             cell_into_abi(request_object),
             fetch_call.as_ptr().cast(),
         ))
@@ -135,7 +137,7 @@ pub(crate) fn fetch(vm: &Vm, realm: Gc<Realm>, promise: WebIdlPromise, request_o
 
         // 2. Assert: controller is non-null.
         // 3. Abort controller with requestObject’s signal’s abort reason.
-        let reason = fetch_call.request_object.abort_signal().reason();
+        let reason = fetch_call.request_object.abort_signal().reason().raw();
         fetch_call
             .controller()
             .abort_with_error(vm, fetch_call.relevant_realm, Some(reason));
@@ -214,7 +216,7 @@ pub unsafe extern "C" fn web_rust_fetch_method_process_response(
             let message = response
                 .network_error_message()
                 .unwrap_or_else(|| Utf16String::from_ascii(b"Response is a network error"));
-            reject_promise_with_exception(vm, promise, Exception::TypeError(message));
+            promise.reject_with_exception(vm, Exception::TypeError(message));
             return;
         }
 
@@ -224,8 +226,8 @@ pub unsafe extern "C" fn web_rust_fetch_method_process_response(
         fetch_call.response_object.set(Some(response_object));
 
         // 5. Resolve p with responseObject.
-        let response_value = wrap(&CallContext::new(vm, relevant_realm), response_object);
-        resolve_promise(vm, promise, Value::from_object(response_value));
+        let response_value = with_call_context(vm, relevant_realm, |cx| wrap(cx, response_object));
+        promise.resolve(vm, Value::from_object(response_value));
     });
 }
 
@@ -269,9 +271,10 @@ pub(crate) unsafe fn deserialize_a_serialized_abort_reason(
     //    If that threw an exception or returned undefined, then set deserializedError to fallbackError.
     if !abort_reason.is_null() {
         let result: WebIdlResult<Value> = {
-            let cx = CallContext::new(vm, realm);
-            // SAFETY: Guaranteed by the caller.
-            unsafe { structured_deserialize_ipc_record(&cx, abort_reason) }
+            with_call_context(vm, realm, |cx| {
+                // SAFETY: Guaranteed by the caller.
+                unsafe { structured_deserialize_ipc_record(cx, abort_reason) }
+            })
         };
         if let Ok(value) = result
             && !value.is_undefined()
@@ -288,14 +291,14 @@ pub(crate) unsafe fn deserialize_a_serialized_abort_reason(
 /// NB: request is given as the Request object holding its body's stream.
 fn abort_the_fetch_call(
     vm: &Vm,
-    promise: WebIdlPromise,
+    promise: StoredPromise,
     request_object: Ref<Request>,
     response_object: Option<Ref<Response>>,
     error: Value,
 ) {
     // 1. Reject promise with error.
     // NOTE: This is a no-op if promise has already fulfilled.
-    reject_promise(vm, promise, error);
+    promise.reject(vm, error);
 
     // 2. If request’s body is non-null and is readable, then cancel request’s body with error.
     if let Some(body) = request_object.associated_body() {
@@ -303,7 +306,7 @@ fn abort_the_fetch_call(
         if stream.is_readable() {
             // NOTE: Cancel here is different than the cancel method of stream and refers to
             //       https://streams.spec.whatwg.org/#readablestream-cancel
-            readable_stream_cancel(&stream.context(vm), stream, error);
+            stream.with_context(vm, |cx| readable_stream_cancel(cx, stream, error));
         }
     }
 

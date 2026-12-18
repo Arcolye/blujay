@@ -15,7 +15,6 @@
 #include <AK/UnicodeUtils.h>
 #include <LibCore/StatsLog.h>
 #include <LibGC/Heap.h>
-#include <LibGC/RootVector.h>
 #include <LibTextCodec/Decoder.h>
 #include <LibWeb/CSS/Parser/Parser.h>
 #include <LibWeb/CSS/StyleEngineInput.h>
@@ -25,30 +24,23 @@
 #include <LibWeb/DOM/Comment.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/DocumentFragment.h>
-#include <LibWeb/DOM/DocumentLoadEventDelayer.h>
 #include <LibWeb/DOM/DocumentType.h>
 #include <LibWeb/DOM/Element.h>
-#include <LibWeb/DOM/ElementFactory.h>
 #include <LibWeb/DOM/Event.h>
 #include <LibWeb/DOM/EventDispatcher.h>
 #include <LibWeb/DOM/NamedNodeMap.h>
 #include <LibWeb/DOM/ProcessingInstruction.h>
 #include <LibWeb/DOM/QualifiedName.h>
 #include <LibWeb/DOM/ShadowRoot.h>
-#include <LibWeb/DOM/StyleElementBase.h>
 #include <LibWeb/DOM/Text.h>
 #include <LibWeb/HTML/CustomElements/CustomElementDefinition.h>
-#include <LibWeb/HTML/CustomElements/CustomElementReactions.h>
 #include <LibWeb/HTML/CustomElements/CustomElementRegistry.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/EventNames.h>
-#include <LibWeb/HTML/HTMLFormElement.h>
 #include <LibWeb/HTML/HTMLHtmlElement.h>
-#include <LibWeb/HTML/HTMLInputElement.h>
 #include <LibWeb/HTML/HTMLLinkElement.h>
 #include <LibWeb/HTML/HTMLMetaElement.h>
 #include <LibWeb/HTML/HTMLOptionElement.h>
-#include <LibWeb/HTML/HTMLScriptElement.h>
 #include <LibWeb/HTML/HTMLTemplateElement.h>
 #include <LibWeb/HTML/LocalNavigable.h>
 #include <LibWeb/HTML/NavigableContainer.h>
@@ -56,23 +48,19 @@
 #include <LibWeb/HTML/Parser/HTMLParser.h>
 #include <LibWeb/HTML/Parser/ParserScriptingMode.h>
 #include <LibWeb/HTML/Parser/RustUtf16View.h>
-#include <LibWeb/HTML/Parser/SpeculativeHTMLParser.h>
-#include <LibWeb/HTML/PreloadEntry.h>
-#include <LibWeb/HTML/SanitizerConfiguration.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Scripting/SimilarOriginWindowAgent.h>
 #include <LibWeb/HTML/Window.h>
 #include <LibWeb/HTMLTokenizerRustFFI.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
-#include <LibWeb/Namespace.h>
 #include <LibWeb/Page/Page.h>
 #include <LibWeb/Platform/EventLoopPlugin.h>
 #include <LibWeb/Platform/Timer.h>
 #include <LibWeb/SVG/SVGDecodedImageData.h>
 #include <LibWeb/SVG/SVGSVGElement.h>
-#include <LibWeb/SVG/SVGScriptElement.h>
 #include <LibWeb/ServiceWorker/ServiceWorkerContainer.h>
 #include <LibWeb/WebDriver/BiDi/BiDi.h>
+#include <LibWeb/WebExtensions/ContentScripts.h>
 #include <LibWebCommon/HTML/BrowsingContext.h>
 #include <LibWebCommon/HTML/PolicyContainers.h>
 #include <LibWebCommon/Infra/CharacterTypes.h>
@@ -80,23 +68,14 @@
 
 namespace Web::HTML {
 
-GC_DEFINE_ALLOCATOR(HTMLParser);
-
 static DOM::Node& node_from_html_parser_ffi(size_t);
-static HTMLParser& parser_from_html_parser_ffi(void*);
 
-static Utf16FlyString utf16_fly_string_from_ffi(u16 const* ptr, size_t len)
+template<typename Label>
+static void set_document_encoding(DOM::Document& document, Label label)
 {
-    if (!ptr || len == 0)
-        return {};
-    return Utf16FlyString::from_utf16({ reinterpret_cast<char16_t const*>(ptr), len });
-}
-
-static Optional<Utf16FlyString> attribute_namespace_from_html_parser_ffi(RustFfiHtmlAttributeNamespace);
-
-static Utf16String utf16_string_from_standardized_encoding_label(StringView label)
-{
-    return Utf16String::from_ascii_without_validation(label.bytes());
+    auto standardized_encoding = TextCodec::get_standardized_encoding(label);
+    VERIFY(standardized_encoding.has_value());
+    document.set_encoding(Utf16String::from_ascii_without_validation(standardized_encoding->bytes()));
 }
 
 static Utf16String decode_html_parser_input(StringView input, StringView encoding)
@@ -108,288 +87,120 @@ static Utf16String decode_html_parser_input(StringView input, StringView encodin
 
 extern "C" void ladybird_html_parser_log_parse_error(void*, u8 const*, size_t);
 extern "C" bool ladybird_html_parser_parse_errors_enabled();
-extern "C" size_t ladybird_html_parser_document_node(void*);
-extern "C" size_t ladybird_html_parser_document_html_element(void*);
 // NB: Rust passes and takes its RustFfiHtmlQuirksMode, which has the values of DOM::QuirksMode.
 static_assert(to_underlying(DOM::QuirksMode::No) == 0 && to_underlying(DOM::QuirksMode::Limited) == 1 && to_underlying(DOM::QuirksMode::Yes) == 2);
-extern "C" void ladybird_html_parser_set_document_quirks_mode(void*, DOM::QuirksMode);
-extern "C" bool ladybird_html_parser_document_is_iframe_srcdoc_document(void*);
-extern "C" void ladybird_html_parser_add_missing_attribute(void*, size_t, size_t, RustFfiHtmlUtf16View);
-extern "C" u8 ladybird_html_parser_sanitizer_action(void*, size_t);
+extern "C" void ladybird_html_parser_set_document_quirks_mode(DOM::Document&, DOM::QuirksMode);
+extern "C" bool ladybird_html_parser_document_is_iframe_srcdoc_document(DOM::Document&);
 extern "C" void ladybird_html_parser_handle_element_popped(size_t);
-extern "C" void ladybird_html_parser_set_script_source_line(void*, size_t, size_t);
-extern "C" void ladybird_html_parser_mark_script_already_started(void*, size_t);
-extern "C" DOM::Element* web_html_parser_create_element_for_the_token(void*, size_t, RustFfiHtmlNamespace, u16 const*, size_t, size_t, RustFfiHtmlParserAttribute const*, size_t, RustFfiHtmlUtf16View const*, bool, bool);
 extern "C" size_t ladybird_html_parser_attach_declarative_shadow_root(size_t, RustFfiHtmlShadowRootMode, RustFfiHtmlSlotAssignmentMode, bool, bool, bool, bool);
-
-struct FragmentFastPathBuilder;
 
 namespace Parser {
 
 extern "C" {
 
 // Defined in Rust/src/html/fragment_fast_path.rs.
-bool rust_html_parse_fragment_fast(RustFfiHtmlUtf16View input, DOM::Document const*, FragmentFastPathBuilder*);
+bool rust_html_try_parse_document_fast(DOM::Document&, RustFfiHtmlUtf16View input);
 
 // Defined in Rust/src/html/parser.rs.
-HtmlParser* rust_html_parser_create(HTMLParser*, RustFfiHtmlUtf16View input, ParserScriptingMode, bool parsing_fragment, bool script_created, bool input_stream_is_open, EncodingConfidence);
-void rust_html_parser_destroy(HtmlParser*);
-void rust_html_parser_visit_edges(HtmlParser const*, GC::Cell::Visitor*);
-RustFfiTokenizerHandle* rust_html_parser_tokenizer(HtmlParser const*);
-void rust_html_parser_begin_fragment(HtmlParser const*, DOM::Element const& root, DOM::DocumentFragment const& root_insertion_target, DOM::Element const& context, DOM::QuirksMode);
-void rust_html_parser_set_sanitizer(HtmlParser const*, bool allows_comments);
-void rust_html_parser_run(HtmlParser const*, bool stop_at_insertion_point);
-void rust_html_parser_run_until_completion(HtmlParser const*, bool stop_at_insertion_point);
-void rust_html_parser_schedule_resume_check(HtmlParser const*);
-void rust_html_parser_run_resume_check(HtmlParser const*);
-void rust_html_parser_abort(HtmlParser const*, bool update_readiness);
-void rust_html_parser_discard_insertion_points(HtmlParser const*);
-bool rust_html_parser_is_insertion_point_defined(HtmlParser const*);
-void rust_html_parser_update_insertion_point(HtmlParser const*);
-void rust_html_parser_insert_input_at_insertion_point(HtmlParser const*, RustFfiHtmlUtf16View);
-bool rust_html_parser_is_input_stream_closed(HtmlParser const*);
-void rust_html_parser_insert_eof(HtmlParser const*);
-void rust_html_parser_switch_the_tokenizer_to_the_plaintext_state(HtmlParser const*);
-void rust_html_parser_set_allow_declarative_shadow_roots(HtmlParser const*, bool);
-void rust_html_parser_run_the_end_when_parsing_stops(HtmlParser const*);
-bool rust_html_parser_aborted(HtmlParser const*);
-bool rust_html_parser_stopped(HtmlParser const*);
-bool rust_html_parser_is_paused(HtmlParser const*);
-bool rust_html_parser_is_script_created(HtmlParser const*);
-size_t rust_html_parser_script_nesting_level(HtmlParser const*);
-bool rust_html_parser_streaming_body_is_exhausted(HtmlParser const*);
+HTMLParser* rust_html_parser_create(DOM::Document&, ParserScriptingMode, FlatPtr input, EncodingConfidence);
+HTMLParser* rust_html_parser_create_with_uncertain_encoding(DOM::Document&, ReadonlyBytes input);
+DOM::DocumentFragment* rust_html_parse_html_fragment(DOM::Node& target, RustFfiHtmlUtf16View input, bool allow_declarative_shadow_roots, ParserScriptingMode, bool allow_fast_path);
+void rust_html_parser_set_sanitizer_configuration(HTMLParser const*, void* configuration);
+void rust_html_parser_run(HTMLParser const*);
+void rust_html_parser_run_and_record_source(HTMLParser const*);
+void rust_html_parser_schedule_resume_check(HTMLParser const*);
+void rust_html_parser_run_resume_check(HTMLParser const*);
+void rust_html_parser_abort(HTMLParser const*, bool update_readiness);
+// NB: Matches HtmlParserFlag in Rust/src/html/parser.rs.
+enum class HtmlParserFlag : u8 {
+    Aborted,
+    Stopped,
+    StreamingBodyIsExhausted,
+};
+bool rust_html_parser_flag(HTMLParser const*, HtmlParserFlag);
+void rust_html_parser_set_allow_declarative_shadow_roots(HTMLParser const*, bool);
 }
 
 }
 
-HTMLParser::HTMLParser(DOM::Document& document, ParserScriptingMode scripting_mode, StringView input, StringView encoding, EncodingConfidence encoding_confidence)
-    : HTMLParser(document, scripting_mode, decode_html_parser_input(input, encoding), encoding, encoding_confidence)
+static GC::Ref<HTMLParser> create_parser(DOM::Document& document, ParserScriptingMode scripting_mode, Utf16String const& input, EncodingConfidence encoding_confidence)
 {
+    return *Parser::rust_html_parser_create(document, scripting_mode, input.raw_identity(), encoding_confidence);
 }
 
-HTMLParser::HTMLParser(DOM::Document& document, ParserScriptingMode scripting_mode, Utf16String input, StringView encoding, EncodingConfidence encoding_confidence)
-    : m_source(move(input))
-    , m_rust_parser(Parser::rust_html_parser_create(this, utf16_view_to_ffi(m_source), scripting_mode, false, false, false, encoding_confidence))
-    , m_scripting_mode(scripting_mode)
-    , m_document(document)
+void HTMLParser::run()
 {
-    m_document->set_parser({}, *this);
-    auto standardized_encoding = TextCodec::get_standardized_encoding(encoding);
-    VERIFY(standardized_encoding.has_value());
-    m_document->set_encoding(utf16_string_from_standardized_encoding_label(standardized_encoding.value()));
+    Parser::rust_html_parser_run(this);
 }
 
-HTMLParser::HTMLParser(DOM::Document& document, ParserScriptingMode scripting_mode, Utf16View input, Utf16View encoding, EncodingConfidence encoding_confidence)
-    : m_source(Utf16String::from_utf16(input))
-    , m_rust_parser(Parser::rust_html_parser_create(this, utf16_view_to_ffi(input), scripting_mode, false, false, false, encoding_confidence))
-    , m_scripting_mode(scripting_mode)
-    , m_document(document)
+void HTMLParser::run_and_record_source()
 {
-    m_document->set_parser({}, *this);
-    auto standardized_encoding = TextCodec::get_standardized_encoding(encoding);
-    VERIFY(standardized_encoding.has_value());
-    m_document->set_encoding(utf16_string_from_standardized_encoding_label(standardized_encoding.value()));
-}
-
-HTMLParser::HTMLParser(DOM::Document& document, ParserScriptingMode scripting_mode, Utf16View input)
-    : m_source(Utf16String::from_utf16(input))
-    , m_rust_parser(Parser::rust_html_parser_create(this, utf16_view_to_ffi(input), scripting_mode, true, false, false, EncodingConfidence::Irrelevant))
-    , m_parsing_fragment(true)
-    , m_scripting_mode(scripting_mode)
-    , m_document(document)
-{
-}
-
-HTMLParser::HTMLParser(DOM::Document& document, ParserScriptingMode scripting_mode, ScriptCreatedParser script_created, EncodingConfidence encoding_confidence)
-    : m_rust_parser(Parser::rust_html_parser_create(this, {}, scripting_mode, false, script_created == ScriptCreatedParser::Yes, true, encoding_confidence))
-    , m_scripting_mode(scripting_mode)
-    , m_document(document)
-{
-    m_document->set_parser({}, *this);
-}
-
-HTMLParser::~HTMLParser() = default;
-
-void HTMLParser::finalize()
-{
-    Base::finalize();
-    Parser::rust_html_parser_destroy(exchange(m_rust_parser, nullptr));
-}
-
-void HTMLParser::visit_edges(Cell::Visitor& visitor)
-{
-    Base::visit_edges(visitor);
-    visitor.visit(m_document);
-    visitor.visit(m_active_speculative_html_parser);
-    visitor.visit(m_speculative_html_parser);
-
-    Parser::rust_html_parser_visit_edges(m_rust_parser, &visitor);
-}
-
-void HTMLParser::run(StopAtInsertionPoint stop_at_insertion_point)
-{
-    Parser::rust_html_parser_run(m_rust_parser, stop_at_insertion_point == StopAtInsertionPoint::Yes);
-}
-
-void HTMLParser::run(URL::URL const& url, StopAtInsertionPoint stop_at_insertion_point)
-{
-    m_document->set_url(url);
-    m_document->set_source(m_source);
-    run_until_completion(stop_at_insertion_point);
-}
-
-void HTMLParser::run_until_completion(StopAtInsertionPoint stop_at_insertion_point)
-{
-    Parser::rust_html_parser_run_until_completion(m_rust_parser, stop_at_insertion_point == StopAtInsertionPoint::Yes);
-}
-
-bool HTMLParser::is_insertion_point_defined() const
-{
-    return Parser::rust_html_parser_is_insertion_point_defined(m_rust_parser);
-}
-
-void HTMLParser::update_insertion_point()
-{
-    Parser::rust_html_parser_update_insertion_point(m_rust_parser);
-}
-
-void HTMLParser::insert_input_at_insertion_point(Utf16View input)
-{
-    Parser::rust_html_parser_insert_input_at_insertion_point(m_rust_parser, utf16_view_to_ffi(input));
-}
-
-bool HTMLParser::is_input_stream_closed() const
-{
-    return Parser::rust_html_parser_is_input_stream_closed(m_rust_parser);
-}
-
-void HTMLParser::insert_eof()
-{
-    Parser::rust_html_parser_insert_eof(m_rust_parser);
-}
-
-void HTMLParser::switch_the_tokenizer_to_the_plaintext_state()
-{
-    Parser::rust_html_parser_switch_the_tokenizer_to_the_plaintext_state(m_rust_parser);
+    Parser::rust_html_parser_run_and_record_source(this);
 }
 
 bool HTMLParser::streaming_body_is_exhausted() const
 {
-    return Parser::rust_html_parser_streaming_body_is_exhausted(m_rust_parser);
-}
-
-void HTMLParser::run_the_end_when_parsing_stops()
-{
-    Parser::rust_html_parser_run_the_end_when_parsing_stops(m_rust_parser);
+    return Parser::rust_html_parser_flag(this, Parser::HtmlParserFlag::StreamingBodyIsExhausted);
 }
 
 void HTMLParser::set_allow_declarative_shadow_roots(AllowDeclarativeShadowRoots allow)
 {
-    Parser::rust_html_parser_set_allow_declarative_shadow_roots(m_rust_parser, allow == AllowDeclarativeShadowRoots::Yes);
+    Parser::rust_html_parser_set_allow_declarative_shadow_roots(this, allow == AllowDeclarativeShadowRoots::Yes);
 }
 
 bool HTMLParser::aborted() const
 {
-    return Parser::rust_html_parser_aborted(m_rust_parser);
+    return Parser::rust_html_parser_flag(this, Parser::HtmlParserFlag::Aborted);
 }
 
 bool HTMLParser::stopped() const
 {
-    return Parser::rust_html_parser_stopped(m_rust_parser);
-}
-
-bool HTMLParser::is_paused() const
-{
-    return Parser::rust_html_parser_is_paused(m_rust_parser);
-}
-
-bool HTMLParser::is_script_created() const
-{
-    return Parser::rust_html_parser_is_script_created(m_rust_parser);
-}
-
-size_t HTMLParser::script_nesting_level() const
-{
-    return Parser::rust_html_parser_script_nesting_level(m_rust_parser);
+    return Parser::rust_html_parser_flag(this, Parser::HtmlParserFlag::Stopped);
 }
 
 void HTMLParser::schedule_resume_check()
 {
-    Parser::rust_html_parser_schedule_resume_check(m_rust_parser);
+    Parser::rust_html_parser_schedule_resume_check(this);
 }
 
-void HTMLParser::set_sanitizer_configuration(SanitizerConfiguration const& configuration)
+void HTMLParser::set_sanitizer_configuration(void* configuration)
 {
-    m_sanitizer_configuration = configuration;
-    Parser::rust_html_parser_set_sanitizer(m_rust_parser, sanitizer_config_allows_comments(configuration));
+    Parser::rust_html_parser_set_sanitizer_configuration(this, configuration);
 }
 
 // https://html.spec.whatwg.org/multipage/parsing.html#abort-a-parser
 void HTMLParser::abort(UpdateReadiness update_readiness)
 {
-    Parser::rust_html_parser_abort(m_rust_parser, update_readiness == UpdateReadiness::Yes);
-}
-
-void HTMLParser::prepare_script_element(HTMLOrSVGScriptElement& script)
-{
-    script.prepare_script(Badge<HTMLParser> {});
-}
-
-void HTMLParser::execute_pending_parsing_blocking_script()
-{
-    document().take_pending_parsing_blocking_script({}).execute_script();
-}
-
-void HTMLParser::set_script_source_line_from_rust_parser(DOM::Element& element, size_t source_line_number)
-{
-    if (auto* script_element = as_if<HTMLOrSVGScriptElement>(element))
-        script_element->set_source_line_number({}, source_line_number);
-}
-
-void HTMLParser::mark_script_already_started_from_rust_parser(HTMLScriptElement& script)
-{
-    script.set_already_started(Badge<HTMLParser> {}, true);
-}
-
-void HTMLParser::did_run()
-{
-    if (m_document->parser().ptr() == this)
-        m_document->schedule_text_fragment_search_after_parser_progress({});
+    Parser::rust_html_parser_abort(this, update_readiness == UpdateReadiness::Yes);
 }
 
 // The Document operations of "the end", which Rust/src/html/the_end.rs runs in the order the spec gives.
 enum class TheEndQuery : u8 {
     IsFullyActive,
-    HasAStyleSheetThatIsBlockingScripts,
-    HasABrowsingContext,
     AnythingIsDelayingTheLoadEvent,
-    HasScriptsToExecuteAsSoonAsPossible,
     ForceLoadAtTop,
     HasPendingTextDirectives,
     PendingTextDirectiveScrollAllowed,
     HasTextFragmentRanges,
-    IsInitialAboutBlank,
-    PageShowing,
-    PrintWhenLoaded,
 };
 
 enum class TheEndOperation : u8 {
-    UpdateReadinessToInteractive,
-    UpdateReadinessToComplete,
+    UpdateRenderingForReadiness,
+    SetDOMInteractiveTimeIfZero,
+    SetDOMCompleteTimeIfZero,
+    ReportFinishedLoading,
+    NotifyOfReadiness,
     DiscardSpeculativePreloads,
     UpdateLayoutIfContainerIsRendered,
     ScrollToTheFragment,
     ScrollToTheFragmentAllowingTextDirectiveScroll,
-    RemoveFirstScriptToExecuteWhenParsingHasFinished,
     SetDOMContentLoadedEventStartTime,
     LogDOMContentLoadedStatsEvent,
-    FireDOMContentLoaded,
     SetDOMContentLoadedEventEndTime,
     ReleaseServiceWorkerJobs,
     EnableClientMessageQueue,
     InvokeWebDriverBiDiDOMContentLoaded,
     SetReadyForPostLoadTasks,
-    DetachParser,
     SetLoadEventStartTime,
     LogLoadStatsEvent,
     FireLoadEventAtWindow,
@@ -412,26 +223,22 @@ enum class TheEndTask : u8 {
 
 extern "C" {
 // Defined in Rust/src/html/the_end.rs.
-void rust_html_the_end(DOM::Document&, Parser::HtmlParser const*, u64 parser_generation);
+void rust_html_the_end(DOM::Document&, HTMLParser const*, u64 parser_generation);
 void rust_html_the_end_run_progress_check(DOM::Document&, Platform::Timer&);
 void rust_html_the_end_run_task(DOM::Document&, Platform::Timer&, TheEndTask);
-void rust_html_the_end_finish_loading(DOM::Document&, Parser::EndState const&);
 void rust_html_the_end_timed_out(DOM::Document&);
 
-Parser::EndState const* web_html_the_end_document_state(DOM::Document&);
-void web_html_the_end_set_document_state(DOM::Document&, Parser::EndState const*);
-HTMLParser* web_html_the_end_document_parser(DOM::Document&, u64& parser_generation);
 bool web_html_the_end_query(DOM::Document&, TheEndQuery);
 void web_html_the_end_run(DOM::Document&, TheEndOperation);
 DOM::Element* web_html_the_end_indicated_element(DOM::Document&);
-DOM::Element* web_html_the_end_first_script_to_execute_when_parsing_has_finished(DOM::Document&, bool& is_ready);
-void web_html_the_end_execute_script(DOM::Element&);
-void web_html_the_end_fire_load_event_at_svg_elements(DOM::Document&, u64 parser_generation);
-void web_html_the_end_finish_loading_while_delaying_the_load_event(DOM::Document&, Parser::EndState const&);
+void web_html_the_end_fire_load_event_at_svg_element(SVG::SVGSVGElement&);
 void web_html_the_end_queue_task(DOM::Document&, Platform::Timer&, TheEndTask);
 void web_html_the_end_defer_progress_check(DOM::Document&, Platform::Timer&);
 Platform::Timer* web_html_the_end_start_timeout(DOM::Document&);
 void web_html_the_end_stop_timeout(Platform::Timer&);
+
+// Defined in Bindings/Rust/src/html/preload_entry.rs.
+void web_html_discard_speculative_preloads(DOM::Document&);
 }
 
 HTMLParser::ParserlessCompletionToken HTMLParser::parserless_completion_token(DOM::Document const& document)
@@ -446,25 +253,7 @@ void HTMLParser::the_end(GC::Ref<DOM::Document> document, ParserlessCompletionTo
 
 void HTMLParser::the_end(GC::Ref<DOM::Document> document, GC::Ptr<HTMLParser> parser)
 {
-    if (parser)
-        VERIFY(document == parser->m_document);
-    rust_html_the_end(document, parser ? parser->m_rust_parser : nullptr, document->parser_generation());
-}
-
-Parser::EndState const* web_html_the_end_document_state(DOM::Document& document)
-{
-    return document.html_parser_end_state();
-}
-
-void web_html_the_end_set_document_state(DOM::Document& document, Parser::EndState const* state)
-{
-    document.set_html_parser_end_state(state);
-}
-
-HTMLParser* web_html_the_end_document_parser(DOM::Document& document, u64& parser_generation)
-{
-    parser_generation = document.parser_generation();
-    return document.parser().ptr();
+    rust_html_the_end(document, parser.ptr(), document->parser_generation());
 }
 
 bool web_html_the_end_query(DOM::Document& document, TheEndQuery query)
@@ -472,15 +261,8 @@ bool web_html_the_end_query(DOM::Document& document, TheEndQuery query)
     switch (query) {
     case TheEndQuery::IsFullyActive:
         return document.is_fully_active();
-    case TheEndQuery::HasAStyleSheetThatIsBlockingScripts:
-        return document.has_a_style_sheet_that_is_blocking_scripts();
-    case TheEndQuery::HasABrowsingContext:
-        return document.browsing_context() != nullptr;
     case TheEndQuery::AnythingIsDelayingTheLoadEvent:
         return document.anything_is_delaying_the_load_event();
-    case TheEndQuery::HasScriptsToExecuteAsSoonAsPossible:
-        return !document.scripts_to_execute_as_soon_as_possible().is_empty()
-            || !document.scripts_to_execute_in_order_as_soon_as_possible().is_empty();
     case TheEndQuery::ForceLoadAtTop:
         return document.policy_container()->force_load_at_top;
     case TheEndQuery::HasPendingTextDirectives:
@@ -489,12 +271,6 @@ bool web_html_the_end_query(DOM::Document& document, TheEndQuery query)
         return document.pending_text_directive_scroll_allowed();
     case TheEndQuery::HasTextFragmentRanges:
         return !document.text_fragment_ranges().is_empty();
-    case TheEndQuery::IsInitialAboutBlank:
-        return document.is_initial_about_blank();
-    case TheEndQuery::PageShowing:
-        return document.page_showing();
-    case TheEndQuery::PrintWhenLoaded:
-        return document.print_when_loaded();
     }
     VERIFY_NOT_REACHED();
 }
@@ -536,14 +312,25 @@ static void invoke_webdriver_bidi_navigation_event(DOM::Document& document, Stri
 void web_html_the_end_run(DOM::Document& document, TheEndOperation operation)
 {
     switch (operation) {
-    case TheEndOperation::UpdateReadinessToInteractive:
-        document.update_readiness(DocumentReadyState::Interactive);
+    case TheEndOperation::UpdateRenderingForReadiness:
+        document.update_rendering_for_readiness();
         return;
-    case TheEndOperation::UpdateReadinessToComplete:
-        document.update_readiness(DocumentReadyState::Complete);
+    case TheEndOperation::SetDOMInteractiveTimeIfZero:
+        if (document.load_timing_info().dom_interactive_time == 0)
+            document.load_timing_info().dom_interactive_time = current_high_resolution_time_of(document);
+        return;
+    case TheEndOperation::SetDOMCompleteTimeIfZero:
+        if (document.load_timing_info().dom_complete_time == 0)
+            document.load_timing_info().dom_complete_time = current_high_resolution_time_of(document);
+        return;
+    case TheEndOperation::ReportFinishedLoading:
+        document.report_finished_loading();
+        return;
+    case TheEndOperation::NotifyOfReadiness:
+        document.notify_of_readiness();
         return;
     case TheEndOperation::DiscardSpeculativePreloads:
-        discard_speculative_preloads(document);
+        web_html_discard_speculative_preloads(document);
         return;
     case TheEndOperation::UpdateLayoutIfContainerIsRendered:
         if (auto navigable = document.navigable(); navigable && navigable->container()) {
@@ -559,23 +346,15 @@ void web_html_the_end_run(DOM::Document& document, TheEndOperation operation)
     case TheEndOperation::ScrollToTheFragmentAllowingTextDirectiveScroll:
         document.scroll_to_the_fragment(true);
         return;
-    case TheEndOperation::RemoveFirstScriptToExecuteWhenParsingHasFinished:
-        (void)document.scripts_to_execute_when_parsing_has_finished().take_first();
-        return;
     case TheEndOperation::SetDOMContentLoadedEventStartTime:
         document.load_timing_info().dom_content_loaded_event_start_time = current_high_resolution_time_of(document);
         return;
     case TheEndOperation::LogDOMContentLoadedStatsEvent:
         log_document_stats_event(document, "DOMContentLoaded"sv);
         return;
-    case TheEndOperation::FireDOMContentLoaded: {
-        auto content_loaded_event = DOM::Event::create(EventNames::DOMContentLoaded, current_high_resolution_time_of(document));
-        content_loaded_event->set_bubbles(true);
-        document.dispatch_event(content_loaded_event);
-        return;
-    }
     case TheEndOperation::SetDOMContentLoadedEventEndTime:
         document.load_timing_info().dom_content_loaded_event_end_time = current_high_resolution_time_of(document);
+        WebExtensions::queue_idle_content_scripts(document);
         return;
     case TheEndOperation::ReleaseServiceWorkerJobs:
         if (document.has_service_worker_jobs_waiting_for_dom_content_loaded())
@@ -587,12 +366,12 @@ void web_html_the_end_run(DOM::Document& document, TheEndOperation operation)
     case TheEndOperation::InvokeWebDriverBiDiDOMContentLoaded:
         // NB: The browsing context's active document's node navigable is the navigable the steps report on.
         invoke_webdriver_bidi_navigation_event(document, "browsingContext.domContentLoaded"sv);
+        // AD-HOC: The browser tells extensions that the document fired DOMContentLoaded.
+        if (auto navigable = document.navigable())
+            navigable->page().client().page_did_dispatch_dom_content_loaded(navigable->id(), document);
         return;
     case TheEndOperation::SetReadyForPostLoadTasks:
         document.set_ready_for_post_load_tasks(true);
-        return;
-    case TheEndOperation::DetachParser:
-        document.detach_parser();
         return;
     case TheEndOperation::SetLoadEventStartTime:
         document.load_timing_info().load_event_start_time = current_high_resolution_time_of(relevant_window(document));
@@ -645,71 +424,9 @@ DOM::Element* web_html_the_end_indicated_element(DOM::Document& document)
     return indicated_part.has<DOM::Element*>() ? indicated_part.get<DOM::Element*>() : nullptr;
 }
 
-DOM::Element* web_html_the_end_first_script_to_execute_when_parsing_has_finished(DOM::Document& document, bool& is_ready)
+void web_html_the_end_fire_load_event_at_svg_element(SVG::SVGSVGElement& svg_element)
 {
-    auto& scripts = document.scripts_to_execute_when_parsing_has_finished();
-    if (scripts.is_empty())
-        return nullptr;
-    is_ready = as<HTMLOrSVGScriptElement>(*scripts.first()).is_ready_to_be_parser_executed();
-    return scripts.first().ptr();
-}
-
-void web_html_the_end_execute_script(DOM::Element& script)
-{
-    as<HTMLOrSVGScriptElement>(script).execute_script();
-}
-
-// Fires load at each svg element in the document's shadow-including tree, each one after the svg elements inside it,
-// until a listener replaces the document's parser.
-void web_html_the_end_fire_load_event_at_svg_elements(DOM::Document& document, u64 parser_generation)
-{
-    // A shadow root comes first among its host's children, and is followed by the host's own children.
-    auto first_child = [](DOM::Node& node) -> DOM::Node* {
-        if (auto* element = as_if<DOM::Element>(node); element && element->shadow_root())
-            return element->shadow_root().ptr();
-        return node.first_child();
-    };
-    auto next_sibling = [](DOM::Node& node) -> DOM::Node* {
-        if (auto* shadow_root = as_if<DOM::ShadowRoot>(node))
-            return shadow_root->host()->first_child();
-        return node.next_sibling();
-    };
-    auto parent = [](DOM::Node& node) -> DOM::Node* {
-        if (auto* shadow_root = as_if<DOM::ShadowRoot>(node))
-            return shadow_root->host();
-        return node.parent();
-    };
-
-    GC::RootVector<GC::Ref<SVG::SVGSVGElement>> svg_elements;
-    DOM::Node* node = &document;
-    while (auto* child = first_child(*node))
-        node = child;
-    while (node != &document) {
-        if (auto* svg_element = as_if<SVG::SVGSVGElement>(*node))
-            svg_elements.append(*svg_element);
-        if (auto* sibling = next_sibling(*node)) {
-            node = sibling;
-            while (auto* child = first_child(*node))
-                node = child;
-        } else {
-            node = parent(*node);
-        }
-    }
-    for (auto& svg_element : svg_elements) {
-        if (document.parser_generation() != parser_generation)
-            return;
-        // A load listener can take an svg element out of the document, or the document out of its browsing context.
-        if (&svg_element->document() != &document || !svg_element->is_connected() || !document.browsing_context())
-            continue;
-        svg_element->dispatch_event(DOM::Event::create(EventNames::load,
-            HighResolutionTime::current_high_resolution_time(HTML::relevant_settings_object(svg_element))));
-    }
-}
-
-void web_html_the_end_finish_loading_while_delaying_the_load_event(DOM::Document& document, Parser::EndState const& state)
-{
-    DOM::DocumentLoadEventDelayer load_event_delayer(document);
-    rust_html_the_end_finish_loading(document, state);
+    svg_element.dispatch_event(DOM::Event::create(EventNames::load, HighResolutionTime::current_high_resolution_time(HTML::relevant_settings_object(svg_element))));
 }
 
 void web_html_the_end_queue_task(DOM::Document& document, Platform::Timer& timer, TheEndTask task)
@@ -742,563 +459,93 @@ void web_html_the_end_stop_timeout(Platform::Timer& timer)
     timer.stop();
 }
 
-// https://html.spec.whatwg.org/multipage/parsing.html#create-an-element-for-the-token
-// NB: Rust/src/html/parser.rs runs step 8, whose result is_attribute gives, and steps 21 to 23.
-GC::Ref<DOM::Element> HTMLParser::create_element_for(Utf16FlyString const& local_name, ReadonlySpan<RustFfiHtmlParserAttribute> attributes, Optional<Utf16FlyString> const& namespace_, DOM::Node& intended_parent, Optional<Utf16View> is_attribute, bool has_disabled_attribute, bool had_duplicate_attribute)
+void web_html_parser_did_create_element(DOM::Element& element, DOM::Document& document, bool parsing_fragment, bool has_disabled_attribute)
 {
-    // 1. If the active speculative HTML parser is not null, then return the result of creating a speculative mock element given namespace, token's tag name, and token's attributes.
-    // The active speculative HTML parser runs synchronously to completion, so it is null whenever the real parser
-    // invokes this algorithm. It emits speculative fetch candidates directly instead of producing mock elements.
-
-    // 2. Otherwise, if the parser's parser sanitizer configuration is null, optionally create a speculative mock
-    //    element given namespace, token's tag name, and token's attributes.
-    // We deliberately skip step 2, the active speculative parser already issues these fetches, so doing it again here
-    // would be redundant.
-
-    // 3. Let document be intendedParent's node document.
-    GC::Ref<DOM::Document> document = intended_parent.document();
-
-    // 4. Let localName be token's tag name.
-
-    // 5. Let sanitizerConfig be the parser's parser sanitizer configuration.
-    auto const* sanitizer_config = sanitizer_configuration();
-
-    // 6. Let sanitizerAction be "Keep".
-    auto sanitizer_action = SanitizerAction::Keep;
-
-    // 7. If sanitizerConfig is not null, then set sanitizerAction to the result of getting the sanitizer action for an
-    //    element name given localName, namespace, and sanitizerConfig.
-    if (sanitizer_config)
-        sanitizer_action = sanitizer_action_for_element_name(local_name, namespace_, *sanitizer_config);
-
-    // 8. Let is be the value of the "is" attribute in token, if such an attribute exists; otherwise null.
-    Optional<Utf16FlyString> is_value;
-    if (is_attribute.has_value())
-        is_value = Utf16FlyString::from_utf16(*is_attribute);
-
-    // 9. If is is non-null, sanitizerConfig is non-null, and the result of checking if a sanitizer config allows an
-    //    attribute given "is", null, is, localName, namespace, and sanitizerConfig is false, then set is to null.
-    if (is_value.has_value() && sanitizer_config
-        && !sanitizer_config_allows_attribute(AttributeNames::is, {}, is_value->view(), local_name, namespace_, *sanitizer_config)) {
-        is_value = {};
-    }
-
-    // 10. Let registry be the result of looking up a custom element registry given intendedParent.
-    auto registry = look_up_a_custom_element_registry(intended_parent);
-
-    // 11. Let creationRegistry be registry if sanitizerAction is "Keep"; otherwise null.
-    // NOTE: Elements that the sanitizer will remove or replace with their children are created with a null custom
-    //       element registry, so creating an element finds no custom element definition and no custom element
-    //       constructor runs for them. Removed elements keep the null registry, so their descendants, which look up
-    //       their registry from them, don't run constructors either. Replaced elements have their registry set to
-    //       registry after creation so that their children inherit it. Likewise, an is attribute that the sanitizer
-    //       will remove does not create a customized built-in element.
-    GC::Ptr<CustomElementRegistry> creation_registry = sanitizer_action == SanitizerAction::Keep ? registry : nullptr;
-
-    // 12. Let definition be null if sanitizerAction is not "Keep"; otherwise the result of looking up a custom element
-    //     definition given registry, namespace, localName, and is.
-    GC::Ptr<CustomElementDefinition> definition;
-    if (sanitizer_action == SanitizerAction::Keep)
-        definition = look_up_a_custom_element_definition(registry, namespace_, local_name, is_value);
-
-    // 13. Let willExecuteScript be true if definition is non-null and the parser's fragment context element is null;
-    //     otherwise false.
-    bool will_execute_script = definition && !m_parsing_fragment;
-
-    // 14. Let parserDocument be the parser's Document.
-    GC::Ref<DOM::Document> parser_document = this->document();
-
-    // 15. If willExecuteScript is true:
-    if (will_execute_script) {
-        // 1. Increment document's throw-on-dynamic-markup-insertion counter.
-        document->increment_throw_on_dynamic_markup_insertion_counter({});
-
-        // 2. If parserDocument is not document, then increment parserDocument's throw-on-dynamic-markup-insertion
-        //    counter.
-        if (parser_document != document)
-            parser_document->increment_throw_on_dynamic_markup_insertion_counter({});
-
-        // 3. If the JavaScript execution context stack is empty, then perform a microtask checkpoint.
-        if (javascript_execution_context_stack_is_empty())
-            perform_a_microtask_checkpoint();
-
-        // 4. Push a new element queue onto document's relevant agent's custom element reactions stack.
-        relevant_similar_origin_window_agent(document).custom_element_reactions_stack.element_queue_stack.append({});
-    }
-
-    // 16. Let element be the result of creating an element given document, localName, namespace, prefix, is,
-    //     willExecuteScript, and creationRegistry.
-    // NB: This helper currently implements only the default null prefix.
-    auto element = DOM::create_element(*document, local_name, namespace_, {}, is_value, will_execute_script, creation_registry).release_value_but_fixme_should_propagate_errors();
-
     // AD-HOC: Let <link> elements know which document they were originally parsed for.
     //         This is used for the render-blocking logic.
-    if (!m_parsing_fragment && local_name == HTML::TagNames::link && namespace_ == Namespace::HTML) {
-        auto& link_element = as<HTMLLinkElement>(*element);
-        link_element.set_parser_document(Badge<HTMLParser> {}, document);
-        link_element.set_was_enabled_when_created_by_parser(Badge<HTMLParser> {}, !has_disabled_attribute);
-    }
-
-    // AD-HOC: Let style elements know which document they were originally parsed for.
-    //         This is used for the render-blocking logic.
-    if (auto* style_element = as_if<DOM::StyleElementBase>(*element))
-        style_element->set_parser_document({}, document);
-
-    // 17. If sanitizerAction is "Replace with children", then set element's custom element registry to registry.
-    if (sanitizer_action == SanitizerAction::ReplaceWithChildren)
-        element->set_custom_element_registry(registry);
-
-    // 18. For each attribute of token's attributes:
-    element->ensure_attribute_capacity(attributes.size());
-    for (auto const& attribute : attributes) {
-        auto attribute_local_name = Utf16FlyString::from_raw(attribute.local_name);
-        auto attribute_namespace = attribute_namespace_from_html_parser_ffi(attribute.namespace_);
-        auto value = Utf16String::from_utf16(utf16_view_from_ffi(attribute.value));
-
-        // 1. If sanitizerConfig is not null:
-        if (sanitizer_config) {
-            // 1. Let attrLocalName be attribute's local name if attribute is a namespaced attribute; otherwise
-            //    attribute's name.
-            // 2. Let attrNamespace be attribute's namespace if attribute is a namespaced attribute; otherwise null.
-            // 3. If the result of checking if a sanitizer config allows an attribute given attrLocalName,
-            //    attrNamespace, attribute's value, localName, namespace, and sanitizerConfig is false, then continue.
-            if (!sanitizer_config_allows_attribute(attribute_local_name, attribute_namespace, value.utf16_view(), local_name, namespace_, *sanitizer_config))
-                continue;
-        }
-
-        Optional<Utf16FlyString> prefix;
-        if (attribute.prefix.length != 0)
-            prefix = Utf16FlyString::from_utf16(utf16_view_from_ffi(attribute.prefix));
-        DOM::QualifiedName qualified_name { move(attribute_local_name), move(prefix), move(attribute_namespace) };
-        // 2. Append attribute to element.
-        element->append_attribute(move(qualified_name), move(value));
-    }
-
-    // AD-HOC: The muted attribute on media elements is only set if the muted content attribute is present when the element is first created.
-    if (element->is_html_media_element() && namespace_ == Namespace::HTML) {
-        // https://html.spec.whatwg.org/multipage/media.html#user-interface:attr-media-muted
-        // When a media element is created, if the element has a muted content attribute specified, then the muted IDL
-        // attribute should be set to true; otherwise, the user agents may set the value to the user's preferred value.
-        if (element->has_attribute(HTML::AttributeNames::muted)) {
-            auto& media_element = as<HTMLMediaElement>(*element);
-            media_element.set_muted(true);
-        }
+    if (auto* link_element = as_if<HTMLLinkElement>(element); link_element && !parsing_fragment) {
+        link_element->set_parser_document(HTMLParser::badge(), document);
+        link_element->set_was_enabled_when_created_by_parser(HTMLParser::badge(), !has_disabled_attribute);
     }
 
     // https://html.spec.whatwg.org/multipage/media.html#blocked-on-parser
     // When a media element is created by an HTML parser or XML parser, the user agent must set the element's
     // blocked-on-parser flag to true.
-    if (auto* media_element = as_if<HTMLMediaElement>(*element))
+    if (auto* media_element = as_if<HTMLMediaElement>(element))
         media_element->set_blocked_on_parser();
+}
 
-    // 19. If willExecuteScript is true:
-    if (will_execute_script) {
-        // 1. Let queue be the result of popping from document's relevant agent's custom element reactions stack.
-        //    (This will be the same element queue as was pushed above.)
-        auto queue = relevant_similar_origin_window_agent(document).custom_element_reactions_stack.element_queue_stack.take_last();
-
-        // 2. Invoke custom element reactions in queue.
-        invoke_custom_element_reactions(queue);
-
-        // 3. If parserDocument is not document, then decrement parserDocument's throw-on-dynamic-markup-insertion
-        //    counter.
-        if (parser_document != document)
-            parser_document->decrement_throw_on_dynamic_markup_insertion_counter({});
-
-        // 4. Decrement document's throw-on-dynamic-markup-insertion counter.
-        document->decrement_throw_on_dynamic_markup_insertion_counter({});
-    }
-
-    // FIXME: 20. If element has an xmlns attribute in the XMLNS namespace whose value is not exactly the same as the element's namespace, that is a parse error.
-    //            Similarly, if element has an xmlns:xlink attribute in the XMLNS namespace whose value is not the XLink Namespace, that is a parse error.
-
-    // AD-HOC: The parser sets up SVG script elements like HTML script elements, matching other engines.
-    if (auto* script_element = as_if<HTMLOrSVGScriptElement>(*element)) {
-        if (!m_parsing_fragment && m_scripting_mode != ParserScriptingMode::Fragment)
-            script_element->set_parser_document(Badge<HTMLParser> {}, parser_document);
-        if (m_scripting_mode != ParserScriptingMode::Fragment)
-            script_element->set_force_async(Badge<HTMLParser> {}, false);
-        if (m_parsing_fragment && m_scripting_mode != ParserScriptingMode::Fragment)
-            script_element->set_already_started(Badge<HTMLParser> {}, true);
-    }
-
+void web_html_parser_set_had_duplicate_attribute(DOM::Element& element)
+{
     // AD-HOC: See AD-HOC comment on Element.m_had_duplicate_attribute_during_tokenization about why this is done.
-    if (had_duplicate_attribute)
-        element->set_had_duplicate_attribute_during_tokenization({});
-
-    return element;
+    element.set_had_duplicate_attribute_during_tokenization(HTMLParser::badge());
 }
 
-DOM::Document& HTMLParser::document()
-{
-    return *m_document;
-}
-
-// The whitespace the tree builder drops before the html element.
-static constexpr bool is_fragment_whitespace(u32 code_unit)
-{
-    return code_unit == ' ' || code_unit == '\t' || code_unit == '\n' || code_unit == '\f';
-}
-
-static void insert_node_for_parser(DOM::Node& parent, DOM::Node& node, DOM::Node* child);
-
-// What Rust/src/html/fragment_fast_path.rs builds the nodes of the fragment fast path with: the elements and the
-// attribute names it makes, and the nodes without a parent, which it keeps.
-struct FragmentFastPathBuilder {
-    // OPTIMIZATION: Markup repeats a few tag names, so the element interface for each one is found once. The scanner
-    //               numbers the tag names of the fragment, and an element is made from the interface with the number of
-    //               its tag name.
-    struct TagInterface {
-        bool looked_up { false };
-        Optional<DOM::HTMLElementInterface> interface;
-    };
-
-    GC::Ref<DOM::Document> document;
-    GC::Ptr<CustomElementRegistry> registry;
-    // OPTIMIZATION: What the registry gives each element is found once.
-    DOM::NewElementRegistry new_element_registry;
-    GC::RootVector<GC::Ref<DOM::Node>>& top_level_nodes;
-    Function<void()> did_accept;
-    Vector<TagInterface, 8> tag_interfaces {};
-    // NB: The names that Rust finds once for the markup, which live until the nodes are built, and the others, which
-    //     live until the element whose attribute they name has taken them.
-    Vector<DOM::QualifiedName, 8> attribute_names {};
-    Vector<DOM::QualifiedName, 4> uncached_attribute_names {};
-};
-
-// The registry that the elements of the fragment fast path get, as Rust/src/html/fragment_fast_path.rs takes it.
-enum class FragmentFastPathRegistry : u8 {
-    None,
-    GlobalRegistryOfDocument,
-    Other,
-};
-
+// Called by Rust/src/html/parser.rs and Rust/src/html/fragment_fast_path.rs.
 extern "C" {
-void* web_html_fragment_fast_path_did_accept(FragmentFastPathBuilder&, FragmentFastPathRegistry&);
-DOM::QualifiedName::Impl const* web_html_fragment_fast_path_tag_interface(FragmentFastPathBuilder&, u8 tag_slot, size_t local_name, DOM::NodeClassId&);
-DOM::Element* web_html_fragment_fast_path_create_element(FragmentFastPathBuilder&, u8 tag_slot, size_t local_name);
-DOM::QualifiedName::Impl* web_html_fragment_fast_path_attribute_name(FragmentFastPathBuilder&, size_t known_name, RustFfiHtmlUtf16View name, bool is_cached);
-void web_html_fragment_fast_path_release_uncached_attribute_names(FragmentFastPathBuilder&);
-void web_html_fragment_fast_path_append_top_level_node(FragmentFastPathBuilder&, DOM::Node&);
-void web_html_fragment_fast_path_set_parser_is_appending_attributes(DOM::Node& input, bool is_appending);
+void* web_html_parser_shared_element_data_cache(DOM::Document&);
+void web_html_fragment_fast_path_begin_document(DOM::Document&, RustFfiHtmlUtf16View source);
 }
 
-void* web_html_fragment_fast_path_did_accept(FragmentFastPathBuilder& builder, FragmentFastPathRegistry& registry)
+void* web_html_parser_shared_element_data_cache(DOM::Document& document)
 {
-    if (builder.did_accept)
-        builder.did_accept();
-    if (builder.new_element_registry.is_global_registry_of_document)
-        registry = FragmentFastPathRegistry::GlobalRegistryOfDocument;
-    else
-        registry = builder.new_element_registry.registry ? FragmentFastPathRegistry::Other : FragmentFastPathRegistry::None;
-    // OPTIMIZATION: Elements with the same attributes share one attribute list, which the document keeps for them.
-    return builder.document->shared_element_data_cache_for_parser();
+    return document.shared_element_data_cache_for_parser();
 }
 
-static Optional<DOM::HTMLElementInterface> const& fragment_fast_path_tag_interface(FragmentFastPathBuilder& builder, u8 tag_slot, size_t local_name_raw)
+void web_html_fragment_fast_path_begin_document(DOM::Document& document, RustFfiHtmlUtf16View source)
 {
-    if (tag_slot >= builder.tag_interfaces.size())
-        builder.tag_interfaces.resize(tag_slot + 1);
-    auto& tag_interface = builder.tag_interfaces[tag_slot];
-    if (!tag_interface.looked_up) {
-        tag_interface.looked_up = true;
-        // NB: The scanner takes no custom element names, which all hold a hyphen. One that it took regardless would get
-        //     its definition looked up.
-        auto local_name = Utf16FlyString::from_raw(local_name_raw);
-        if (!local_name.view().contains('-'))
-            tag_interface.interface = DOM::html_element_interface_for(local_name);
-    }
-    return tag_interface.interface;
-}
-
-DOM::QualifiedName::Impl const* web_html_fragment_fast_path_tag_interface(FragmentFastPathBuilder& builder, u8 tag_slot, size_t local_name_raw, DOM::NodeClassId& class_id)
-{
-    auto const& interface = fragment_fast_path_tag_interface(builder, tag_slot, local_name_raw);
-    if (!interface.has_value())
-        return nullptr;
-    class_id = interface->class_id;
-    return interface->qualified_name.identity();
-}
-
-DOM::Element* web_html_fragment_fast_path_create_element(FragmentFastPathBuilder& builder, u8 tag_slot, size_t local_name_raw)
-{
-    auto const& tag_interface = fragment_fast_path_tag_interface(builder, tag_slot, local_name_raw);
-    if (!tag_interface.has_value()) [[unlikely]]
-        return MUST(DOM::create_element(*builder.document, Utf16FlyString::from_raw(local_name_raw), Namespace::HTML, {}, {}, false, builder.registry)).ptr();
-    return DOM::create_uncustomized_html_element(*builder.document, *tag_interface, builder.new_element_registry).ptr();
-}
-
-DOM::QualifiedName::Impl* web_html_fragment_fast_path_attribute_name(FragmentFastPathBuilder& builder, size_t known_name, RustFfiHtmlUtf16View name, bool is_cached)
-{
-    // NB: The scanner only takes names of lowercase ASCII letters, digits and hyphens.
-    auto local_name = known_name ? Utf16FlyString::from_raw(known_name) : Utf16FlyString::from_utf16(utf16_view_from_ffi(name));
-    DOM::QualifiedName qualified_name { move(local_name), {}, {} };
-    auto* parts = const_cast<DOM::QualifiedName::Impl*>(qualified_name.identity());
-    if (is_cached)
-        builder.attribute_names.append(move(qualified_name));
-    else
-        builder.uncached_attribute_names.append(move(qualified_name));
-    return parts;
-}
-
-void web_html_fragment_fast_path_release_uncached_attribute_names(FragmentFastPathBuilder& builder)
-{
-    builder.uncached_attribute_names.clear_with_capacity();
-}
-
-void web_html_fragment_fast_path_append_top_level_node(FragmentFastPathBuilder& builder, DOM::Node& node)
-{
-    builder.top_level_nodes.append(node);
-}
-
-void web_html_fragment_fast_path_set_parser_is_appending_attributes(DOM::Node& input, bool is_appending)
-{
-    as<HTMLInputElement>(input).set_parser_is_appending_attributes(is_appending ? HTMLInputElement::ParserIsAppendingAttributes::Yes : HTMLInputElement::ParserIsAppendingAttributes::No);
-}
-
-static bool can_parse_fragment_fast_in_context(DOM::Element const& context)
-{
-    if (context.namespace_uri() != Namespace::HTML || context.document().is_xml_document())
-        return false;
-    if (!context.local_name().is_one_of(TagNames::body, TagNames::div, TagNames::span, TagNames::ul, TagNames::ol,
-            TagNames::li, TagNames::footer, TagNames::button, TagNames::label, TagNames::p))
-        return false;
-    return !context.first_ancestor_of_type<HTMLFormElement>();
-}
-
-bool HTMLParser::try_parse_html_fragment_fast_into_detached_nodes(DOM::Element& context, Utf16View input, GC::RootVector<GC::Ref<DOM::Node>>& top_level_nodes)
-{
-    // OPTIMIZATION: Scan the markup for a restricted in-body grammar before allocating or exposing any DOM nodes. The
-    //               scan writes down the nodes to make, which are then constructed directly from ranges of the input,
-    //               bypassing tokenization and tree building. All unsupported syntax falls back without side effects,
-    //               including custom elements and foreign content.
-    //               Like Blink and WebKit, only link the nodes below each top-level node without running the insertion
-    //               steps. The caller inserts the top-level nodes, which runs the insertion steps for every node once.
-    //               Nothing can observe the skipped steps: the nodes are new, so no script, observer, live range or
-    //               collection can reach them, and the children changed steps of a new element have nothing to update.
-    VERIFY(top_level_nodes.is_empty());
-    if (!can_parse_fragment_fast_in_context(context))
-        return false;
-    auto& document = context.document();
-    auto registry = look_up_a_custom_element_registry(context);
-    FragmentFastPathBuilder builder { document, registry, DOM::new_element_registry(document, registry), top_level_nodes, {} };
-    return Parser::rust_html_parse_fragment_fast(utf16_view_to_ffi(input), &document, &builder);
+    document.set_encoding("UTF-8"_utf16);
+    document.set_source(Utf16String::from_utf16(utf16_view_from_ffi(source)));
+    document.set_quirks_mode(DOM::QuirksMode::Yes);
 }
 
 bool HTMLParser::try_parse_document_fast(DOM::Document& document, Utf16View input)
 {
-    // OPTIMIZATION: Markup without a doctype whose content is in the fragment fast path's subset of in-body markup,
-    //               such as a template given to DOMParser, gets the same document as from the tree builder: the
-    //               document is in quirks mode, leading whitespace is dropped, and an html element holds an empty head
-    //               and a body with the content. Like innerHTML's fast path, the nodes below each top-level node of the
-    //               content are linked without the insertion steps, which inserting that node into the body then runs
-    //               for its whole subtree. No parser is created, so the input is not copied into a tokenizer that
-    //               would keep it for as long as the document keeps its parser.
-    //               Nothing can observe the difference, since no script runs while the document is parsed.
-    if (document.has_children() || document.parser_cannot_change_the_mode() || document.is_xml_document())
+    if (document.parser_cannot_change_the_mode())
         return false;
-
-    // NB: The tree builder drops whitespace before the html element, and leaves carriage returns to the scanner,
-    //     which rejects them.
-    size_t content_start = 0;
-    while (content_start < input.length_in_code_units() && is_fragment_whitespace(input.code_unit_at(content_start)))
-        ++content_start;
-    auto content = input.substring_view(content_start);
-
-    GC::Ptr<DOM::Element> body;
-    GC::RootVector<GC::Ref<DOM::Node>> body_children;
-    FragmentFastPathBuilder builder { document, {}, {}, body_children, {} };
-    builder.did_accept = [&] {
-        // NB: These are what creating the parser for a decoded string and running it would have set.
-        document.set_encoding("UTF-8"_utf16);
-        document.set_source(Utf16String::from_utf16(input));
-        document.set_quirks_mode(DOM::QuirksMode::Yes);
-
-        auto registry = look_up_a_custom_element_registry(document);
-        auto create_html_element = [&](Utf16FlyString const& local_name) {
-            return MUST(DOM::create_element(document, local_name, Namespace::HTML, {}, {}, false, registry));
-        };
-        auto html = create_html_element(TagNames::html);
-        insert_node_for_parser(document, html, nullptr);
-        insert_node_for_parser(html, create_html_element(TagNames::head), nullptr);
-        body = create_html_element(TagNames::body);
-        insert_node_for_parser(html, *body, nullptr);
-        VERIFY(can_parse_fragment_fast_in_context(*body));
-
-        // NB: The content is parsed in the context of the body.
-        builder.registry = look_up_a_custom_element_registry(*body);
-        builder.new_element_registry = DOM::new_element_registry(document, builder.registry);
-    };
-    if (!Parser::rust_html_parse_fragment_fast(utf16_view_to_ffi(content), &document, &builder))
-        return false;
-    for (auto child : body_children)
-        insert_node_for_parser(*body, child, nullptr);
-
-    the_end(document, parserless_completion_token(document));
-    return true;
-}
-
-GC::Ptr<DOM::DocumentFragment> HTMLParser::try_parse_html_fragment_fast(DOM::Element& context, Utf16View input)
-{
-    GC::RootVector<GC::Ref<DOM::Node>> top_level_nodes;
-    if (!try_parse_html_fragment_fast_into_detached_nodes(context, input, top_level_nodes))
-        return nullptr;
-    auto fragment = DOM::DocumentFragment::create(context.document());
-    for (auto node : top_level_nodes)
-        fragment->parser_append_child(node);
-    return fragment;
+    return Parser::rust_html_try_parse_document_fast(document, utf16_view_to_ffi(input));
 }
 
 // https://html.spec.whatwg.org/multipage/parsing.html#parsing-html-fragments
-WebIDL::ExceptionOr<GC::Ref<DOM::DocumentFragment>> HTMLParser::parse_html_fragment(Variant<GC::Ref<DOM::Element>, GC::Ref<DOM::DocumentFragment>> target, Utf16View input, AllowDeclarativeShadowRoots allow_declarative_shadow_roots, ParserScriptingMode scripting_mode, FragmentFastPath fast_path, SanitizerConfiguration const* configuration)
+// NB: Rust/src/html/parser.rs runs the algorithm.
+WebIDL::ExceptionOr<GC::Ref<DOM::DocumentFragment>> HTMLParser::parse_html_fragment(Variant<GC::Ref<DOM::Element>, GC::Ref<DOM::DocumentFragment>> target, Utf16View input, AllowDeclarativeShadowRoots allow_declarative_shadow_roots, ParserScriptingMode scripting_mode, FragmentFastPath fast_path)
 {
-    // 1. Assert: scriptingMode is either Inert or Fragment.
-    VERIFY(scripting_mode == HTML::ParserScriptingMode::Inert || scripting_mode == HTML::ParserScriptingMode::Fragment);
-
-    // 2. Let context be target if target is an Element; otherwise target's host.
-    DOM::Element* context = target.has<GC::Ref<DOM::Element>>()
-        ? target.get<GC::Ref<DOM::Element>>().ptr()
-        : target.get<GC::Ref<DOM::DocumentFragment>>()->host();
-
-    // 3. Assert: context is non-null.
-    VERIFY(context);
-
-    // OPTIMIZATION: A validated subset of in-body fragments can be constructed directly from input spans.
-    // NB: The fast path does not sanitize, so it is never used with a sanitizer configuration.
-    if (fast_path == FragmentFastPath::Allow && !configuration && target.has<GC::Ref<DOM::Element>>()) {
-        if (auto fragment = try_parse_html_fragment_fast(*context, input))
-            return GC::Ref { *fragment };
-    }
-
-    // 4. Let document be a Document node whose type is "html".
-    // 5. Let contextDocument be context's node document.
-    auto& context_document = context->document();
-
-    // OPTIMIZATION: Without a sanitizer configuration, the parser uses the context document directly, see below.
-    //               When sanitizing, the nodes are created in a new document instead, so that elements that the
-    //               sanitizer removes are never created in the context document, where their creation could have
-    //               side effects.
-    GC::Ref<DOM::Document> document = context_document;
-    if (configuration) {
-        document = DOM::Document::create_for_fragment_parsing(context_document.page(), context_document.relevant_global_event_target());
-        document->set_document_type(DOM::Document::Type::HTML);
-
-        // 6. If contextDocument is in quirks mode, then set document's mode to "quirks".
-        // 7. Otherwise, if contextDocument is in limited-quirks mode, then set document's mode to "limited-quirks".
-        document->set_quirks_mode(context_document.mode());
-    }
-
-    // 8. If contextDocument's scripting is disabled, then set scriptingMode to Disabled.
-    if (context_document.is_scripting_disabled())
-        scripting_mode = HTML::ParserScriptingMode::Disabled;
-
-    // 9. Create a new HTML parser whose parser sanitizer configuration is configuration, allow declarative shadow
-    //    roots is allowDeclarativeShadowRoots, scripting mode is scriptingMode, and fragment context element is
-    //    context, and associate it with document.
-    // NB: The parser sanitizer configuration is set below, once the Rust parser state has been initialized.
-    // OPTIMIZATION: Without a sanitizer configuration, use the context document directly while keeping the parser
-    //               detached from its document parser state. The detached root below supplies the temporary
-    //               tree-builder state, while all output nodes are created for their final document. This avoids
-    //               initializing a complete Document for every fragment.
-    auto parser = GC::Heap::the().allocate<HTMLParser>(*document, scripting_mode, input);
-    parser->set_allow_declarative_shadow_roots(allow_declarative_shadow_roots);
-
-    // 10. Set the state of the HTML parser's tokenization stage as follows, switching on context:
-    // NB: The Rust parser does this when it begins the fragment, see below.
-
     auto target_node = target.visit([](auto node) -> GC::Ref<DOM::Node> { return node; });
-
-    // 11. Let root be the result of creating an element given document, "html", the HTML namespace, null, null, false,
-    //     and the result of looking up a custom element registry given target.
-    auto root_registry = look_up_a_custom_element_registry(target_node);
-    auto root = MUST(DOM::create_element(*document, HTML::TagNames::html, Namespace::HTML, {}, {}, false, root_registry));
-
-    // 12. Append root to document.
-    // OPTIMIZATION: Keep the root detached. It is only a sentinel for the tree builder, whose root insertions are
-    //               redirected to the output fragment.
-
-    // 13. Set up the HTML parser's stack of open elements so that it contains just the single element root.
-    // 14. Let fragment be the result of creating a document fragment given document if configuration is non-null;
-    //     otherwise target's node document.
-    auto fragment = DOM::DocumentFragment::create(configuration ? *document : target_node->document());
-
-    // 15. Set the parser's insertion target redirection map[root] to (fragment, null).
-    // NB: The Rust parser keeps the root entry of the insertion target redirection map.
-
-    // 16. If context is a template element, then push "in template" onto the stack of template insertion modes so that
-    //     it is the new current template insertion mode.
-    // 17. Create a start tag token whose name is the local name of context and whose attributes are the attributes of context.
-    //     Let this start tag token be the start tag token of context; e.g. for the purposes of determining if it is an
-    //     HTML integration point.
-    // 18. Reset the parser's insertion mode appropriately.
-    // NB: The parser will reference its fragment context element as part of that algorithm.
-
-    // 19. Set the HTML parser's form element pointer to the nearest node to context that is a form element
-    //     (going straight up the ancestor chain, and including the element itself, if it is a form element), if any.
-    //     (If there is no such form element, the form element pointer keeps its initial value, null.)
-    // NB: The Rust parser does steps 13 to 19 as it begins the fragment.
-    Parser::rust_html_parser_begin_fragment(parser->m_rust_parser, root, fragment, *context, context_document.mode());
-
-    // NB: The parser sanitizer configuration is set after the Rust parser state has been initialized for the fragment.
-    if (configuration)
-        parser->set_sanitizer_configuration(*configuration);
-
-    // 20. Place the input into the input stream for the HTML parser just created. The encoding confidence is irrelevant.
-    // NB: The input was supplied when constructing the parser above.
-    // 21. Start the HTML parser and let it run until it has consumed all the characters just inserted into the input stream.
-    parser->run_until_completion();
-
-    // 22. Adopt fragment into target's node document.
-    // NB: Without a sanitizer configuration, the fragment is already in the target's node document.
-    if (configuration)
-        target_node->document().adopt_node_steps(fragment);
-
-    // 23. Return fragment.
-    return fragment;
+    return GC::Ref { *Parser::rust_html_parse_html_fragment(target_node, utf16_view_to_ffi(input), allow_declarative_shadow_roots == AllowDeclarativeShadowRoots::Yes, scripting_mode, fast_path == FragmentFastPath::Allow) };
 }
 
-GC::Ref<HTMLParser> HTMLParser::create_for_scripting(DOM::Document& document)
+// Called by Rust/src/html/parser.rs.
+extern "C" DOM::Document* web_html_parser_create_document_for_fragment_parsing(DOM::Document& context_document);
+
+DOM::Document* web_html_parser_create_document_for_fragment_parsing(DOM::Document& context_document)
 {
-    auto scripting_mode = document.is_scripting_enabled() ? ParserScriptingMode::Normal : ParserScriptingMode::Disabled;
-    return GC::Heap::the().allocate<HTMLParser>(document, scripting_mode, ScriptCreatedParser::Yes, EncodingConfidence::Irrelevant);
+    // 4. Let document be a Document node whose type is "html".
+    auto document = DOM::Document::create_for_fragment_parsing(context_document.page(), context_document.relevant_global_event_target());
+    document->set_document_type(DOM::Document::Type::HTML);
+
+    // 6. If contextDocument is in quirks mode, then set document's mode to "quirks".
+    // 7. Otherwise, if contextDocument is in limited-quirks mode, then set document's mode to "limited-quirks".
+    document->set_quirks_mode(context_document.mode());
+    return document.ptr();
 }
 
-GC::Ref<HTMLParser> HTMLParser::create_with_open_input_stream(DOM::Document& document, EncodingConfidence encoding_confidence)
+GC::Ref<HTMLParser> HTMLParser::create_with_uncertain_encoding(DOM::Document& document, ReadonlyBytes input)
 {
-    auto scripting_mode = document.is_scripting_enabled() ? ParserScriptingMode::Normal : ParserScriptingMode::Disabled;
-    return GC::Heap::the().allocate<HTMLParser>(document, scripting_mode, ScriptCreatedParser::No, encoding_confidence);
+    return *Parser::rust_html_parser_create_with_uncertain_encoding(document, input);
 }
 
-GC::Ref<HTMLParser> HTMLParser::create_with_uncertain_encoding(DOM::Document& document, ReadonlyBytes input, Optional<MimeSniff::MimeType> maybe_mime_type)
+GC::Ref<HTMLParser> HTMLParser::create_from_byte_string(DOM::Document& document, StringView input, ParserScriptingMode scripting_mode, StringView encoding, EncodingConfidence encoding_confidence)
 {
-    auto scripting_mode = document.is_scripting_enabled() ? ParserScriptingMode::Normal : ParserScriptingMode::Disabled;
-
-    if (document.has_encoding())
-        return GC::Heap::the().allocate<HTMLParser>(document, scripting_mode, input, document.encoding().value().to_byte_string(), EncodingConfidence::Certain);
-
-    auto [encoding, confidence] = run_encoding_sniffing_algorithm(document, input, maybe_mime_type);
-    dbgln_if(HTML_PARSER_DEBUG, "The encoding sniffing algorithm returned encoding '{}'", encoding);
-    return GC::Heap::the().allocate<HTMLParser>(document, scripting_mode, input, encoding, confidence);
-}
-
-GC::Ref<HTMLParser> HTMLParser::create_from_byte_string(DOM::Document& document, StringView input, ParserScriptingMode scripting_mode, StringView encoding)
-{
-    return GC::Heap::the().allocate<HTMLParser>(document, scripting_mode, input, encoding, EncodingConfidence::Certain);
+    auto parser = create_parser(document, scripting_mode, decode_html_parser_input(input, encoding), encoding_confidence);
+    set_document_encoding(document, encoding);
+    return parser;
 }
 
 GC::Ref<HTMLParser> HTMLParser::create_for_decoded_string(DOM::Document& document, Utf16View input, ParserScriptingMode scripting_mode, Utf16View encoding)
 {
-    return GC::Heap::the().allocate<HTMLParser>(document, scripting_mode, input, encoding, EncodingConfidence::Irrelevant);
-}
-
-// https://html.spec.whatwg.org/multipage/parsing.html#html-fragment-serialisation-algorithm
-// NB: libweb_rust runs the algorithm, see Rust/src/dom/html_serialization.rs.
-Utf16String HTMLParser::serialize_html_fragment(DOM::Node const& node, SerializableShadowRoots serializable_shadow_roots, ReadonlySpan<GC::Ref<DOM::ShadowRoot>> shadow_roots, DOM::FragmentSerializationMode fragment_serialization_mode)
-{
-    static_assert(sizeof(GC::Ref<DOM::ShadowRoot>) == sizeof(DOM::Node*));
-    auto markup = DOM::RustFFI::rust_dom_html_fragment_serialization(&node, serializable_shadow_roots == SerializableShadowRoots::Yes,
-        const_cast<DOM::Node const**>(reinterpret_cast<DOM::Node const* const*>(shadow_roots.data())), shadow_roots.size(), fragment_serialization_mode == DOM::FragmentSerializationMode::Outer);
-    return Utf16String::adopt_raw(markup);
+    auto parser = create_parser(document, scripting_mode, Utf16String::from_utf16(input), EncodingConfidence::Irrelevant);
+    set_document_encoding(document, encoding);
+    return parser;
 }
 
 template<typename Callback>
@@ -1338,70 +585,19 @@ Optional<Color> parse_legacy_color_value(Utf16View string)
     return Color::from_bgra(argb);
 }
 
-// https://html.spec.whatwg.org/multipage/parsing.html#start-the-speculative-html-parser
-void HTMLParser::start_the_speculative_html_parser()
-{
-    // 1. Optionally, return.
-    // NOTE: We do not opt out.
-
-    // 2. If parser's active speculative HTML parser is not null, then stop the speculative HTML parser for parser.
-    if (m_active_speculative_html_parser)
-        stop_the_speculative_html_parser();
-
-    // 3. Let speculativeParser be a new speculative HTML parser, with the same state as parser.
-    // OPTIMIZATION: The spec says user agents can restart speculative parsing more efficiently, as long as the end
-    //               result is equivalent. So, while this parser hasn't got past where the last speculative parser
-    //               stopped, the new one goes on from there rather than scanning the input up to there again. That
-    //               keeps a document with many parser-blocking scripts from being scanned once for each of them.
-    if (!m_speculative_html_parser)
-        m_speculative_html_parser = SpeculativeHTMLParser::create(*m_document, m_scripting_mode);
-    auto speculative_parser = m_speculative_html_parser;
-    speculative_parser->take_unscanned_input(Parser::rust_html_parser_tokenizer(m_rust_parser), m_document->base_url());
-
-    // 4. Let speculativeDoc be a new isomorphic representation of parser's Document, where all elements are instead
-    //    speculative mock elements. Let speculativeParser parse into speculativeDoc.
-    // NOTE: The Rust preload scanner emits speculative fetch candidates directly, so we do not materialize a
-    // speculativeDoc tree or speculative mock elements.
-
-    // 5. Set parser's active speculative HTML parser to speculativeParser.
-    m_active_speculative_html_parser = speculative_parser;
-
-    // 6. In parallel, run speculativeParser until it is stopped or until it reaches the end of its input stream.
-    speculative_parser->run();
-}
-
-// https://html.spec.whatwg.org/multipage/parsing.html#stop-the-speculative-html-parser
-void HTMLParser::stop_the_speculative_html_parser()
-{
-    // 1. Let speculativeParser be parser's active speculative HTML parser.
-    auto speculative_parser = m_active_speculative_html_parser;
-
-    // 2. If speculativeParser is null, then return.
-    if (!speculative_parser)
-        return;
-
-    // 3. Throw away any pending content in speculativeParser's input stream, and discard any future content that would
-    //    have been added to it.
-    speculative_parser->stop();
-
-    // 4. Set parser's active speculative HTML parser to null.
-    m_active_speculative_html_parser = nullptr;
-}
-
-// The steps of the HTML parser in Rust/src/html/parser.rs reach the parser's document, the callbacks its owner set and
-// its speculative HTML parser through these.
+// Called by Rust/src/html/parser.rs.
 extern "C" {
 void web_html_parser_perform_a_microtask_checkpoint_if_the_javascript_execution_context_stack_is_empty();
 void web_html_parser_perform_pre_progress_microtask_checkpoint();
-void web_html_parser_set_script_text_from_parser(size_t element);
-void web_html_parser_prepare_script(size_t element);
-bool web_html_parser_has_pending_parsing_blocking_script(HTMLParser&);
-void web_html_parser_document_encoding(HTMLParser&, ReadonlyBytes& out_encoding);
+void web_html_parser_document_encoding(DOM::Document&, ReadonlyBytes& out_encoding);
+void web_html_parser_set_document_encoding(DOM::Document&, ReadonlyBytes encoding_name);
+void web_html_parser_set_document_source(DOM::Document&, FlatPtr source);
+void web_html_parser_defer_resume_check(HTMLParser&);
 }
 
-extern "C" void web_html_parser_did_run(HTMLParser& parser)
+extern "C" void web_html_parser_did_run(DOM::Document& document)
 {
-    parser.did_run();
+    document.schedule_text_fragment_search_after_parser_progress(HTMLParser::badge());
 }
 
 extern "C" void web_html_parser_perform_a_microtask_checkpoint_if_the_javascript_execution_context_stack_is_empty()
@@ -1428,70 +624,30 @@ extern "C" void web_html_parser_perform_pre_progress_microtask_checkpoint()
     web_html_restore_the_javascript_execution_context_stack();
 }
 
-// https://w3c.github.io/trusted-types/dist/spec/#setting-slot-values-from-parser
-extern "C" void web_html_parser_set_script_text_from_parser(size_t element)
-{
-    // Set script's script text value to its child text content.
-    as<HTMLOrSVGScriptElement>(node_from_html_parser_ffi(element)).set_script_text_from_parser();
-}
-
-extern "C" void web_html_parser_prepare_script(size_t element)
-{
-    HTMLParser::prepare_script_element(as<HTMLOrSVGScriptElement>(node_from_html_parser_ffi(element)));
-}
-
-extern "C" bool web_html_parser_has_pending_parsing_blocking_script(HTMLParser& parser)
-{
-    return parser.document().pending_parsing_blocking_script();
-}
-
-extern "C" PendingParsingBlockingScript web_html_parser_pending_parsing_blocking_script(HTMLParser& parser)
-{
-    auto* pending = parser.document().pending_parsing_blocking_script();
-    if (!pending)
-        return PendingParsingBlockingScript::None;
-    if (parser.document().has_a_style_sheet_that_is_blocking_scripts() || !pending->is_ready_to_be_parser_executed())
-        return PendingParsingBlockingScript::NotReady;
-    return PendingParsingBlockingScript::Ready;
-}
-
-extern "C" void web_html_parser_execute_pending_parsing_blocking_script(HTMLParser& parser)
-{
-    parser.execute_pending_parsing_blocking_script();
-}
-
-extern "C" void web_html_parser_start_the_speculative_html_parser(HTMLParser& parser)
-{
-    parser.start_the_speculative_html_parser();
-}
-
-extern "C" void web_html_parser_stop_the_speculative_html_parser(HTMLParser& parser)
-{
-    parser.stop_the_speculative_html_parser();
-}
-
-extern "C" bool web_html_parser_has_active_speculative_html_parser(HTMLParser& parser)
-{
-    return parser.m_active_speculative_html_parser != nullptr;
-}
-
 extern "C" void web_html_parser_defer_resume_check(HTMLParser& parser)
 {
     Platform::EventLoopPlugin::the().deferred_invoke(GC::create_function(GC::Heap::the(), GC::captures(parser), [](HTMLParser& self) {
-        Parser::rust_html_parser_run_resume_check(self.m_rust_parser);
+        Parser::rust_html_parser_run_resume_check(&self);
     }));
 }
 
-extern "C" void web_html_parser_document_encoding(HTMLParser& parser, ReadonlyBytes& out_encoding)
+extern "C" void web_html_parser_document_encoding(DOM::Document& document, ReadonlyBytes& out_encoding)
 {
-    auto encoding = TextCodec::get_standardized_encoding(parser.document().encoding().value());
-    VERIFY(encoding.has_value());
-    out_encoding = encoding->bytes();
+    out_encoding = document.has_encoding() ? TextCodec::get_standardized_encoding(document.encoding().value()).value().bytes() : ReadonlyBytes {};
 }
 
-extern "C" void ladybird_html_parser_log_parse_error(void* parser, u8 const* message_ptr, size_t message_len)
+extern "C" void web_html_parser_set_document_encoding(DOM::Document& document, ReadonlyBytes encoding_name)
 {
-    (void)parser_from_html_parser_ffi(parser);
+    document.set_encoding(Utf16String::from_ascii_without_validation(encoding_name));
+}
+
+extern "C" void web_html_parser_set_document_source(DOM::Document& document, FlatPtr source)
+{
+    document.set_source(Utf16String::from_raw(source));
+}
+
+extern "C" void ladybird_html_parser_log_parse_error(void*, u8 const* message_ptr, size_t message_len)
+{
     dbgln_if(HTML_PARSER_DEBUG, "Rust parser parse error: {}", ffi_string_view(message_ptr, message_len));
 }
 
@@ -1500,140 +656,30 @@ extern "C" bool ladybird_html_parser_parse_errors_enabled()
     return HTML_PARSER_DEBUG;
 }
 
-static Optional<Utf16FlyString> namespace_from_html_parser_ffi(RustFfiHtmlNamespace namespace_, u16 const* namespace_uri_ptr, size_t namespace_uri_len)
-{
-    switch (namespace_) {
-    case RustFfiHtmlNamespace::Html:
-        return Namespace::HTML;
-    case RustFfiHtmlNamespace::MathMl:
-        return Namespace::MathML;
-    case RustFfiHtmlNamespace::Svg:
-        return Namespace::SVG;
-    case RustFfiHtmlNamespace::Other:
-        if (namespace_uri_len == 0)
-            return {};
-        return utf16_fly_string_from_ffi(namespace_uri_ptr, namespace_uri_len);
-    }
-    VERIFY_NOT_REACHED();
-}
-
-static Optional<Utf16FlyString> attribute_namespace_from_html_parser_ffi(RustFfiHtmlAttributeNamespace namespace_)
-{
-    switch (namespace_) {
-    case RustFfiHtmlAttributeNamespace::None:
-        return {};
-    case RustFfiHtmlAttributeNamespace::XLink:
-        return Namespace::XLink;
-    case RustFfiHtmlAttributeNamespace::Xml:
-        return Namespace::XML;
-    case RustFfiHtmlAttributeNamespace::Xmlns:
-        return Namespace::XMLNS;
-    case RustFfiHtmlAttributeNamespace::Other:
-        // Only fragment context attributes use this sentinel; parser-created attributes do not cross this path with
-        // arbitrary namespace URIs.
-        VERIFY_NOT_REACHED();
-    }
-    VERIFY_NOT_REACHED();
-}
-
-static HTMLParser& parser_from_html_parser_ffi(void* parser)
-{
-    VERIFY(parser);
-    return *reinterpret_cast<HTMLParser*>(parser);
-}
-
 static DOM::Node& node_from_html_parser_ffi(size_t node)
 {
     VERIFY(node);
     return *reinterpret_cast<DOM::Node*>(node);
 }
 
-static void insert_node_for_parser(DOM::Node& parent, DOM::Node& node, DOM::Node* child)
+extern "C" void ladybird_html_parser_set_document_quirks_mode(DOM::Document& document, DOM::QuirksMode mode)
 {
-    HTMLOrSVGScriptElement::ParserChildrenChangeScope script_children_change { parent };
-    if (!parent.is_tracked_by_style_engine()) {
-        parent.parser_insert_before(node, child);
-        return;
-    }
-    if (child) {
-        parent.insert_before(node, child, false);
-    } else {
-        MUST(parent.append_child(node));
-    }
-}
-
-extern "C" size_t ladybird_html_parser_document_node(void* parser)
-{
-    return reinterpret_cast<size_t>(&parser_from_html_parser_ffi(parser).document());
-}
-
-extern "C" size_t ladybird_html_parser_document_html_element(void* parser)
-{
-    auto* html_element = parser_from_html_parser_ffi(parser).document().document_element();
-    if (!html_element || !is<HTMLHtmlElement>(*html_element))
-        return 0;
-    return reinterpret_cast<size_t>(html_element);
-}
-
-extern "C" void ladybird_html_parser_set_document_quirks_mode(void* parser, DOM::QuirksMode mode)
-{
-    auto& document = parser_from_html_parser_ffi(parser).document();
     if (!document.parser_cannot_change_the_mode())
         document.set_quirks_mode(mode);
     CSS::prepare_non_author_stylesheets(document);
 }
 
-extern "C" bool ladybird_html_parser_document_is_iframe_srcdoc_document(void* parser)
+extern "C" bool ladybird_html_parser_document_is_iframe_srcdoc_document(DOM::Document& document)
 {
     // NB: Only an iframe's srcdoc resource is loaded from about:srcdoc, so a document with that URL is the iframe
     //     srcdoc document made from it.
     // FIXME: The document stays an iframe srcdoc document for good, but document.open() gives it the URL of the
     //        document that opened it, after which it is no longer recognized here.
-    return url_matches_about_srcdoc(parser_from_html_parser_ffi(parser).document().url());
-}
-
-// https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inbody
-// NB: The steps for each attribute of an "html" or "body" start tag token in the "in body" insertion mode.
-extern "C" void ladybird_html_parser_add_missing_attribute(void* parser, size_t element, size_t local_name_raw, RustFfiHtmlUtf16View value_view)
-{
-    auto& dom_element = as<DOM::Element>(node_from_html_parser_ffi(element));
-    auto local_name = Utf16FlyString::from_raw(local_name_raw);
-    auto value = Utf16String::from_utf16(utf16_view_from_ffi(value_view));
-
-    // 1. If the parser's parser sanitizer configuration is not null and the result of checking if a sanitizer config
-    //    allows an attribute given attribute's name, null, attribute's value, element's local name, element's
-    //    namespace, and the parser's parser sanitizer configuration is false, then continue.
-    if (auto const* sanitizer_config = parser_from_html_parser_ffi(parser).sanitizer_configuration();
-        sanitizer_config && !sanitizer_config_allows_attribute(local_name, {}, value.utf16_view(), dom_element.local_name(), dom_element.namespace_uri(), *sanitizer_config)) {
-        return;
-    }
-
-    // 2. If element does not have an attribute whose name is attribute's name, then add attribute's name and its
-    //    corresponding value to element.
-    if (dom_element.has_attribute(local_name))
-        return;
-    dom_element.append_attribute(DOM::QualifiedName { move(local_name), {}, {} }, move(value));
-}
-
-// https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#get-the-sanitizer-action-for-an-element-name
-// NB: Returns the sanitizer action for element's local name and namespace, given the parser's parser sanitizer
-//     configuration, which must not be null.
-extern "C" u8 ladybird_html_parser_sanitizer_action(void* parser, size_t element)
-{
-    auto const* sanitizer_config = parser_from_html_parser_ffi(parser).sanitizer_configuration();
-    VERIFY(sanitizer_config);
-    auto& dom_element = as<DOM::Element>(node_from_html_parser_ffi(element));
-    return to_underlying(sanitizer_action_for_element_name(dom_element.local_name(), dom_element.namespace_uri(), *sanitizer_config));
+    return url_matches_about_srcdoc(document.url());
 }
 
 extern "C" void ladybird_html_parser_handle_element_popped(size_t element)
 {
-    // https://html.spec.whatwg.org/multipage/semantics.html#update-a-style-block
-    // When a style element is popped off the stack of open elements of an HTML parser or XML parser,
-    // the user agent must run the update a style block algorithm.
-    if (auto* style_element = as_if<DOM::StyleElementBase>(node_from_html_parser_ffi(element)))
-        style_element->did_pop_off_parser_stack_of_open_elements();
-
     // https://html.spec.whatwg.org/multipage/form-elements.html#the-option-element
     // When an option element is popped off the stack of open elements of an HTML parser or XML parser,
     // the user agent must run maybe clone an option into selectedcontent given the option element.
@@ -1648,39 +694,6 @@ extern "C" void ladybird_html_parser_handle_element_popped(size_t element)
     // the element's blocked-on-parser flag to false.
     if (auto* media_element = as_if<HTMLMediaElement>(node_from_html_parser_ffi(element)))
         media_element->did_pop_off_parser_stack_of_open_elements();
-}
-
-extern "C" void ladybird_html_parser_set_script_source_line(void* parser, size_t element, size_t source_line_number)
-{
-    parser_from_html_parser_ffi(parser).set_script_source_line_from_rust_parser(as<DOM::Element>(node_from_html_parser_ffi(element)), source_line_number);
-}
-
-extern "C" void ladybird_html_parser_mark_script_already_started(void* parser, size_t element)
-{
-    if (auto* script = as_if<HTMLScriptElement>(node_from_html_parser_ffi(element)))
-        parser_from_html_parser_ffi(parser).mark_script_already_started_from_rust_parser(*script);
-}
-
-extern "C" DOM::Element* web_html_parser_create_element_for_the_token(void* parser, size_t intended_parent, RustFfiHtmlNamespace namespace_, u16 const* namespace_uri_ptr, size_t namespace_uri_len, size_t local_name_raw, RustFfiHtmlParserAttribute const* attributes, size_t attribute_count, RustFfiHtmlUtf16View const* is_attribute, bool has_disabled_attribute, bool had_duplicate_attribute)
-{
-    auto namespace_uri = namespace_from_html_parser_ffi(namespace_, namespace_uri_ptr, namespace_uri_len);
-    Optional<Utf16View> is_value;
-    if (is_attribute)
-        is_value = utf16_view_from_ffi(*is_attribute);
-    return parser_from_html_parser_ffi(parser).create_element_for(Utf16FlyString::from_raw(local_name_raw), { attributes, attribute_count }, namespace_uri, node_from_html_parser_ffi(intended_parent), is_value, has_disabled_attribute, had_duplicate_attribute).ptr();
-}
-
-extern "C" bool web_html_script_begin_parser_children_change(DOM::Node& script);
-extern "C" void web_html_script_end_parser_children_change(DOM::Node& script, bool was_changing_children);
-
-extern "C" bool web_html_script_begin_parser_children_change(DOM::Node& script)
-{
-    return as<HTMLOrSVGScriptElement>(script).begin_parser_children_change();
-}
-
-extern "C" void web_html_script_end_parser_children_change(DOM::Node& script, bool was_changing_children)
-{
-    as<HTMLOrSVGScriptElement>(script).end_parser_children_change(was_changing_children);
 }
 
 extern "C" size_t ladybird_html_parser_attach_declarative_shadow_root(size_t host, RustFfiHtmlShadowRootMode mode, RustFfiHtmlSlotAssignmentMode slot_assignment, bool clonable, bool serializable, bool delegates_focus, bool keep_custom_element_registry_null)

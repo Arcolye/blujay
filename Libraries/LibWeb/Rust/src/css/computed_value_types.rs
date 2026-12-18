@@ -95,6 +95,8 @@ pub struct AlignmentValues {
     pub align_items_is_last_baseline: bool,
     pub align_self_is_last_baseline: bool,
     pub align_content_is_last_baseline: bool,
+    pub justify_items_is_last_baseline: bool,
+    pub justify_self_is_last_baseline: bool,
     pub justify_content: u8,
     pub justify_items: u8,
     pub justify_self: u8,
@@ -440,6 +442,8 @@ pub struct InheritedListTableValues {
     pub quotes: ComputedStyleValueHandle,
     pub border_spacing_horizontal: i32,
     pub border_spacing_vertical: i32,
+    pub ruby_align: u8,
+    pub ruby_position: u8,
 }
 
 /// One physical overflow-clip-margin side.
@@ -1089,7 +1093,7 @@ pub struct ComputedFilter {
     pub operations: RetainedComputedFilterOperationList,
 }
 
-/// Layout-compatible with CSS::ShadowData.
+/// One computed shadow layer, whose color may be `currentcolor`.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq)]
 pub struct ComputedShadow {
@@ -1272,6 +1276,9 @@ pub struct RetainedComputedSvgDashList {
 pub struct InheritedSVGValues {
     pub fill: ComputedSvgPaint,
     pub stroke: ComputedSvgPaint,
+    pub marker_start: ComputedStyleValueHandle,
+    pub marker_mid: ComputedStyleValueHandle,
+    pub marker_end: ComputedStyleValueHandle,
     pub fill_rule: u8,
     pub clip_rule: u8,
     pub fill_opacity: f32,

@@ -18,6 +18,7 @@ use crate::layout::function_object::ecmascript_function_flags;
 use crate::layout::object::Object;
 use crate::layout::value::Value;
 use crate::runtime::class_field_definition::ClassElementName;
+use crate::runtime::common_property_names::NAMES;
 use crate::runtime::completion::Must;
 use crate::runtime::native_function::NativeFunction;
 use crate::runtime::object::{MayInterfereWithIndexedPropertyAccess, ORDINARY_OBJECT_METHODS, ObjectMethods};
@@ -25,7 +26,7 @@ use crate::runtime::primitive_string::PrimitiveString;
 use crate::runtime::property_descriptor::PropertyDescriptor;
 use crate::runtime::realm::Realm;
 use crate::runtime::shape::Shape;
-use crate::utf16::Utf16View;
+use crate::utf16::{Utf16View, to_utf16_fly_string};
 
 /// The internal methods of FunctionObject, which declares [[Call]] and leaves it to the classes extending it.
 pub static FUNCTION_OBJECT_METHODS: ObjectMethods = ObjectMethods {
@@ -160,7 +161,7 @@ impl FunctionObject {
 
         if let Some(native_function) = native_function {
             // a. Set F.[[InitialName]] to name.
-            native_function.set_initial_name(Utf16View::of_string(&name).to_utf16_fly_string());
+            native_function.set_initial_name(to_utf16_fly_string(&name));
         }
 
         // 5. If prefix is present, then
@@ -174,7 +175,7 @@ impl FunctionObject {
             // b. If F has an [[InitialName]] internal slot, then
             if let Some(native_function) = native_function {
                 // i. Optionally, set F.[[InitialName]] to name.
-                native_function.set_initial_name(Utf16View::of_string(&name).to_utf16_fly_string());
+                native_function.set_initial_name(to_utf16_fly_string(&name));
             }
         }
 
@@ -185,7 +186,7 @@ impl FunctionObject {
     pub fn set_function_name(&self, vm: &Vm, name_arg: &ClassElementName, prefix: Option<&str>) {
         // 1. Assert: F is an extensible object that does not have a "name" own property.
         assert!(self.extensible());
-        assert!(!self.storage_has(&vm.names.name));
+        assert!(!self.storage_has(&NAMES.name));
 
         let name = self.make_function_name(vm, name_arg, prefix);
 
@@ -197,8 +198,7 @@ impl FunctionObject {
             configurable: Some(true),
             ..Default::default()
         };
-        self.define_property_or_throw(vm, &vm.names.name, &mut descriptor)
-            .must();
+        self.define_property_or_throw(vm, &NAMES.name, &mut descriptor).must();
 
         // 7. Return unused.
     }
@@ -210,7 +210,7 @@ impl FunctionObject {
 
         // 1. Assert: F is an extensible object that does not have a "length" own property.
         assert!(self.extensible());
-        assert!(!self.storage_has(&vm.names.length));
+        assert!(!self.storage_has(&NAMES.length));
 
         // 2. Perform ! DefinePropertyOrThrow(F, "length", PropertyDescriptor { [[Value]]: 𝔽(length), [[Writable]]: false, [[Enumerable]]: false, [[Configurable]]: true }).
         let mut descriptor = PropertyDescriptor {
@@ -220,8 +220,7 @@ impl FunctionObject {
             configurable: Some(true),
             ..Default::default()
         };
-        self.define_property_or_throw(vm, &vm.names.length, &mut descriptor)
-            .must();
+        self.define_property_or_throw(vm, &NAMES.length, &mut descriptor).must();
 
         // 3. Return unused.
     }

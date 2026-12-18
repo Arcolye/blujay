@@ -11,7 +11,7 @@ use ak::Utf16String;
 use libgc_api::Trace;
 
 use crate::embedding::host::host_object::host_object_has_impure_lookup_internal_methods;
-use crate::gc::class::{Class, ExternalMemorySize, GcCell, define_cell};
+use crate::gc::class::{ExternalMemorySize, GcCell, define_cell};
 use crate::gc::defer_gc::DeferGc;
 use crate::gc::gc_ref_cell::GcRefCell;
 use crate::gc::heap_function::create_heap_function;
@@ -20,6 +20,7 @@ use crate::layout::cell::Gc;
 use crate::layout::object::Object;
 use crate::layout::value::Value;
 use crate::runtime::abstract_operations::call_function_object;
+use crate::runtime::common_property_names::NAMES;
 use crate::runtime::completion::{Must, ThrowCompletionOr};
 use crate::runtime::error::TypeError;
 use crate::runtime::function_object::FunctionObject;
@@ -162,7 +163,7 @@ fn requires_deferred_promise_resolution(vm: &Vm, value: Value) -> bool {
     }
 
     // 2. If PropertyAccessCouldRunUserCode(value, "then", get) is true, return true.
-    if property_access_could_run_user_code(vm, object, &vm.names.then, PropertyAccessKind::Get) {
+    if property_access_could_run_user_code(vm, object, &NAMES.then, PropertyAccessKind::Get) {
         return true;
     }
 
@@ -284,22 +285,15 @@ impl Deref for Promise {
 impl Promise {
     pub fn create(vm: &Vm, realm: Gc<Realm>) -> Gc<Promise> {
         realm.create_object(vm, |defer_gc| {
-            Promise::new(
-                defer_gc,
-                vm,
-                realm,
-                Self::CLASS,
-                realm.intrinsics().promise_prototype(vm),
-            )
+            Promise::new(defer_gc, vm, realm, realm.intrinsics().promise_prototype(vm))
         })
     }
 
-    /// A promise with `prototype`, for `class`, which is Promise or a class that extends it.
-    pub fn new(_: &DeferGc<'_>, vm: &Vm, realm: Gc<Realm>, class: &'static Class, prototype: Gc<Object>) -> Promise {
+    pub fn new(_: &DeferGc<'_>, vm: &Vm, realm: Gc<Realm>, prototype: Gc<Object>) -> Promise {
         Promise {
             base: Object::new_with_prototype(
                 vm,
-                class,
+                Self::CLASS,
                 realm,
                 Some(prototype),
                 MayInterfereWithIndexedPropertyAccess::No,

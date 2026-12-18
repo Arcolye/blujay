@@ -154,8 +154,7 @@ fn record_display_list_impl<O: Observer>(
     let has_inspector_overlays = inputs.inspector_highlight.is_some()
         || inputs.grid_overlays.is_some()
         || !inputs.flex_overlays.is_empty()
-        || inputs.caret_debug_rect.is_some()
-        || inputs.drag_image.is_some();
+        || inputs.caret_debug_rect.is_some();
     let find_in_page_current_match_bounces =
         inputs.dims_page_for_find_in_page && inputs.find_in_page_current_match_scale != 1.0;
     let root_scope = PaintScope::stacking_context(viewport);
@@ -520,14 +519,20 @@ impl<O: Observer> PaintRecorder<'_, O> {
 
         // For elements with SVG filters, emit a transparent FillRect to trigger filter application.
         // This ensures content-generating filters (feFlood, feImage) work even with empty source.
-        if let Some(svg_filter_bounds) = self.source.committed_side_data(svg_box).svg_filter_bounds {
+        if let Some(svg_filter_bounds) = self
+            .source
+            .committed_side_data(svg_box)
+            .svg_filter_bounds
+            .as_deref()
+            .copied()
+        {
             let device_rect = self
                 .converter
                 .enclosing_device_rect(crate::css::css_pixels::CssPixelRect::from(svg_filter_bounds));
             self.recorder.fill_rect_transparent(device_rect);
         }
 
-        if self.declare_mask_contents(svg_box, MaskLayerSet::SvgOnly) {
+        if !self.has_stacking_context(svg_box) && self.declare_mask_contents(svg_box, MaskLayerSet::SvgOnly) {
             return;
         }
         self.trace_paint(Operation::Producer(svg_box, ProducerKind::DrawForeground), |this| {

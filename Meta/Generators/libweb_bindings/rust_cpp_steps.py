@@ -69,11 +69,11 @@ from Generators.libweb_bindings.rust_types import has_cpp_steps
 from Generators.libweb_bindings.rust_types import holds_dom_node_handles
 from Generators.libweb_bindings.rust_types import inheriting_interfaces
 from Generators.libweb_bindings.rust_types import is_constructor_implemented_in_rust
+from Generators.libweb_bindings.rust_types import is_event_interface
 from Generators.libweb_bindings.rust_types import is_sequence_of_cells
 from Generators.libweb_bindings.rust_types import is_window_proxy
 from Generators.libweb_bindings.rust_types import named_special_operations
 from Generators.libweb_bindings.rust_types import node_class_name
-from Generators.libweb_bindings.rust_types import range_interface_name
 from Generators.libweb_bindings.rust_types import runtime_union_type
 from Generators.libweb_bindings.rust_types import rust_any_interface_path
 from Generators.libweb_bindings.rust_types import rust_enumeration_path
@@ -475,16 +475,12 @@ def rust_core_slot_writes(
     if named_interface is not None:
         if receives_dom_node_handles(interface, context) and node_class_name(named_interface, context) is not None:
             return [f"slots[{offset}] = {expression}.as_ptr() as u64;"]
-        if receives_dom_node_handles(interface, context) and range_interface_name(named_interface, context) is not None:
-            raise UnsupportedByRustBindings(
-                f"{what} has the range type {idl_type}, which the C++ steps do not read yet"
-            )
         # NB: The slot holds the Bindings::Wrappable that the wrapper wraps.
         return [f"slots[{offset}] = {expression}.cell_ptr().as_ptr() as u64;"]
     named_rust_interface = rust_interface(idl_type, context)
     if named_rust_interface is not None:
         inheriting = inheriting_interfaces(named_rust_interface, context)
-        if not inheriting:
+        if not inheriting or is_event_interface(named_rust_interface, context):
             return [f"slots[{offset}] = {expression}.as_ptr() as u64;"]
         # NB: The value is an object of the interface or of one that inherits from it, whose cell C++ holds as one of
         #     the interface.
@@ -587,13 +583,13 @@ def write_rust_cpp_steps_export_declaration(out: TextIO, interface: Interface, t
     """The declaration of the export, and the functions through which the bindings of the members call it. The type of
     the object that the members run on is None if only constructors call the export."""
     export = cpp_steps_export(interface)
-    # NB: The export receives a node, a range, an event target or an event as the start of its cell, and any other
-    #     object as the Bindings::Wrappable that its wrapper wraps, see cpp_receiver().
+    # NB: The export receives a node or an event target as the start of its cell, and any other object as the
+    #     Bindings::Wrappable that its wrapper wraps, see cpp_receiver().
     if this_type is None:
         pointer = None
-    elif this_type in ("DomNode", "DomEvent"):
+    elif this_type == "DomNode":
         pointer = "implementation.as_ptr()"
-    elif this_type in ("DomRange", "DomEventTarget"):
+    elif this_type == "DomEventTarget":
         pointer = "core::ptr::from_ref(implementation.cell()).cast_mut().cast()"
     elif this_type == "CppInterface":
         pointer = "implementation.cell_ptr().as_ptr()"
@@ -979,13 +975,8 @@ def cpp_receiver(interface: Interface, context: GenerationContext, includes: Gen
     cpp_class = fully_qualified_name_for_interface(interface)
     if node_class_name(interface, context) is not None:
         base = "DOM::Node"
-    elif range_interface_name(interface, context) is not None:
-        includes.add("LibWeb/DOM/AbstractRange.h")
-        base = "DOM::AbstractRange"
     elif interface.name == "EventTarget" or global_scope_event_target_flag(interface) is not None:
         base = "DOM::EventTarget"
-    elif interface.name == "Event":
-        base = "DOM::Event"
     else:
         includes.add("LibWeb/Bindings/Wrappable.h")
         # NB: The Rust bindings have checked that the wrapper is one of an object of the interface, and hand over the
@@ -1448,9 +1439,9 @@ def rust_cpp_steps_result(
     if kind == "boolean":
         return f"Ok(Value::from_bool({result} != 0))"
     if kind == "integer":
-        return f"({result} as {INTEGER_TYPES[idl_type.name]}).to_js(&cx)"
+        return f"cx.with_brand(|cx| ({result} as {INTEGER_TYPES[idl_type.name]}).to_js(cx))"
     if kind == "floating point":
-        return f"f64::from_bits({result}).to_js(&cx)"
+        return f"cx.with_brand(|cx| f64::from_bits({result}).to_js(cx))"
     if kind == "enumeration":
         enumeration = context.enumeration(idl_type)
         assert enumeration is not None
@@ -1458,20 +1449,25 @@ def rust_cpp_steps_result(
             f'            {index} => const {{ crate::bindings::conversions::EnumerationValue::new("{enumeration_value}") }},\n'
             for index, enumeration_value in enumerate(enumeration.values)
         )
-        return f"""Ok(crate::bindings::conversions::enumeration_value_to_js(&cx, match {result} {{
+        return f"""Ok(cx.with_brand(|cx| crate::bindings::conversions::enumeration_value_to_js(cx, match {result} {{
 {arms}            _ => unreachable!("the C++ steps return a value of the enumeration"),
-        }}))"""
+        }})))"""
     if kind == "promise":
         # SAFETY: The C++ steps return a live promise.
-        promise = f"Value::from_object(unsafe {{ crate::bindings::promise::promise_from_abi({result} as *mut c_void) }}.promise())"
+        promise = f"unsafe {{ crate::bindings::promise::promise_from_abi({result} as *mut c_void) }}"
         if is_attribute:
             # NB: A promise that C++ keeps is of the realm of the main world, which script of another world gets a
-            #     promise of its own realm in place of, see crate::bindings::world_value.
-            return f"Ok(crate::bindings::world_value::promise_value_for_world_of_call(&cx, {promise}))"
-        return f"Ok({promise})"
+            #     promise of its own realm in place of, see crate::bindings::world::StoredPromise.
+            return (
+                "Ok(Value::from_object(cx.with_brand(|cx| "
+                f"crate::bindings::world::StoredPromise::from({promise}).load(cx).raw())))"
+            )
+        # NB: A promise that the C++ steps of an operation create is for the call alone, so script of the main world
+        #     never sees it, see crate::bindings::world::BrandedCallContext::operation_promise().
+        return f"Ok(Value::from_object(cx.with_brand(|cx| cx.operation_promise(crate::bindings::promise::promise_object({promise})).raw())))"
     if kind == "string":
         # SAFETY: The C++ steps hand over a reference to the string.
-        string = "unsafe { ak::Utf16String::from_raw_owned(raw as usize) }.to_js(&cx)"
+        string = "cx.with_brand(|cx| unsafe { ak::Utf16String::from_raw_owned(raw as usize) }.to_js(cx))"
         null_arm = "0 => Ok(Value::NULL), " if idl_type.nullable else ""
         return f"match {result} {{ {null_arm}raw => {string} }}"
     if kind == "cpp object":
@@ -1488,7 +1484,7 @@ def rust_cpp_steps_result(
         choices = "".join(
             f"""                // SAFETY: The C++ steps return a live cell.
                 if let Some(object) = unsafe {{ crate::bindings::interface::cell_if_abi::<{rust_interface_path(candidate)}>(cell) }} {{
-                    break 'wrapper crate::bindings::interface::wrap(&cx, object);
+                    break 'wrapper cx.with_brand(|cx| crate::bindings::interface::wrap(cx, object));
                 }}
 """
             for candidate in [interface] + inheriting_interfaces(interface, context)

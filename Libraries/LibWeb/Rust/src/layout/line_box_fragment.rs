@@ -17,6 +17,8 @@ pub(crate) const GLYPH_TEXT_TYPE_RTL: u8 = 4;
 pub(crate) struct GlyphData {
     pub(crate) glyphs: libgfx_rust::text_layout::GlyphBuffer,
     pub(crate) font: libgfx_rust::font::FontHandle,
+    /// The language the glyphs were shaped in.
+    pub(crate) language: libgfx_rust::text_layout::ShapingLanguage,
     pub(crate) text_type: u8,
     // GlyphRun::width is not updated by the C++ fragment merge machine.
     pub(crate) width: f32,
@@ -30,6 +32,7 @@ pub(crate) struct GlyphData {
 pub(crate) struct ItemGlyphRun<'run> {
     pub(crate) glyphs: std::borrow::Cow<'run, libgfx_rust::text_layout::GlyphBuffer>,
     pub(crate) font: &'run libgfx_rust::font::FontHandle,
+    pub(crate) language: libgfx_rust::text_layout::ShapingLanguage,
     pub(crate) text_type: u8,
     pub(crate) width: f32,
     pub(crate) is_upright: bool,
@@ -42,6 +45,7 @@ impl ItemGlyphRun<'_> {
         GlyphData {
             glyphs: self.glyphs.into_owned(),
             font: self.font.clone(),
+            language: self.language,
             text_type: self.text_type,
             width: self.width,
             is_upright: self.is_upright,
@@ -54,11 +58,19 @@ impl ItemGlyphRun<'_> {
 // shaping added.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TrailingWhitespace {
-    pub(crate) length_in_code_units: usize,
+    /// NB: A u32, as the UTF-16 text it counts in is; every committed fragment keeps one of these.
+    pub(crate) length_in_code_units: u32,
     pub(crate) inline_size: CssPixels,
     /// The inline size of the ASCII white space at the very end alone, which is what intrinsic sizing takes off: An
     /// ideographic space that hangs at the end of a line still counts toward the intrinsic sizes.
     pub(crate) ascii_inline_size: CssPixels,
+}
+
+const _: () = assert!(size_of::<TrailingWhitespace>() == 12);
+
+/// A count of UTF-16 code units, which fits in a u32 as the length of the text it counts in does.
+pub(crate) fn code_units_u32(length_in_code_units: usize) -> u32 {
+    u32::try_from(length_in_code_units).expect("UTF-16 text lengths fit in a u32")
 }
 
 impl std::ops::AddAssign for TrailingWhitespace {
@@ -93,6 +105,7 @@ pub(crate) struct LineBoxFragmentData {
     pub(crate) has_soft_wrap_opportunity_after: bool,
     /// Shaping boundaries and internal soft wraps needed to shorten text for a standard block ellipsis.
     pub(crate) block_ellipsis_text: Option<Box<BlockEllipsisText>>,
+    pub(super) is_ruby_annotation: bool,
     pub(crate) is_fully_truncated: bool,
     /// Whether the fragment is fully truncated because a text-overflow ellipsis took its place. Such a fragment only
     /// paints nothing: It's still on its line, so it still counts toward the line's height and baseline.
@@ -189,6 +202,7 @@ impl LineBoxFragmentData {
             has_text_overflow_ellipsis: false,
             has_soft_wrap_opportunity_after: false,
             block_ellipsis_text: None,
+            is_ruby_annotation: false,
             is_fully_truncated: false,
             is_hidden_by_text_overflow: false,
             trailing_whitespace: TrailingWhitespace::default(),
@@ -232,18 +246,18 @@ impl LineBoxFragmentData {
             .text()
             .iter()
             .rev()
-            .take(whitespace.length_in_code_units)
+            .take(whitespace.length_in_code_units as usize)
             .take_while(|&&unit| is_ascii_space(unit))
             .count();
         TrailingWhitespace {
-            length_in_code_units,
+            length_in_code_units: length_in_code_units as u32,
             inline_size: whitespace.ascii_inline_size,
             ascii_inline_size: whitespace.ascii_inline_size,
         }
     }
 
     pub(super) fn remove_trailing_whitespace(&mut self, whitespace: TrailingWhitespace) {
-        self.length_in_code_units -= whitespace.length_in_code_units;
+        self.length_in_code_units -= whitespace.length_in_code_units as usize;
         self.inline_length -= whitespace.inline_size;
         if whitespace.length_in_code_units > 0 {
             self.remove_glyphs_from(self.length_in_code_units);
@@ -315,11 +329,13 @@ impl LineBoxFragmentData {
                 word_spacing,
                 text_chunker::joining_context(full_text, start..run_end),
                 glyphs.is_upright,
+                glyphs.language,
             );
             let inline_size = CssPixels::nearest_value_for_f32(shape.width());
             let run = ItemGlyphRun {
                 glyphs: std::borrow::Cow::Borrowed(shape.glyphs()),
                 font: &glyphs.font,
+                language: glyphs.language,
                 text_type,
                 width: shape.width(),
                 is_upright: glyphs.is_upright,
@@ -347,6 +363,12 @@ impl LineBoxFragmentData {
     /// displaced doesn't, but content that a text-overflow ellipsis hides does.
     pub(crate) fn takes_part_in_line_alignment(&self) -> bool {
         !self.is_fully_truncated || self.is_hidden_by_text_overflow
+    }
+
+    /// Whether line alignment places the fragment on its line: The box of an atomic inline that a block overflow
+    /// ellipsis displaced is hidden but stays where its line puts it, even though it doesn't count toward the line.
+    pub(crate) fn is_placed_by_line_alignment(&self) -> bool {
+        self.takes_part_in_line_alignment() || self.is_atomic_inline
     }
 
     pub(crate) fn ends_in_whitespace(&self) -> bool {

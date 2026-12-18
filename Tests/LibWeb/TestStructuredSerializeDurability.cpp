@@ -18,9 +18,7 @@
 #include <LibWeb/Geometry/DOMRect.h>
 #include <LibWeb/Geometry/DOMRectReadOnly.h>
 #include <LibWeb/HTML/ImageBitmap.h>
-#include <LibWeb/HTML/ImageData.h>
 #include <LibWeb/WebIDL/DOMException.h>
-#include <LibWeb/WebIDL/QuotaExceededError.h>
 
 using Web::Crypto::HandleTag;
 using Web::Crypto::KeyAlgorithmTag;
@@ -493,13 +491,12 @@ TEST_CASE(webidl_serializables_round_trip)
         append_little_endian_double(body, 100.0);
         body.append(1); // requested present
         append_little_endian_double(body, 200.0);
-        auto& error = unwrap_wrappable<Web::WebIDL::QuotaExceededError>(MUST(storage_deserialize(serializable_storage_record("QuotaExceededError"sv, 1, body))));
-        EXPECT(error.name() == "QuotaExceededError"sv);
-        EXPECT(error.message() == "over"sv);
-        EXPECT(error.quota().has_value());
-        EXPECT_EQ(error.quota().value(), 100.0);
-        EXPECT(error.requested().has_value());
-        EXPECT_EQ(error.requested().value(), 200.0);
+        auto error = MUST(storage_deserialize(serializable_storage_record("QuotaExceededError"sv, 1, body)));
+        EXPECT(error.boolean("error => error instanceof QuotaExceededError"sv));
+        EXPECT_EQ(string_property(error, "name"sv), "QuotaExceededError"_utf16);
+        EXPECT_EQ(string_property(error, "message"sv), "over"_utf16);
+        EXPECT_EQ(number_property(error, "quota"sv), 100.0);
+        EXPECT_EQ(number_property(error, "requested"sv), 200.0);
     }
 }
 
@@ -507,10 +504,8 @@ TEST_CASE(image_serializables_round_trip)
 {
     {
         Array<u8, 4> pixels { 1, 2, 3, 4 };
-        auto& image = unwrap_wrappable<Web::HTML::ImageData>(MUST(storage_deserialize(frozen_image_data_record({ pixels.data(), pixels.size() }, 1, 1, "srgb"sv))));
-        EXPECT_EQ(image.width(), 1u);
-        EXPECT_EQ(image.height(), 1u);
-        EXPECT(image.pixels() != nullptr);
+        auto image = MUST(principal_storage_deserialize(frozen_image_data_record({ pixels.data(), pixels.size() }, 1, 1, "srgb"sv)));
+        EXPECT(image.boolean("v => v instanceof ImageData && v.width === 1 && v.height === 1 && v.data.join() === '1,2,3,4'"sv));
     }
 
     {
@@ -543,19 +538,18 @@ TEST_CASE(image_data_over_a_shrunk_resizable_buffer_has_no_pixels)
     append_storage_signed_leb128(body, 2);
     append_storage_signed_leb128(body, 1);
     append_storage_string(body, "srgb"sv);
-    auto value = MUST(storage_deserialize(serializable_storage_record("ImageData"sv, 1, body)));
-    auto& image = unwrap_wrappable<Web::HTML::ImageData>(value);
-    EXPECT(image.pixels() != nullptr);
-    EXPECT(!image.bitmap().is_error());
+    auto value = MUST(principal_storage_deserialize(serializable_storage_record("ImageData"sv, 1, body)));
+    // NB: putImageData() throws an "InvalidStateError" DOMException for an ImageData whose pixels it cannot read.
+    constexpr auto pixels_cannot_be_read = "v => { try { new OffscreenCanvas(2, 1).getContext('2d').putImageData(v, 0, 0); return false; } catch (error) { return error.name === 'InvalidStateError'; } }"sv;
+    EXPECT(!value.boolean(pixels_cannot_be_read));
 
     EXPECT(value.boolean("v => v.data.buffer.resizable"sv));
     (void)value.apply("v => v.data.buffer.resize(4)"sv);
 
     // The data no longer has room for the pixels, so they are not read: putImageData() and createImageBitmap() see
     // no pixels, and WebGL uploads none.
-    EXPECT(!image.is_detached());
-    EXPECT_EQ(image.pixels(), nullptr);
-    EXPECT(image.bitmap().is_error());
+    EXPECT(!value.boolean("v => v.data.buffer.detached"sv));
+    EXPECT(value.boolean(pixels_cannot_be_read));
 }
 
 TEST_CASE(crypto_key_algorithm_variants_decode_from_frozen_bytes)
@@ -586,6 +580,37 @@ TEST_CASE(crypto_key_with_an_ml_dsa_seed_that_does_not_match_its_public_key_is_a
     auto key = mldsa_44_key();
     auto other_key = mldsa_44_key(0xff);
     auto record = crypto_key_full_record("private"sv, "sign"sv, alg_key_algorithm("ML-DSA-44"sv), handle_triple_buffer(6, key.seed, other_key.public_key, key.expanded_key));
+    auto result = principal_storage_deserialize(record);
+    EXPECT(result.is_error());
+    if (result.is_error())
+        EXPECT_EQ(unwrap_wrappable<Web::WebIDL::DOMException>(result.error()).name(), "DataCloneError"_utf16);
+}
+
+TEST_CASE(crypto_key_with_a_hybrid_kem_seed_that_does_not_match_its_public_key_is_a_data_clone_error)
+{
+    auto key = mlkem768_x25519_key();
+    key.seed[0] ^= 1;
+    auto record = crypto_key_full_record("private"sv, "decapsulateKey"sv, alg_key_algorithm("MLKEM768-X25519"sv), handle_double_buffer(12, key.seed, key.public_key));
+    auto result = principal_storage_deserialize(record);
+    EXPECT(result.is_error());
+    if (result.is_error())
+        EXPECT_EQ(unwrap_wrappable<Web::WebIDL::DOMException>(result.error()).name(), "DataCloneError"_utf16);
+}
+
+TEST_CASE(crypto_key_with_a_hybrid_kem_handle_of_another_algorithm_is_a_data_clone_error)
+{
+    auto key = mlkem768_x25519_key();
+    auto record = crypto_key_full_record("public"sv, "encapsulateKey"sv, alg_key_algorithm("MLKEM768-P256"sv), handle_single_buffer(11, key.public_key));
+    auto result = principal_storage_deserialize(record);
+    EXPECT(result.is_error());
+    if (result.is_error())
+        EXPECT_EQ(unwrap_wrappable<Web::WebIDL::DOMException>(result.error()).name(), "DataCloneError"_utf16);
+}
+
+TEST_CASE(crypto_key_with_a_hybrid_kem_public_handle_and_a_private_type_is_a_data_clone_error)
+{
+    auto key = mlkem768_x25519_key();
+    auto record = crypto_key_full_record("private"sv, "decapsulateKey"sv, alg_key_algorithm("MLKEM768-X25519"sv), handle_single_buffer(11, key.public_key));
     auto result = principal_storage_deserialize(record);
     EXPECT(result.is_error());
     if (result.is_error())

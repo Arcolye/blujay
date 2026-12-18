@@ -171,7 +171,8 @@ static CSSPixelPoint get_parent_offset(HTML::BrowsingContext const& browsing_con
             return offset;
 
         // 6. Let containerRect be the result of calling getBoundingClientRect() of containerElement.
-        auto container_rect = container_element->get_bounding_client_rect();
+        CSSPixelRect container_rect;
+        DOM::RustFFI::rust_dom_element_bounding_client_rect(container_element.ptr(), &container_rect);
 
         CSSPixels border_left_width = 0;
         CSSPixels border_top_width = 0;
@@ -1559,7 +1560,9 @@ public:
         GC::RootVector<GC::Ref<WebIDL::Promise>> scroll_promises;
         for (auto& navigable : HTML::all_local_navigables()) {
             if (&navigable.page() == &m_browsing_context->page() && !navigable.has_been_destroyed())
-                navigable.wait_for_wheel_scrolls(scroll_promises);
+                HTML::web_navigable_scrolling_wait_for_wheel_scrolls(navigable.scrolling(), &scroll_promises, [](void* receiver, WebIDL::Promise* promise) {
+                    static_cast<GC::RootVector<GC::Ref<WebIDL::Promise>>*>(receiver)->append(*promise);
+                });
         }
         if (scroll_promises.is_empty()) {
             queue_next_tick->function()();

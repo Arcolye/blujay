@@ -274,6 +274,7 @@ struct ExtensionTab {
     // Empty if the tab has no favicon.
     ByteString favicon_url;
     bool is_private { false };
+    ByteString cookie_store_id;
 };
 
 // Which parts of a tab changed, for tabs.onUpdated.
@@ -470,7 +471,7 @@ public:
     // to a set() comes with the cookie that the jar kept, as JSON, or the empty string if it refused it.
     // The cookies are those of the jars, and the tabs those of the default store and, if the private store is open,
     // those of that one. See cookies::Stores.
-    ExtensionCookiesAnswer handle_cookies_request(StringView function_name, StringView arguments_json, StringView cookies_json, ReadonlySpan<u64> tab_ids, Optional<ReadonlySpan<u64>> private_tab_ids, IsPrivate caller) const;
+    ExtensionCookiesAnswer handle_cookies_request(StringView function_name, StringView arguments_json, StringView cookies_json, ReadonlySpan<u64> tab_ids, Optional<ReadonlySpan<u64>> private_tab_ids, StringView extra_stores_json, StringView caller_store_id, IsPrivate caller) const;
     ExtensionAPIAnswer cookies_set_result(StringView cookie_json, StringView stored_cookie_json) const;
     // `exists` says whether the file at the path is still there.
     ExtensionDownloadsAnswer handle_downloads_request(StringView function_name, StringView arguments_json, Function<bool(StringView path)> const& exists) const;

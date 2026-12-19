@@ -2162,6 +2162,10 @@ NonnullRefPtr<BrowsingSession> Application::session_for_new_view(IsPrivate is_pr
 
         if (!session->cookie_jar)
             session->cookie_jar = CookieJar::create();
+        auto store_id = ExtensionCookies::cookie_store_id(*session);
+        session->cookie_jar->set_on_cookie_change([store_id = move(store_id)](HTTP::Cookie::Cookie const& cookie, CookieChange change) {
+            ExtensionCookies::cookie_did_change(cookie, change, IsPrivate::No, store_id);
+        });
         if (!session->hsts_store)
             session->hsts_store = HSTSStore::create();
         if (!session->storage_jar)
@@ -2195,6 +2199,11 @@ NonnullRefPtr<BrowsingSession> Application::session_for_new_view(IsPrivate is_pr
             return **existing;
         keyed_sessions.remove_all_matching([](auto const&, auto const& weak_session) { return weak_session.is_null(); });
         auto session = create_private_session();
+        session->set_storage_key(*session_key);
+        auto store_id = ExtensionCookies::cookie_store_id(*session);
+        session->cookie_jar->set_on_cookie_change([store_id = move(store_id)](HTTP::Cookie::Cookie const& cookie, CookieChange change) {
+            ExtensionCookies::cookie_did_change(cookie, change, IsPrivate::Yes, store_id);
+        });
         keyed_sessions.set(*session_key, session);
         return session;
     }
@@ -2477,10 +2486,47 @@ void Application::delete_isolated_session_storage(String const& session_key)
     (void)FileSystem::remove(container_cache_directory(session_key), FileSystem::RecursionMode::Allowed);
 }
 
+RefPtr<BrowsingSession> Application::any_private_session_if_open()
+{
+    auto& app = the();
+    if (auto session = app.m_private_session.strong_ref())
+        return session;
+    for (auto const& [_, weak_session] : app.m_private_sessions_by_key) {
+        if (auto session = weak_session.strong_ref())
+            return session;
+    }
+    return nullptr;
+}
+
+Vector<NonnullRefPtr<BrowsingSession>> Application::active_browsing_sessions()
+{
+    auto& app = the();
+    Vector<NonnullRefPtr<BrowsingSession>> sessions;
+    if (app.m_default_session)
+        sessions.append(*app.m_default_session);
+    for (auto const& [_, weak_session] : app.m_isolated_sessions_by_key) {
+        if (auto session = weak_session.strong_ref())
+            sessions.append(session.release_nonnull());
+    }
+    if (auto private_session = app.m_private_session.strong_ref())
+        sessions.append(private_session.release_nonnull());
+    for (auto const& [_, weak_session] : app.m_private_sessions_by_key) {
+        if (auto session = weak_session.strong_ref())
+            sessions.append(session.release_nonnull());
+    }
+    return sessions;
+}
+
 bool Application::another_private_session_is_current(BrowsingSession const& session) const
 {
     auto const* current = m_private_session.ptr();
-    return current && current != &session;
+    if (current && current != &session)
+        return true;
+    for (auto const& [_, weak_session] : m_private_sessions_by_key) {
+        if (auto const* other = weak_session.ptr(); other && other != &session)
+            return true;
+    }
+    return false;
 }
 
 Web::CompositorContextId Application::allocate_compositor_context_id()

@@ -701,9 +701,11 @@ void BlujayHistoryTrail::appearance_changed()
 
 void BlujayHistoryTrail::apply_theme()
 {
+    bool is_private = m_window.is_private() == WebView::IsPrivate::Yes
+        || (m_window.current_tab() && m_window.current_tab()->is_private() == WebView::IsPrivate::Yes);
     auto updated = resolve_blujay_overlay_colors(
         m_window,
-        m_window.is_private() == WebView::IsPrivate::Yes,
+        is_private,
         Application::settings().appearance(),
         BlujayOmarchyThemeWatcher::the().colors());
     if (updated == m_colors)

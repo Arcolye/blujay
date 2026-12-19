@@ -25,6 +25,7 @@
 #include <LibWebView/ExtensionActions.h>
 #include <LibWebView/ExtensionBackgroundPage.h>
 #include <LibWebView/ExtensionContentScripts.h>
+#include <LibWebView/ExtensionCookies.h>
 #include <LibWebView/ExtensionPorts.h>
 #include <LibWebView/ExtensionRegistry.h>
 #include <LibWebView/ExtensionTabs.h>
@@ -255,6 +256,7 @@ static ExtensionTab tab_of(ViewImplementation const& view, FFI::FfiPlacement pla
         .title = move(state.title),
         .favicon_url = move(state.favicon_url),
         .is_private = view.is_private() == IsPrivate::Yes,
+        .cookie_store_id = ExtensionCookies::cookie_store_id(view.is_private(), view.session_key()).to_byte_string(),
     };
 }
 
@@ -1233,6 +1235,16 @@ Vector<u64> tab_ids(IsPrivate is_private)
             ids.append(placed.view->view_id());
     }
     return ids;
+}
+
+HashMap<String, Vector<u64>> tab_ids_by_cookie_store()
+{
+    HashMap<String, Vector<u64>> by_store;
+    for (auto const& placed : placed_tab_views()) {
+        auto store_id = ExtensionCookies::cookie_store_id(placed.view->is_private(), placed.view->session_key());
+        by_store.ensure(move(store_id)).append(placed.view->view_id());
+    }
+    return by_store;
 }
 
 ErrorOr<void, String> open_options_page(Extension const& extension, Optional<ViewImplementation&> opener, Function<void()> on_open)

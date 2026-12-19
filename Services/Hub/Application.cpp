@@ -343,13 +343,19 @@ Optional<WebView::ViewImplementation&> Application::open_blank_new_tab(Web::HTML
 
     // NB: A tab opened for a page starts out like that page's view, with its privacy, whichever view is active by now.
     View::InitialState initial_state;
-    if (related_view)
+    if (related_view) {
         initial_state = static_cast<View const&>(*related_view).initial_state_for_related_view();
-    else if (auto active_view = active_web_view(); active_view.has_value())
+    } else if (auto active_view = active_web_view(); active_view.has_value()) {
         initial_state = static_cast<View&>(*active_view).initial_state_for_related_view();
+        // An unrelated tab (such as one opened from an extension background page) must not inherit a container or
+        // per-folder private session key from whichever tab happens to be active.
+        initial_state.session_key = {};
+    }
     // NB: The UI puts a tab that is not private in a window that is not private, opening one if it has to.
-    if (may_be_private == MayBePrivate::No)
+    if (may_be_private == MayBePrivate::No && initial_state.is_private == WebView::IsPrivate::Yes) {
         initial_state.is_private = WebView::IsPrivate::No;
+        initial_state.session_key = {};
+    }
     auto* view = const_cast<Application&>(*this).create_view_for_new_tab(move(initial_state));
     if (!view)
         return {};
@@ -716,6 +722,8 @@ OwnPtr<WebView::ExtensionSidebar> Application::create_extension_sidebar(WebView:
     if (!key.has_value())
         return {};
     auto initial_state = static_cast<View&>(tab).initial_state_for_related_view();
+    // Extension sidebars share storage with their extension's session, not an isolated container.
+    initial_state.session_key = {};
     initial_state.page_host_id = {};
     initial_state.is_tab = false;
     initial_state.extension_sidebar_window = window_id;
@@ -733,6 +741,8 @@ OwnPtr<WebView::ExtensionPopup> Application::create_extension_popup(WebView::Vie
 
     auto& owner = static_cast<View&>(owner_view);
     auto initial_state = owner.initial_state_for_related_view();
+    // Extension popups share storage with their extension's session, not an isolated container.
+    initial_state.session_key = {};
     initial_state.owner_view_id = owner.view_id();
     initial_state.page_host_id = {};
     initial_state.is_tab = false;

@@ -209,7 +209,7 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 
 ### 2.10 Floating History Trail HUD & Forked-Tab Back-to-Close
 - **Visual Trail (`UI/Qt/BlujayHistoryTrail.{h,cpp}`):**
-  - Displays a floating pill/node strip over the page showing the current tab's back/forward session history nodes (favicon or monogram + title/host), windowed smoothly around the current position (`compute_trail_window`).
+  - Displays a floating pill/node strip over the page showing the current tab's back/forward session history nodes (favicon or monogram + title/host), windowed smoothly around the current position (`compute_trail_window`). `apply_theme()` checks the current tab's `is_private()` state so the HUD switches to the dark-violet Private palette on Private tabs/folders inside regular Blujay windows.
 - **Deferred Keyboard Navigation (`Ctrl+←`/`→` on Linux, `⌘+←`/`→` on macOS):**
   - Holding the modifier and tapping `←` / `→` moves the selection along the HUD **without** navigating the page yet; releasing the modifier commits the jump directly to the chosen node (and hides the HUD). No timer is used while the modifier is held.
 - **Transient HUD for Non-Keyboard Controls:**
@@ -278,7 +278,7 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 
 ---
 
-### 2.15 Web Extensions in the Chromeless Overlay
+### 2.15 Web Extensions in the Chromeless Overlay & Multi-Session Isolation
 - **Overlay Footer Extensions Bar (`UI/Qt/BlujayOverlay.{h,cpp}`, `UI/Qt/BlujayOverlayMenus.cpp`):**
   - Pinned extension action icons (with badge overlays and per-tab enabled/Private state, showing `"… (off in Private tabs)"` when blocked) and a puzzle overflow button sit in the overlay footer alongside compact `30×30` icon buttons (`History`, `Downloads`, `Manage Shelf`, `Settings`), keeping the top address bar full-width.
   - Clicking the puzzle button opens `about:extensions` directly when no extensions are loaded, or opens an upward-anchored menu (`show_extensions_menu()`) with unpinned actions, sidebar toggles (`Toggle <Name> Sidebar`), a `Pin to Overlay` submenu, and `Manage Extensions`.
@@ -287,8 +287,19 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
   - `HubConnection::extension_actions_changed()` syncs `overlay->update_extension_actions()` across windows, and `HubConnection::extension_popup_open()` routes popups to `BlujayOverlay::open_extension_popup()` instead of the hidden toolbar.
   - When the overlay is open, `ExtensionPopover` anchors upward above the clicked footer icon (`move_popover_above` / `room_for_popover_above`), tracks window resizes, and suppresses `BlujayOverlay::eventFilter` focus reclaim while open (reclaiming overlay focus on dismiss, or closing the overlay in `refresh_after_tab_change()` if the popup opens/activates another tab). When triggered with the overlay closed, the popover anchors below the window's top-right corner (`move_popover_below`).
   - Opening an extension sidebar (`HubConnection::extension_sidebar_open`, `extension_sidebar_visibility(true)`, or sidebar action click), launching an extension install dialog (`UI/Qt/ExtensionInstall.cpp` `dialog_parent()`), or triggering `m_open_extensions_action` (`UI/Qt/ApplicationActions.cpp`) automatically closes the active overlay.
+- **Extension Session Isolation & Per-Tab Privacy:**
+  - `Services/Hub/Application.cpp` clears `initial_state.session_key` in `create_extension_popup()`, `create_extension_sidebar()`, and unrelated or private-downgraded `open_blank_new_tab()` calls so extension popups, sidebars, and background-opened tabs use the extension's normal/private session rather than leaking into whichever Isolated/Private container happens to be active.
+  - `ExtensionSidePanel` derives `is_private` from `window.current_tab()` (falling back to `window.is_private()`).
+  - `UI/Qt/Application.cpp` checks per-tab `tab.is_private()` in `private_move_error()` and `do_window_request()` (allowing private tabs to move into regular Blujay windows hosting `blujay_overlay()`, while still blocking non-private tabs from moving into dedicated private windows), and `window_for_new_tab()` falls back to an active Blujay window when opening a private tab with no legacy private window open.
+  - `ExtensionDownloads.cpp` routes private downloads through `page.client().session()` or `Application::any_private_session_if_open()`.
+- **Multi-Store `browser.cookies` & `browser.tabs` Across Isolated and Private Folders:**
+  - `Application::active_browsing_sessions()` enumerates default, Isolated, singleton private, and keyed private sessions (`Application::another_private_session_is_current()` also inspects `m_private_sessions_by_key`); keyed Private sessions record `storage_key`, and both Isolated and keyed Private `CookieJar`s forward changes to `ExtensionCookies::cookie_did_change(..., store_id)`.
+  - `ExtensionCookies::cookie_store_id()` maps each `BrowsingSession` to its WebExtension store ID: `"firefox-default"` (Normal), `"firefox-private"` (singleton private), `"firefox-container-<session_key>"` (Isolated), and `"firefox-private-<session_key>"` (keyed Private).
+  - `ExtensionCookies::handle_request()` and Rust `web_extensions/cookies.rs` (`ExtraStore`, `Stores::extra_stores`, `caller_store_id`) isolate `cookies.get`/`getAll`/`set`/`remove`/`getAllCookieStores` and `cookies.onChanged` across all active stores, gating every private store (`firefox-private` and `firefox-private-*`) on `private_browsing_allowed`.
+  - `ExtensionTabs` exposes per-tab `cookieStoreId` (`tab_ids_by_cookie_store()`), and Rust `web_extensions/tabs.rs` supports filtering `tabs.query({ cookieStoreId })` across default, container, and keyed private stores.
+- **`about:extensions` Copy (`Base/res/ladybird/about-pages/extensions.html`):** Updated `"private windows"` wording to `"private tabs and folders"` (`"Run in private tabs and folders"`) and restart status strings to `"Blujay"`.
 
-**Key files:** `UI/Qt/BlujayOverlay.{h,cpp}`, `UI/Qt/BlujayOverlayMenus.cpp`, `UI/Qt/HubConnection.cpp`, `UI/Qt/ExtensionInstall.cpp`, `UI/Qt/ApplicationActions.cpp`.
+**Key files:** `UI/Qt/BlujayOverlay.{h,cpp}`, `UI/Qt/BlujayOverlayMenus.cpp`, `UI/Qt/HubConnection.cpp`, `UI/Qt/ExtensionInstall.cpp`, `UI/Qt/ExtensionSidePanel.cpp`, `UI/Qt/Application.cpp`, `UI/Qt/ApplicationActions.cpp`, `Services/Hub/Application.cpp`, `Libraries/LibWebView/{Application,Extension,ExtensionCookies,ExtensionTabs,ExtensionDownloads}.{h,cpp}`, `Libraries/LibWebView/Rust/src/web_extensions/{cookies,ffi,tabs}.rs`, `Base/res/ladybird/about-pages/extensions.html`.
 
 ---
 
@@ -300,20 +311,21 @@ Most of Blujay lives in self-contained `UI/Qt/Blujay*` files, keeping upstream d
 | Upstream Area | What Blujay Hooks Into (Must Preserve) |
 | :--- | :--- |
 | `Libraries/LibWebView/BrowsingSession.{h,cpp}` | `m_storage_key`, `cache_directory`, and `database` declared *before* store `OwnPtr`s |
-| `Libraries/LibWebView/Application.{h,cpp}` | `session_for_new_view(IsPrivate, Optional<String> const& session_key)`, `open_page_for_new_tab(BrowsingSession&)` (spare process only for `m_default_session`), `clear_session_site_data`, `delete_isolated_session_storage`, container DB creation & expiry iteration, skipping `about:welcome` on first run, and unscaled `1.0` default zoom for test/headless/WebDriver |
+| `Libraries/LibWebView/Application.{h,cpp}` | `session_for_new_view(IsPrivate, Optional<String> const& session_key)` (setting `storage_key` on keyed Private sessions and wiring `CookieJar` change callbacks to `ExtensionCookies::cookie_did_change`), `active_browsing_sessions()`, `any_private_session_if_open()`, `another_private_session_is_current()` checking `m_private_sessions_by_key`, `open_page_for_new_tab(BrowsingSession&)` (spare process only for `m_default_session`), `clear_session_site_data`, `delete_isolated_session_storage`, container DB creation & expiry iteration, skipping `about:welcome` on first run, and unscaled `1.0` default zoom for test/headless/WebDriver |
 | `Libraries/LibWebView/ViewImplementation.{h,cpp}` | `m_session_key` stored and passed to `session_for_new_view`; `initialize_tab` calls `open_page_for_new_tab(*m_session)` and aligns `m_session` with `page().client().session()`; `reset_zoom()` resets to `default_zoom_level_factor` |
 | `Libraries/LibWebView/RequestServerManager.{h,cpp}` | `cache_path_for_site` mixes `session.storage_key()` into HMAC; `clear_cache_for_session`; `retire_all_for_session`; `client_disconnected` retires idle non-default `RequestServerInstance`s |
 | `Libraries/LibWebView/{CookieJar,WorkerAgentManager,CanonicalNavigable,CanonicalTraversable,WebContentPage,WebWorkerClient}.*` | Session isolation by `BrowsingSession` pointer / `id()` rather than `IsPrivate` boolean |
 | `Libraries/LibWebView/ApplyHistoryStep.h` & `CanonicalTraversable.cpp` | `has_begun_applying_continuations()` preventing mid-continuation history traversal superseding |
 | `Libraries/LibWebView/Settings.{h,cpp}` | `m_restore_previous_session = true` default; `ContentSettings::default_zoom_level_factor = 1.1`; `complete_first_run()` calling `on_persist` |
-| `Services/Hub/{HubServer.ipc,HubClient.ipc,ConnectionFromUI.*,View.*}` | `session_key` in `CreateViewRequest` / `View::InitialState`; `clear_session_site_data` & `delete_isolated_session_storage` IPCs; `is_interactive` in context menu IPC |
+| `Libraries/LibWebView/{Extension,ExtensionCookies,ExtensionTabs,ExtensionDownloads}.*` & `Libraries/LibWebView/Rust/src/web_extensions/{cookies,ffi,tabs}.rs` | Multi-store `cookie_store_id` (`firefox-container-*`, `firefox-private-*`), `ExtraStore` cookie routing & private-store gating, per-tab `cookieStoreId` + `tabs.query({ cookieStoreId })`, and keyed private session lookup in `ExtensionDownloads` |
+| `Services/Hub/{HubServer.ipc,HubClient.ipc,ConnectionFromUI.*,View.*}` & `Services/Hub/Application.cpp` | `session_key` in `CreateViewRequest` / `View::InitialState`; `clear_session_site_data` & `delete_isolated_session_storage` IPCs; `is_interactive` in context menu IPC; clearing `initial_state.session_key` in `create_extension_popup()`, `create_extension_sidebar()`, and unrelated/downgraded `open_blank_new_tab()` |
 | `Services/WebContent/{PageClient.cpp,WebContentClient.ipc}` | `is_interactive_context_menu_target()` for right-click dead-space overlay toggle |
 | `Libraries/LibGfx/VulkanImage.{h,cpp}`, `UI/Qt/WebContentViewLinux.cpp` & `UI/Qt/PageHostLinux.cpp` | `read_linux_dmabuf_into_scaled_bitmap()` and `FloatingSurfaceCoverage::OpaqueFullView` skipping full-res readbacks/repaints under the overlay |
 | `UI/Qt/WebContentView.{h,cpp}` | `session_key` in `WebContentViewInitialState`; `recent_click_position()`; `FloatingSurfaceCoverage`; `scaled_visible_snapshot()`; `frame_presented()` signal |
 | `UI/Qt/MacWindow.{h,mm}` | `AppKitViewBackdropBlur`, `set_appkit_window_controls_visible`, `set_appkit_command_tap_handler`, `set_appkit_control_tab_handler` |
 | `UI/Qt/BrowserWindow.{h,cpp}` & `UI/Qt/Tab.{h,cpp}` | Hidden tab strip (`set_tab_bar_visible(false)`); `m_blujay_overlay` & `m_blujay_history_trail` wiring; per-tab `m_is_private` & `m_session_key` inheritance/restore; `transfer_tab_to_viewport()`, `adopt_tab(..., ActivateTab)`, `close_tab` hidden-Desk fallback, `closeEvent` viewport tab migration |
-| `UI/Qt/Application.{h,cpp}` & `UI/Qt/ApplicationActions.cpp` | `is_quitting()`, `open_new_window` opening overlay in `Mode::NewTab`, `New Private Folder` replacing `New Private Window`, overlay close on global actions (including `m_open_extensions_action`), `Ctrl+Shift+C` copy URL, `about:shortcuts` route |
-| `UI/Qt/HubConnection.cpp` & `UI/Qt/ExtensionInstall.cpp` | `extension_actions_changed()` syncing `overlay->update_extension_actions()`; `extension_popup_open()` routing to `overlay->open_extension_popup()`; closing active overlay on `extension_sidebar_open`, `extension_sidebar_visibility(true)`, and `dialog_parent()` |
+| `UI/Qt/Application.{h,cpp}` & `UI/Qt/ApplicationActions.cpp` | `is_quitting()`, `open_new_window` opening overlay in `Mode::NewTab`, `New Private Folder` replacing `New Private Window`, overlay close on global actions (including `m_open_extensions_action`), per-tab `private_move_error()` / `do_window_request()` & `window_for_new_tab()` Blujay fallback for private tabs, `Ctrl+Shift+C` copy URL, `about:shortcuts` route |
+| `UI/Qt/HubConnection.cpp`, `UI/Qt/ExtensionInstall.cpp`, `UI/Qt/ExtensionSidePanel.cpp` & `Base/res/ladybird/about-pages/extensions.html` | `extension_actions_changed()` syncing `overlay->update_extension_actions()`; `extension_popup_open()` routing to `overlay->open_extension_popup()`; closing active overlay on `extension_sidebar_open`, `extension_sidebar_visibility(true)`, and `dialog_parent()`; `ExtensionSidePanel` deriving `is_private` from `window.current_tab()`; `extensions.html` copy (`private tabs and folders` / `Blujay`) |
 | `UI/Qt/Theme.{h,cpp}` & `UI/Qt/RemoteView.{h,cpp}` | Per-tab `m_session_key` plumbing; `Theme::neutral_palette` / accent helpers for overlay |
 
 ### 3.2 Explicitly Removed / Rejected Features (Do Not Re-Introduce)
@@ -335,9 +347,11 @@ QT_QPA_PLATFORM=offscreen Build/release/bin/TestUIQt "*blujay*"
 QT_QPA_PLATFORM=offscreen Build/release/bin/TestUIQt "*private*"
 Build/release/bin/TestLibWebView "*isolated_and_keyed_private*"
 Build/release/bin/TestLibWebView "*browser_history_traversal*"
+cargo test --manifest-path Libraries/LibWebView/Rust/Cargo.toml web_extensions
 ```
 And manually sanity-check:
 1. Modifier tap (`Ctrl` / `⌘`) and dead-space right-click open/close the overlay with blurred backdrop and responsive single-key commands (including after alt-tabbing back to Blujay).
 2. `G` → Isolated folder → sign in → save to Shelf → close Desk folder → reopen from Shelf stays logged in; two separate Isolated bookmarks of the same site maintain separate logins.
 3. `Ctrl+N` opens a second viewport onto the same Desk; solid vs. dotted left bar distinguishes this window vs. another window; closing a non-last window preserves all its tabs on the shared Desk.
 4. `Ctrl+←`/`→` (or `⌘+←`/`→`) shows the History Trail HUD with deferred commit and `"Close tab?"` gate on forked child tabs.
+5. Pinned extension icons and the puzzle overflow button work from the overlay footer (upward-anchored popups, sidebars closing the overlay), and extension cookie/tab APIs keep Isolated and Private folders in separate `cookieStoreId` stores.

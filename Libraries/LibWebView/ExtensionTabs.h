@@ -7,6 +7,7 @@
 #pragma once
 
 #include <AK/Function.h>
+#include <AK/HashMap.h>
 #include <AK/Optional.h>
 #include <AK/String.h>
 #include <AK/StringView.h>
@@ -114,6 +115,8 @@ bool is_tab_of(Extension const&, ViewImplementation const&);
 
 // The tabs of the sessions that are as private as given.
 Vector<u64> tab_ids(IsPrivate);
+// The tabs grouped by their browsing session's cookie store ID.
+HashMap<String, Vector<u64>> tab_ids_by_cookie_store();
 // The tabs that the extension sees.
 WEBVIEW_API Vector<u64> tab_ids_of(Extension const&);
 bool when_placed(WebContentPage&, ReadonlySpan<u64> tab_ids, Function<void()> callback);

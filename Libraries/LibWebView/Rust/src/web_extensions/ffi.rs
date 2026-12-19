@@ -1605,6 +1605,8 @@ pub unsafe extern "C" fn web_extensions_extension_cookies_request(
     has_private_store: bool,
     private_tab_ids: *const u64,
     private_tab_count: usize,
+    extra_stores_json: FfiBytes,
+    caller_store_id: FfiBytes,
     caller_is_private: bool,
     site_of: SiteOf,
     is_secure: IsSecureUrl,
@@ -1613,15 +1615,19 @@ pub unsafe extern "C" fn web_extensions_extension_cookies_request(
 ) {
     abort_on_panic(|| {
         // SAFETY: The caller lends the bytes and the IDs.
-        let (function, arguments_json, cookies_json, tab_ids, private_tab_ids) = unsafe {
-            (
-                function.to_string_lossy(),
-                arguments_json.to_string_lossy(),
-                cookies_json.to_string_lossy(),
-                ak::slice_from_raw_parts(tab_ids, tab_count),
-                ak::slice_from_raw_parts(private_tab_ids, private_tab_count),
-            )
-        };
+        let (function, arguments_json, cookies_json, tab_ids, private_tab_ids, extra_stores_json, caller_store_id) =
+            unsafe {
+                (
+                    function.to_string_lossy(),
+                    arguments_json.to_string_lossy(),
+                    cookies_json.to_string_lossy(),
+                    ak::slice_from_raw_parts(tab_ids, tab_count),
+                    ak::slice_from_raw_parts(private_tab_ids, private_tab_count),
+                    extra_stores_json.to_string_lossy(),
+                    caller_store_id.to_string_lossy(),
+                )
+            };
+        let extra_stores = cookies::ExtraStore::list_from_json(&extra_stores_json);
         let now = alarms::now();
         let outcome = match (
             &extension.cookies,
@@ -1638,6 +1644,8 @@ pub unsafe extern "C" fn web_extensions_extension_cookies_request(
                     tab_ids,
                     private_tab_ids: has_private_store.then_some(private_tab_ids),
                     caller_is_private,
+                    extra_stores: &extra_stores,
+                    caller_store_id: (!caller_store_id.is_empty()).then_some(caller_store_id.as_str()),
                 },
                 now,
                 &JarRules {
@@ -2963,6 +2971,8 @@ pub struct FfiTab {
     /// Empty if the tab has no favicon.
     pub fav_icon_url: FfiBytes,
     pub incognito: bool,
+    /// Empty to derive cookieStoreId from `incognito`.
+    pub cookie_store_id: FfiBytes,
 }
 
 /// The strings of a tab that the C++ side lends.
@@ -2970,6 +2980,7 @@ struct TabStrings {
     url: String,
     title: String,
     fav_icon_url: String,
+    cookie_store_id: String,
 }
 
 impl FfiTab {
@@ -2982,6 +2993,7 @@ impl FfiTab {
                 url: self.url.to_string_lossy(),
                 title: tabs::bounded_title(&self.title.to_string_lossy()).to_owned(),
                 fav_icon_url: self.fav_icon_url.to_string_lossy(),
+                cookie_store_id: self.cookie_store_id.to_string_lossy(),
             }
         }
     }
@@ -3005,6 +3017,7 @@ impl FfiTab {
             title: &strings.title,
             fav_icon_url: (!strings.fav_icon_url.is_empty()).then_some(strings.fav_icon_url.as_str()),
             incognito: self.incognito,
+            cookie_store_id: (!strings.cookie_store_id.is_empty()).then_some(strings.cookie_store_id.as_str()),
         }
     }
 }

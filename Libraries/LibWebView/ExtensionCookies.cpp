@@ -21,6 +21,24 @@
 
 namespace WebView::ExtensionCookies {
 
+static constexpr StringView DEFAULT_COOKIE_STORE_ID = "firefox-default"sv;
+static constexpr StringView PRIVATE_COOKIE_STORE_ID = "firefox-private"sv;
+
+String cookie_store_id(IsPrivate is_private, Optional<String> const& session_key)
+{
+    if (session_key.has_value() && !session_key->is_empty()) {
+        if (is_private == IsPrivate::Yes)
+            return MUST(String::formatted("firefox-private-{}", *session_key));
+        return MUST(String::formatted("firefox-container-{}", *session_key));
+    }
+    return is_private == IsPrivate::Yes ? MUST(String::from_utf8(PRIVATE_COOKIE_STORE_ID)) : MUST(String::from_utf8(DEFAULT_COOKIE_STORE_ID));
+}
+
+String cookie_store_id(BrowsingSession const& session)
+{
+    return cookie_store_id(session.is_private(), session.storage_key());
+}
+
 static StringView same_site_name(HTTP::Cookie::SameSite same_site)
 {
     switch (same_site) {
@@ -36,11 +54,12 @@ static StringView same_site_name(HTTP::Cookie::SameSite same_site)
     return "unspecified"sv;
 }
 
-// The cookie of the jar of a session that is as private as given, as cookies.rs reads it, see JarCookie::from_json().
-static JsonObject cookie_json(HTTP::Cookie::Cookie const& cookie, IsPrivate is_private)
+// The cookie of the jar of a session, as cookies.rs reads it, see JarCookie::from_json().
+static JsonObject cookie_json(HTTP::Cookie::Cookie const& cookie, IsPrivate is_private, StringView store_id)
 {
     JsonObject object;
     object.set("private"sv, is_private == IsPrivate::Yes);
+    object.set("storeId"sv, MUST(String::from_utf8(store_id)));
     object.set("name"sv, cookie.name);
     object.set("value"sv, cookie.value);
     object.set("domain"sv, cookie.domain);
@@ -59,7 +78,7 @@ static JsonObject cookie_json(HTTP::Cookie::Cookie const& cookie, IsPrivate is_p
 // The cookies of the jar that the call may find, as cookies.rs reads them, which picks from them: for details with a
 // URL, those that the host of the URL may get; else for details with a domain, those of the domain and its subdomains;
 // and of those, the ones with the name of the details, if they have one. set() and getAllCookieStores() find none.
-static void append_candidate_cookies(JsonArray& cookies, CookieJar& jar, IsPrivate is_private, StringView function_name, StringView arguments_json)
+static void append_candidate_cookies(JsonArray& cookies, CookieJar& jar, IsPrivate is_private, StringView store_id, StringView function_name, StringView arguments_json)
 {
     if (!function_name.is_one_of("get"sv, "getAll"sv, "remove"sv))
         return;
@@ -90,7 +109,7 @@ static void append_candidate_cookies(JsonArray& cookies, CookieJar& jar, IsPriva
             continue;
         if (domain.has_value() && !is_same_or_subdomain(cookie.domain, *domain))
             continue;
-        cookies.must_append(cookie_json(cookie, is_private));
+        cookies.must_append(cookie_json(cookie, is_private, store_id));
     }
 }
 
@@ -148,27 +167,67 @@ void handle_request(WebContentPage& page, Extension const& extension, Web::HTML:
         else
             page.async_deliver_extension_api_response(document_id, {}, request_id, move(answer.value), {});
     };
-    // NB: The private store is open to an extension that runs in private windows, while there is a private session.
-    auto& jar = *Application::default_session().cookie_jar;
-    auto private_session = extension.may_run_in(IsPrivate::Yes) ? Application::private_session_if_open() : nullptr;
-    auto jar_of = [&](StringView cookie_json) -> CookieJar* {
-        auto parsed = JsonValue::from_string(cookie_json);
-        auto is_private = !parsed.is_error() && parsed.value().is_object() && parsed.value().as_object().get_bool("private"sv).value_or(false);
-        if (!is_private)
-            return &jar;
-        return private_session ? private_session->cookie_jar.ptr() : nullptr;
+    // NB: Private stores are open only to extensions allowed in private sessions.
+    auto sessions = Application::active_browsing_sessions();
+    auto tabs_by_store = ExtensionTabs::tab_ids_by_cookie_store();
+    struct StoreEntry {
+        String id;
+        NonnullRefPtr<BrowsingSession> session;
     };
-    JsonArray candidates;
-    append_candidate_cookies(candidates, jar, IsPrivate::No, function_name, arguments_json);
-    Optional<Vector<u64>> private_tab_ids;
-    if (private_session) {
-        append_candidate_cookies(candidates, *private_session->cookie_jar, IsPrivate::Yes, function_name, arguments_json);
-        private_tab_ids = ExtensionTabs::tab_ids(IsPrivate::Yes);
+    Vector<StoreEntry> accessible_stores;
+    for (auto& session : sessions) {
+        if (session->is_private() == IsPrivate::Yes && !extension.may_run_in(IsPrivate::Yes))
+            continue;
+        if (!session->cookie_jar)
+            continue;
+        accessible_stores.append({ cookie_store_id(*session), session });
     }
+
+    auto store_of = [&](StringView request_cookie_json) -> StoreEntry* {
+        auto parsed = JsonValue::from_string(request_cookie_json);
+        if (parsed.is_error() || !parsed.value().is_object())
+            return nullptr;
+        auto const& obj = parsed.value().as_object();
+        auto store_id = obj.get_string("storeId"sv);
+        if (!store_id.has_value() || store_id->is_empty()) {
+            auto is_private = obj.get_bool("private"sv).value_or(false);
+            store_id = is_private ? MUST(String::from_utf8(PRIVATE_COOKIE_STORE_ID)) : MUST(String::from_utf8(DEFAULT_COOKIE_STORE_ID));
+        }
+        for (auto& entry : accessible_stores) {
+            if (entry.id == *store_id)
+                return &entry;
+        }
+        return nullptr;
+    };
+
+    JsonArray candidates;
+    JsonArray extra_stores;
+    Vector<u64> default_tab_ids;
+    Optional<Vector<u64>> singleton_private_tab_ids;
+    for (auto const& entry : accessible_stores) {
+        append_candidate_cookies(candidates, *entry.session->cookie_jar, entry.session->is_private(), entry.id, function_name, arguments_json);
+        auto tabs = tabs_by_store.get(entry.id).copy().value_or({});
+        if (entry.id == DEFAULT_COOKIE_STORE_ID) {
+            default_tab_ids = move(tabs);
+        } else if (entry.id == PRIVATE_COOKIE_STORE_ID) {
+            singleton_private_tab_ids = move(tabs);
+        } else {
+            JsonObject extra;
+            extra.set("id"sv, entry.id);
+            extra.set("incognito"sv, entry.session->is_private() == IsPrivate::Yes);
+            JsonArray tab_array;
+            for (auto tab_id : tabs)
+                tab_array.must_append(tab_id);
+            extra.set("tabIds"sv, move(tab_array));
+            extra_stores.must_append(move(extra));
+        }
+    }
+
     Optional<ReadonlySpan<u64>> private_tab_span;
-    if (private_tab_ids.has_value())
-        private_tab_span = private_tab_ids->span();
-    auto answer = extension.handle_cookies_request(function_name, arguments_json, candidates.serialized(), ExtensionTabs::tab_ids(IsPrivate::No), private_tab_span, page.client().is_private());
+    if (singleton_private_tab_ids.has_value())
+        private_tab_span = singleton_private_tab_ids->span();
+    auto caller_store_id = cookie_store_id(page.client().session());
+    auto answer = extension.handle_cookies_request(function_name, arguments_json, candidates.serialized(), default_tab_ids.span(), private_tab_span, extra_stores.serialized(), caller_store_id, page.client().is_private());
     switch (answer.kind) {
     case ExtensionCookiesAnswer::Kind::Result:
         respond({ ExtensionAPIAnswer::Kind::Result, move(answer.value) });
@@ -177,23 +236,23 @@ void handle_request(WebContentPage& page, Extension const& extension, Web::HTML:
         respond({ ExtensionAPIAnswer::Kind::Error, move(answer.value) });
         break;
     case ExtensionCookiesAnswer::Kind::Set: {
-        auto* target = jar_of(answer.cookie_json);
-        auto stored = target ? set_cookie(*target, answer.cookie_json) : Optional<HTTP::Cookie::Cookie> {};
-        auto is_private = target == &jar ? IsPrivate::No : IsPrivate::Yes;
-        respond(extension.cookies_set_result(answer.cookie_json, stored.has_value() ? cookie_json(*stored, is_private).serialized() : String {}));
+        auto* target = store_of(answer.cookie_json);
+        auto stored = target ? set_cookie(*target->session->cookie_jar, answer.cookie_json) : Optional<HTTP::Cookie::Cookie> {};
+        respond(extension.cookies_set_result(answer.cookie_json, (target && stored.has_value()) ? cookie_json(*stored, target->session->is_private(), target->id).serialized() : String {}));
         break;
     }
     case ExtensionCookiesAnswer::Kind::Remove:
-        if (auto* target = jar_of(answer.cookie_json))
-            remove_cookie(*target, answer.cookie_json);
+        if (auto* target = store_of(answer.cookie_json))
+            remove_cookie(*target->session->cookie_jar, answer.cookie_json);
         respond({ ExtensionAPIAnswer::Kind::Result, move(answer.value) });
         break;
     }
 }
 
-void cookie_did_change(HTTP::Cookie::Cookie const& cookie, CookieChange change, IsPrivate is_private)
+void cookie_did_change(HTTP::Cookie::Cookie const& cookie, CookieChange change, IsPrivate is_private, Optional<StringView> store_id)
 {
     Optional<String> json;
+    auto effective_store_id = store_id.value_or(is_private == IsPrivate::Yes ? PRIVATE_COOKIE_STORE_ID : DEFAULT_COOKIE_STORE_ID);
     auto cause = [&] {
         switch (change.cause) {
         case CookieChange::Cause::Overwrite:
@@ -211,7 +270,7 @@ void cookie_did_change(HTTP::Cookie::Cookie const& cookie, CookieChange change, 
         if (!extension->is_loaded() || !extension->has_cookie_access())
             continue;
         if (!json.has_value())
-            json = cookie_json(cookie, is_private).serialized();
+            json = cookie_json(cookie, is_private, effective_store_id).serialized();
         auto arguments = extension->cookie_changed_event(*json, change.removed, cause);
         if (!arguments.has_value())
             continue;

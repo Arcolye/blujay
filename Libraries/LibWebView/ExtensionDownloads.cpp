@@ -125,7 +125,9 @@ static void start(WebContentPage& page, Extension const& extension, Web::HTML::C
     //     goes to must still be there.
     Optional<u64> private_session_id;
     if (is_private == IsPrivate::Yes) {
-        auto session = Application::private_session_if_open();
+        auto session = page.client().is_private() == IsPrivate::Yes
+            ? RefPtr<BrowsingSession> { page.client().session() }
+            : Application::any_private_session_if_open();
         if (!extension.may_run_in(IsPrivate::Yes) || !session) {
             respond_with(page, document_id, request_id, Error::from_string_view("private browsing access not allowed"sv));
             return;

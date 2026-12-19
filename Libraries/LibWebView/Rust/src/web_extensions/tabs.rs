@@ -118,13 +118,25 @@ pub struct Tab<'a> {
     pub url: &'a str,
     pub title: &'a str,
     pub fav_icon_url: Option<&'a str>,
-    /// Whether the tab is in a private window.
+    /// Whether the tab is in a private window or folder.
     pub incognito: bool,
+    /// The cookie store ID of the tab's browsing session, or None to derive from `incognito`.
+    pub cookie_store_id: Option<&'a str>,
 }
 
 impl Tab<'_> {
     fn sharing_state(&self) -> Value {
         json!({ "camera": self.camera, "microphone": self.microphone })
+    }
+
+    fn effective_cookie_store_id(&self) -> &str {
+        self.cookie_store_id
+            .filter(|id| !id.is_empty())
+            .unwrap_or(if self.incognito {
+                PRIVATE_STORE_ID
+            } else {
+                DEFAULT_STORE_ID
+            })
     }
 }
 
@@ -716,11 +728,7 @@ impl TabAccess {
         object.insert("incognito".to_owned(), json!(tab.incognito));
         object.insert(
             "cookieStoreId".to_owned(),
-            json!(if tab.incognito {
-                PRIVATE_STORE_ID
-            } else {
-                DEFAULT_STORE_ID
-            }),
+            json!(tab.effective_cookie_store_id()),
         );
         object.insert(
             "status".to_owned(),
@@ -1371,6 +1379,10 @@ impl TabAccess {
             Some(kind @ ("normal" | "popup" | "panel" | "app" | "devtools" | "custom-tab")) => Some(kind),
             Some(kind) => return Err(format!("{kind} is not a window type")),
         };
+        let cookie_store_ids: Option<Vec<&str>> = match query_info.get("cookieStoreId") {
+            Some(Value::String(id)) => Some(vec![id.as_str()]),
+            _ => optional_strings(query_info, "cookieStoreId")?,
+        };
         if !matches_shared_tab_properties(query_info)? {
             return Ok(Vec::new());
         }
@@ -1406,6 +1418,11 @@ impl TabAccess {
             .filter(|tab| microphone.is_none_or(|microphone| tab.microphone == microphone))
             .filter(|tab| index.is_none_or(|index| u64::from(tab.index) == index))
             .filter(|tab| loading.is_none_or(|loading| tab.loading == loading))
+            .filter(|tab| {
+                cookie_store_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&tab.effective_cookie_store_id()))
+            })
             // NB: A tab whose URL and title the extension does not see matches no query for them.
             .filter(|tab| {
                 (urls.is_none() && title.is_none())
@@ -1440,10 +1457,6 @@ fn matches_shared_tab_properties(query: &Map<String, Value>) -> Result<bool, Str
         Some(Value::Bool(sharing)) => !sharing,
         Some(Value::String(kind)) if matches!(kind.as_str(), "Screen" | "Window" | "Application") => false,
         Some(_) => return Err("screen is not a boolean or a screen sharing type".to_owned()),
-    };
-    matches &= match query.get("cookieStoreId") {
-        Some(Value::String(id)) => id == DEFAULT_STORE_ID,
-        _ => optional_strings(query, "cookieStoreId")?.is_none_or(|ids| ids.contains(&DEFAULT_STORE_ID)),
     };
     Ok(matches)
 }
@@ -1718,6 +1731,41 @@ mod tests {
         ] {
             assert!(query(&access, invalid.clone()).is_err(), "{invalid}");
         }
+
+        let container_store = "firefox-container-isolated-1";
+        let private_store = "firefox-private-private-1";
+        let mixed = [
+            Tab {
+                id: 10,
+                window_id: 1,
+                url: "https://a.example/",
+                ..Tab::default()
+            },
+            Tab {
+                id: 11,
+                window_id: 1,
+                url: "https://b.example/",
+                cookie_store_id: Some(container_store),
+                ..Tab::default()
+            },
+            Tab {
+                id: 12,
+                window_id: 1,
+                url: "https://c.example/",
+                incognito: true,
+                cookie_store_id: Some(private_store),
+                ..Tab::default()
+            },
+        ];
+        assert_eq!(access.tab_json(&mixed[1])["cookieStoreId"], container_store);
+        assert_eq!(access.tab_json(&mixed[2])["cookieStoreId"], private_store);
+        let query_mixed = |query_info: Value| match access.handle("query", &[query_info], &mixed, &windows(), None) {
+            Ok(Action::Result(json)) => serde_json::from_str::<Vec<Value>>(&json).unwrap(),
+            other => panic!("query() failed: {other:?}"),
+        };
+        assert_eq!(ids(&query_mixed(json!({"cookieStoreId": container_store}))), [11]);
+        assert_eq!(ids(&query_mixed(json!({"cookieStoreId": private_store}))), [12]);
+        assert_eq!(ids(&query_mixed(json!({"cookieStoreId": DEFAULT_STORE_ID}))), [10]);
     }
 
     #[test]

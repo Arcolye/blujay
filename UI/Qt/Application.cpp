@@ -2251,13 +2251,17 @@ static Tab* tab_with_view(u64 view_id, BrowserWindow*& window)
     return window ? window->tab_for_view(*view) : nullptr;
 }
 
-// NB: The Hub asks for no move between a private and a non-private window. This refuses one anyway, as a drag does.
-static Optional<String> private_move_error(BrowserWindow const& window, WebView::IsPrivate target_is_private)
+// NB: The Hub asks for no move between a private and a non-private window. In Blujay, normal windows host both
+//     regular and per-folder private tabs, so moving a private tab into a Blujay window is allowed, while moving a
+//     non-private tab into a dedicated private window is still refused.
+static Optional<String> private_move_error(Tab const& tab, BrowserWindow const& target)
 {
-    if (window.is_private() == target_is_private)
+    if (tab.is_private() == target.is_private())
         return {};
-    if (target_is_private == WebView::IsPrivate::Yes)
+    if (target.is_private() == WebView::IsPrivate::Yes)
         return "Cannot move non-private tabs to private window"_string;
+    if (target.blujay_overlay())
+        return {};
     return "Cannot move private tabs to non-private window"_string;
 }
 
@@ -2270,9 +2274,10 @@ static Optional<String> move_tabs_for_extension(Vector<WebView::TabMove> const& 
         if (extension_window_with_view(tab_move.view_id) || is<ExtensionWindow>(Application::window_with_hub_key(tab_move.window_key)))
             return "Tabs can only be moved to and from normal windows"_string;
         auto* target = as_if<BrowserWindow>(Application::window_with_hub_key(tab_move.window_key));
-        if (!tab_with_view(tab_move.view_id, window) || !target)
+        auto* tab = tab_with_view(tab_move.view_id, window);
+        if (!tab || !target)
             return "The tab or the window is gone"_string;
-        if (auto error = private_move_error(*window, target->is_private()); error.has_value())
+        if (auto error = private_move_error(*tab, *target); error.has_value())
             return error;
     }
     for (auto const& tab_move : moves) {
@@ -2398,8 +2403,8 @@ void Application::do_window_request(WebView::WindowRequest const& request, Funct
 
         auto is_private = request.is_private ? WebView::IsPrivate::Yes : WebView::IsPrivate::No;
         if (tab) {
-            if (auto error = private_move_error(*window, is_private); error.has_value()) {
-                on_done(move(error), {});
+            if (tab->is_private() != is_private) {
+                on_done(is_private == WebView::IsPrivate::Yes ? "Cannot move non-private tabs to private window"_string : "Cannot move private tabs to non-private window"_string, {});
                 return;
             }
         }
@@ -2635,6 +2640,12 @@ BrowserWindow* Application::window_for_new_tab(Optional<u64> source_view_id, Web
     for (auto* window : visible_browser_windows_active_first(m_active_window)) {
         if (window->is_private() == is_private)
             return window;
+    }
+    if (is_private == WebView::IsPrivate::Yes) {
+        for (auto* window : visible_browser_windows_active_first(m_active_window)) {
+            if (window->blujay_overlay())
+                return window;
+        }
     }
     return nullptr;
 }

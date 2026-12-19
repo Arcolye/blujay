@@ -341,8 +341,12 @@ public:
     Optional<UnixDateTime> content_blocker_list_last_updated_at(StringView identifier) const;
 
     static BrowsingSession& default_session() { return *the().m_default_session; }
-    // The private session, while a view or a process keeps it.
+    // The singleton private session, while a view or a process keeps it.
     static RefPtr<BrowsingSession> private_session_if_open() { return the().m_private_session.strong_ref(); }
+    // Any open private session (singleton or keyed per-folder private session).
+    static RefPtr<BrowsingSession> any_private_session_if_open();
+    // All currently live browsing sessions (default, isolated containers, singleton private, and keyed private).
+    static Vector<NonnullRefPtr<BrowsingSession>> active_browsing_sessions();
 
     static NonnullRefPtr<BrowsingSession> session_for_new_view(IsPrivate, Optional<String> const& session_key = {});
 

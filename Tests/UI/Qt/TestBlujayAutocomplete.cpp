@@ -73,12 +73,26 @@ TEST_CASE(blujay_autocomplete_omits_remote_suggestions_in_local_search_mode)
 TEST_CASE(blujay_autocomplete_deduplicates_normalized_history_urls)
 {
     Vector<AutocompleteSuggestion> suggestions;
-    suggestions.append(make_suggestion(AutocompleteSuggestionSource::History, "https://github.com/"_string, "GitHub"_string));
-    suggestions.append(make_suggestion(AutocompleteSuggestionSource::Adaptive, "github.com"_string, "GitHub"_string));
+    auto history_suggestion = make_suggestion(AutocompleteSuggestionSource::History, "https://github.com/"_string, "GitHub"_string);
+    history_suggestion.can_be_automatically_selected = false;
+    auto adaptive_suggestion = make_suggestion(AutocompleteSuggestionSource::Adaptive, "github.com"_string, "GitHub"_string);
+    adaptive_suggestion.can_be_automatically_selected = true;
+    auto webui_suggestion = make_suggestion(AutocompleteSuggestionSource::WebUI, "about:extensions"_string, "Extensions"_string);
+    webui_suggestion.can_be_automatically_selected = true;
+
+    suggestions.append(move(history_suggestion));
+    suggestions.append(move(adaptive_suggestion));
+    suggestions.append(move(webui_suggestion));
 
     auto partition = partition_blujay_autocomplete_suggestions("git"sv, suggestions, true);
-    EXPECT_EQ(partition.history.size(), 1uz);
+    EXPECT_EQ(partition.history.size(), 2uz);
     EXPECT_EQ(partition.history[0].url, "https://github.com/"sv);
+    EXPECT(partition.history[0].can_be_automatically_selected);
+    EXPECT(!partition.history[0].is_internal_page);
+    EXPECT_EQ(partition.history[1].url, "about:extensions"sv);
+    EXPECT_EQ(partition.history[1].title, "Extensions"sv);
+    EXPECT(partition.history[1].can_be_automatically_selected);
+    EXPECT(partition.history[1].is_internal_page);
 }
 
 TEST_CASE(blujay_search_suggestion_url_formats_query_with_engine)

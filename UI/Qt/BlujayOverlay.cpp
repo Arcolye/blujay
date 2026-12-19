@@ -444,6 +444,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     connect(m_location, &QLineEdit::textEdited, this, [this] {
         if (m_pending_pasted_url.has_value() && m_location->text().trimmed() != qstring_from_ak_string(m_pending_pasted_url->serialize()))
             clear_pending_pasted_link();
+        m_selection_manually_moved_for_query = false;
         rebuild_rows();
         query_history();
     });
@@ -1248,6 +1249,7 @@ void BlujayOverlay::start_editing(Mode mode, bool keep_address, BlujayTabTree::F
     m_mode = mode;
     m_pending_new_tab_mode = (mode == Mode::NewTab) ? new_tab_mode : BlujayTabTree::FolderMode::Default;
     m_is_editing = true;
+    m_selection_manually_moved_for_query = false;
     m_edit_target_tab = keep_address ? selected_tab() : nullptr;
     m_filled_address = keep_address ? (active_list()->currentItem() ? selected_row_url() : address_of(m_tab_under_overlay)) : QString {};
     apply_theme();
@@ -2199,6 +2201,8 @@ void BlujayOverlay::sync_location_to_selection()
 
 void BlujayOverlay::move_selection(int delta)
 {
+    if (m_is_editing)
+        m_selection_manually_moved_for_query = true;
     auto* list = active_list();
     auto count = list->count();
     if (count == 0)

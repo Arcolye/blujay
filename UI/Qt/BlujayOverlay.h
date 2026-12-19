@@ -180,6 +180,8 @@ private:
         QString title;
         QString url;
         QIcon icon;
+        bool can_be_automatically_selected { false };
+        bool is_internal_page { false };
     };
 
     struct ClosedTabParent {
@@ -295,6 +297,8 @@ private:
     struct DeskRebuildResult {
         BestFilterMatch best_match;
         int verbatim_row { -1 };
+        int auto_select_history_row { -1 };
+        int auto_select_internal_page_row { -1 };
     };
 
     void rebuild_rows();
@@ -475,6 +479,7 @@ private:
     Pane m_active_pane { Pane::Desk };
     // Whether keys type into the address field, rather than run single-key commands.
     bool m_is_editing { false };
+    bool m_selection_manually_moved_for_query { false };
     bool m_rows_refresh_is_pending { false };
     bool m_tab_change_refresh_is_pending { false };
     bool& m_tab_tree_persist_is_pending;

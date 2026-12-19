@@ -1684,12 +1684,16 @@ QImage WebContentView::scaled_visible_snapshot(QSize max_target_size) const
     auto scale_bitmap = [&](Gfx::Bitmap const& bitmap, Gfx::IntSize source_size) -> QImage {
         if (source_size.width() <= 0 || source_size.height() <= 0)
             return {};
-        QImage view(bitmap.scanline_u8(0), source_size.width(), source_size.height(), bitmap.pitch(), QImage::Format_RGB32);
+        auto borrowed = image_borrowing_bitmap(bitmap);
+        if (borrowed.isNull())
+            return {};
+        QImage view(bitmap.scanline_u8(0), source_size.width(), source_size.height(), static_cast<qsizetype>(bitmap.pitch()), borrowed.format());
         if (source_size.width() <= max_target_size.width() && source_size.height() <= max_target_size.height())
-            return view.copy();
+            return view.format() == QImage::Format_RGB32 ? view.copy() : view.convertToFormat(QImage::Format_RGB32);
         auto target = QSize(source_size.width(), source_size.height()).scaled(max_target_size, Qt::KeepAspectRatio);
         target = { max(1, target.width()), max(1, target.height()) };
-        return view.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        auto scaled = view.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        return scaled.format() == QImage::Format_RGB32 ? scaled : scaled.convertToFormat(QImage::Format_RGB32);
     };
 
     if (auto bitmap = paintable->shared_image_buffer->bitmap_if_present()) {
@@ -1709,8 +1713,10 @@ QImage WebContentView::scaled_visible_snapshot(QSize max_target_size) const
         if (source_size.width() <= 0 || source_size.height() <= 0)
             return {};
         if (auto scaled = scaled_dmabuf_bitmap_of(*paintable, source_size, { max_target_size.width(), max_target_size.height() })) {
-            QImage view(scaled->scanline_u8(0), scaled->width(), scaled->height(), scaled->pitch(), QImage::Format_RGB32);
-            return view.copy();
+            auto borrowed = image_borrowing_bitmap(*scaled);
+            if (borrowed.isNull())
+                return {};
+            return borrowed.format() == QImage::Format_RGB32 ? borrowed.copy() : borrowed.convertToFormat(QImage::Format_RGB32);
         }
         if (auto bitmap = cpu_bitmap_of(*paintable))
             return scale_bitmap(*bitmap, clamped_source_size(bitmap->width(), bitmap->height()));

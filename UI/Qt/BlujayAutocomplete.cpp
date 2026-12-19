@@ -24,12 +24,14 @@ BlujayAutocompletePartition partition_blujay_autocomplete_suggestions(
         switch (suggestion.source) {
         case WebView::AutocompleteSuggestionSource::History:
         case WebView::AutocompleteSuggestionSource::Adaptive:
-        case WebView::AutocompleteSuggestionSource::RemoteURL: {
+        case WebView::AutocompleteSuggestionSource::RemoteURL:
+        case WebView::AutocompleteSuggestionSource::WebUI: {
             if (suggestion.source == WebView::AutocompleteSuggestionSource::RemoteURL && !include_search_suggestions)
                 continue;
 
+            bool is_internal_page = suggestion.source == WebView::AutocompleteSuggestionSource::WebUI;
             Optional<URL::URL> url;
-            if (suggestion.source == WebView::AutocompleteSuggestionSource::History)
+            if (suggestion.source == WebView::AutocompleteSuggestionSource::History || is_internal_page)
                 url = URL::Parser::basic_parse(suggestion.text);
             else
                 // NB: Adaptive and remote URL suggestions can hold addresses without a scheme, such as "github.com".
@@ -39,8 +41,11 @@ BlujayAutocompletePartition partition_blujay_autocomplete_suggestions(
                 continue;
 
             auto serialized = url->serialize();
-            if (any_of(partition.history, [&](auto const& row) { return row.url == serialized; }))
+            if (auto existing = partition.history.find_if([&](auto const& row) { return row.url == serialized; }); !existing.is_end()) {
+                existing->can_be_automatically_selected = existing->can_be_automatically_selected || suggestion.can_be_automatically_selected;
+                existing->is_internal_page = existing->is_internal_page || is_internal_page;
                 continue;
+            }
 
             auto title = suggestion.title.value_or(String {});
             Optional<ByteBuffer> favicon_copy;
@@ -52,6 +57,8 @@ BlujayAutocompletePartition partition_blujay_autocomplete_suggestions(
                 .title = move(title),
                 .url = move(serialized),
                 .favicon_png = move(favicon_copy),
+                .can_be_automatically_selected = suggestion.can_be_automatically_selected,
+                .is_internal_page = is_internal_page,
             });
             break;
         }
@@ -79,7 +86,6 @@ BlujayAutocompletePartition partition_blujay_autocomplete_suggestions(
             break;
         }
         case WebView::AutocompleteSuggestionSource::LiteralURL:
-        case WebView::AutocompleteSuggestionSource::WebUI:
         case WebView::AutocompleteSuggestionSource::Bookmark:
         case WebView::AutocompleteSuggestionSource::ChooseSearchEngine:
             break;

@@ -23,6 +23,8 @@ struct BlujayHistoryMatch {
     String title;
     String url;
     Optional<ByteBuffer> favicon_png;
+    bool can_be_automatically_selected { false };
+    bool is_internal_page { false };
 };
 
 struct BlujaySearchSuggestion {

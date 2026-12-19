@@ -105,6 +105,8 @@ void BlujayOverlay::did_receive_history(u64 query_id, Vector<WebView::Autocomple
             .title = qstring_from_ak_string(match.title),
             .url = qstring_from_ak_string(match.url),
             .icon = icon_from_png(match.favicon_png),
+            .can_be_automatically_selected = match.can_be_automatically_selected,
+            .is_internal_page = match.is_internal_page,
         });
     }
 
@@ -115,8 +117,12 @@ void BlujayOverlay::did_receive_history(u64 query_id, Vector<WebView::Autocomple
 
     m_history_query = m_pending_history_query;
 
-    if (isVisible())
-        rebuild_rows_keeping_current_item();
+    if (isVisible()) {
+        if (m_is_editing && !m_selection_manually_moved_for_query)
+            rebuild_rows();
+        else
+            rebuild_rows_keeping_current_item();
+    }
 }
 
 void BlujayOverlay::record_overlay_engagement(QString const& typed_input, u8 pick_kind, StringView destination)
@@ -382,6 +388,8 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         auto filter_ak = ak_string_from_qstring(filter);
 
         auto add_history_section = [&]() {
+            QListWidgetItem* pages_header = nullptr;
+            int pages_count = 0;
             QListWidgetItem* history_header = nullptr;
             int history_count = 0;
             for (auto const& row : m_history) {
@@ -389,10 +397,17 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
                     continue;
                 if (!matches_are_current && !matches(filter, row.title, row.url))
                     continue;
-                if (!history_header)
-                    history_header = add_header(tr("History"));
-                ++history_count;
-                history_header->setData(ROW_HEADER_COUNT_ROLE, history_count);
+                if (row.is_internal_page) {
+                    if (!pages_header)
+                        pages_header = add_header(tr("Browser pages"));
+                    ++pages_count;
+                    pages_header->setData(ROW_HEADER_COUNT_ROLE, pages_count);
+                } else {
+                    if (!history_header)
+                        history_header = add_header(tr("History"));
+                    ++history_count;
+                    history_header->setData(ROW_HEADER_COUNT_ROLE, history_count);
+                }
 
                 auto display_title = row.title.isEmpty() ? row.url : row.title;
                 auto* item = new QListWidgetItem(row.icon, display_title, m_desk_rows);
@@ -400,6 +415,15 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
                 item->setData(ROW_KIND_ROLE, to_underlying(RowKind::History));
                 item->setData(ROW_URL_ROLE, row.url);
                 item->setData(ROW_TITLE_ROLE, display_title);
+                int row_index = m_desk_rows->count() - 1;
+                if (matches_are_current && row.can_be_automatically_selected) {
+                    if (row.is_internal_page) {
+                        if (result.auto_select_internal_page_row < 0 && row.url.compare(text, Qt::CaseInsensitive) != 0)
+                            result.auto_select_internal_page_row = row_index;
+                    } else if (result.auto_select_history_row < 0) {
+                        result.auto_select_history_row = row_index;
+                    }
+                }
             }
         };
 
@@ -458,9 +482,17 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
             ? qstring_from_ak_string(search_settings.engine->name)
             : QString {};
 
+        auto has_auto_select_history = matches_are_current && any_of(m_history, [&](auto const& row) {
+            return !row.is_internal_page && row.can_be_automatically_selected && !listed_urls.contains(row.url);
+        });
+
         if (looks_like_url) {
             add_history_section();
             add_search_section(false, tr("Search suggestions"));
+        } else if (tabs_count == 0 && has_auto_select_history) {
+            // High-confidence history/adaptive site match (e.g. "gith" -> github.com) takes top spot over verbatim search.
+            add_history_section();
+            add_search_section(true, tr("Search with %1").arg(engine_name));
         } else if (tabs_count == 0) {
             // With no Desk matches, keep only the single verbatim search action at the top so History sits right underneath.
             if (search_settings.engine.has_value())
@@ -753,7 +785,10 @@ void BlujayOverlay::rebuild_rows()
         int desk_target = desk_first;
         int shelf_target = shelf_first;
 
-        if (looks_like_url && desk_result.verbatim_row >= 0) {
+        if (looks_like_url && desk_result.auto_select_internal_page_row >= 0) {
+            m_active_pane = Pane::Desk;
+            desk_target = desk_result.auto_select_internal_page_row;
+        } else if (looks_like_url && desk_result.verbatim_row >= 0) {
             m_active_pane = Pane::Desk;
             desk_target = desk_result.verbatim_row;
         } else if (desk_result.best_match.row >= 0 || shelf_best.row >= 0) {
@@ -766,6 +801,9 @@ void BlujayOverlay::rebuild_rows()
                 m_active_pane = Pane::Desk;
                 desk_target = desk_result.best_match.row;
             }
+        } else if (desk_result.auto_select_history_row >= 0) {
+            m_active_pane = Pane::Desk;
+            desk_target = desk_result.auto_select_history_row;
         } else if (desk_result.verbatim_row >= 0) {
             m_active_pane = Pane::Desk;
             desk_target = desk_result.verbatim_row;

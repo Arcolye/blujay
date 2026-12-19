@@ -2749,15 +2749,20 @@ void WindowToolbar::open_update_popover(QWidget& anchor, QString const& title, Q
         m_update_popover->close_immediately();
     m_update_popover = new MessagePopover(this, UPDATE_POPOVER_WIDTH, title, text, AK::move(dismiss), AK::move(accept), QIcon(":/Icons/ladybird.png"), AK::move(link));
     m_update_popover->setAttribute(Qt::WA_DeleteOnClose);
-    m_update_popover->set_shows_arrow(true);
-    m_update_popover->set_passes_scrolling_through(true);
     auto points_at_update_button = &anchor == m_update_button;
-    if (points_at_update_button)
+    auto anchor_visible = anchor.isVisible();
+    m_update_popover->set_shows_arrow(anchor_visible);
+    m_update_popover->set_passes_scrolling_through(true);
+    if (points_at_update_button && anchor_visible)
         m_update_popover->on_visibility_change = [this](bool visible) { m_update_button->setChecked(visible); };
     m_update_popover->update_chrome_style(palette());
     m_update_popover->adjustSize();
 
     auto position = [&] {
+        if (!anchor_visible) {
+            move_popover_below(*m_update_popover, browser_window(), PopoverAlignment::Trailing, QRect(browser_window().width() - 12, 8, 1, 1));
+            return;
+        }
         if (points_at_update_button) {
             // NB: A button that was only just shown has no place in its layout yet, and the sidebar may still widen for it.
             QApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);

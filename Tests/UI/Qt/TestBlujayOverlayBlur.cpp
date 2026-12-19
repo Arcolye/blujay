@@ -12,8 +12,10 @@
 #include <UI/Qt/BlujayBackdrop.h>
 #include <UI/Qt/BlujayKeymap.h>
 #include <UI/Qt/BlujayOverlay.h>
+#include <UI/Qt/BlujayOverlayWidgets.h>
 
 #include <QColor>
+#include <QCoreApplication>
 #include <QImage>
 #include <QKeyEvent>
 
@@ -420,4 +422,68 @@ TEST_CASE(keymap_unifies_global_actions_and_editing_commands)
     EXPECT(Ladybird::blujay_editing_command_for(QKeyEvent(QEvent::KeyPress, Qt::Key_F5, Qt::NoModifier)) == BlujayCommand::Reload);
     EXPECT(!Ladybird::blujay_editing_command_for(QKeyEvent(QEvent::KeyPress, Qt::Key_W, Qt::NoModifier)).has_value());
     EXPECT(!Ladybird::blujay_editing_command_for(QKeyEvent(QEvent::KeyPress, Qt::Key_R, Qt::NoModifier)).has_value());
+}
+
+TEST_CASE(location_edit_routes_move_up_and_down_to_overlay_selection)
+{
+    using Type = Web::TextEditingCommand::Type;
+
+    Ladybird::BlujayLocationEdit edit;
+    edit.setText("hello world");
+    edit.setCursorPosition(5);
+
+    Vector<int> deltas;
+    bool has_rows = true;
+    edit.on_move_selection = [&](int delta) {
+        if (!has_rows)
+            return false;
+        deltas.append(delta);
+        return true;
+    };
+
+    edit.apply_text_editing_command({ Type::MoveDown });
+    edit.apply_text_editing_command({ Type::MoveUp });
+    EXPECT_EQ(deltas.size(), 2u);
+    EXPECT_EQ(deltas[0], 1);
+    EXPECT_EQ(deltas[1], -1);
+    EXPECT_EQ(edit.cursorPosition(), 5);
+
+    // Extending selection keeps normal line-edit behavior instead of moving overlay rows.
+    edit.apply_text_editing_command({ Type::MoveDown, true });
+    EXPECT_EQ(deltas.size(), 2u);
+    EXPECT(edit.selectedText() == " world");
+
+    // Without selectable rows, MoveUp/MoveDown fall back to line-edit caret movement.
+    has_rows = false;
+    edit.setCursorPosition(5);
+    edit.apply_text_editing_command({ Type::MoveUp });
+    EXPECT_EQ(edit.cursorPosition(), 0);
+    edit.apply_text_editing_command({ Type::MoveDown });
+    EXPECT_EQ(edit.cursorPosition(), 11);
+
+#ifdef AK_OS_MACOS
+    has_rows = true;
+    deltas.clear();
+    QKeyEvent ctrl_n { QEvent::KeyPress, Qt::Key_N, Qt::MetaModifier };
+    QCoreApplication::sendEvent(&edit, &ctrl_n);
+    QKeyEvent ctrl_p { QEvent::KeyPress, Qt::Key_P, Qt::MetaModifier };
+    QCoreApplication::sendEvent(&edit, &ctrl_p);
+    EXPECT_EQ(deltas.size(), 2u);
+    EXPECT_EQ(deltas[0], 1);
+    EXPECT_EQ(deltas[1], -1);
+
+    edit.setText("hello world!");
+    edit.setCursorPosition(11);
+    QKeyEvent cmd_backspace { QEvent::KeyPress, Qt::Key_Backspace, Qt::ControlModifier };
+    QCoreApplication::sendEvent(&edit, &cmd_backspace);
+    EXPECT(edit.text() == "!");
+    EXPECT_EQ(edit.cursorPosition(), 0);
+    edit.undo();
+    EXPECT(edit.text() == "hello world!");
+
+    edit.setCursorPosition(5);
+    QKeyEvent cmd_delete { QEvent::KeyPress, Qt::Key_Delete, Qt::ControlModifier };
+    QCoreApplication::sendEvent(&edit, &cmd_delete);
+    EXPECT(edit.text() == "hello world!");
+#endif
 }

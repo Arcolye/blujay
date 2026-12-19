@@ -114,6 +114,9 @@ public:
     explicit BlujayLocationEdit(QWidget* parent = nullptr);
 
     Function<bool(QString const&)> on_paste;
+    Function<bool(int)> on_move_selection;
+
+    virtual void apply_text_editing_command(Web::TextEditingCommand const&) override;
 
 protected:
     virtual void keyPressEvent(QKeyEvent*) override;

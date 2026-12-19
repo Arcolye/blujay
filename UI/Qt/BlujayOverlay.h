@@ -336,7 +336,7 @@ private:
     bool select_desk_tab(Tab const*);
     bool select_desk_folder(BlujayTabTree::DeskFolderId);
     bool select_shelf_item(QString const& shelf_id);
-    void move_selection(int delta);
+    bool move_selection(int delta);
     void sync_location_to_selection();
     void activate_selected_row(bool in_new_tab);
     void handle_item_clicked(Pane, QListWidgetItem&, QPoint click_pos);

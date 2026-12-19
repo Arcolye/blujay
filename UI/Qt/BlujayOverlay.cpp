@@ -229,6 +229,9 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     location_edit->on_paste = [this](QString const& text) {
         return try_import_pasted_markdown(text, false);
     };
+    location_edit->on_move_selection = [this](int delta) {
+        return move_selection(delta);
+    };
     m_location = location_edit;
     m_location->setObjectName("BlujayLocation");
 #if defined(AK_OS_MACOS)
@@ -2199,22 +2202,23 @@ void BlujayOverlay::sync_location_to_selection()
     }
 }
 
-void BlujayOverlay::move_selection(int delta)
+bool BlujayOverlay::move_selection(int delta)
 {
-    if (m_is_editing)
-        m_selection_manually_moved_for_query = true;
     auto* list = active_list();
     auto count = list->count();
     if (count == 0)
-        return;
+        return false;
     auto row = list->currentRow();
     for (int i = 0; i < count; ++i) {
         row = row < 0 ? (delta > 0 ? 0 : count - 1) : (row + delta + count) % count;
         if (list->item(row)->flags() & Qt::ItemIsSelectable) {
+            if (m_is_editing)
+                m_selection_manually_moved_for_query = true;
             select_row(list, row);
-            return;
+            return true;
         }
     }
+    return false;
 }
 
 void BlujayOverlay::activate_selected_row(bool in_new_tab)

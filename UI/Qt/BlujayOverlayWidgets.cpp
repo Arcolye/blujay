@@ -41,6 +41,18 @@ BlujayLocationEdit::BlujayLocationEdit(QWidget* parent)
 {
 }
 
+void BlujayLocationEdit::apply_text_editing_command(Web::TextEditingCommand const& command)
+{
+    if (!command.extend_selection && on_move_selection) {
+        using Type = Web::TextEditingCommand::Type;
+        if (command.type == Type::MoveDown && on_move_selection(1))
+            return;
+        if (command.type == Type::MoveUp && on_move_selection(-1))
+            return;
+    }
+    NativeTextEditingLineEdit::apply_text_editing_command(command);
+}
+
 void BlujayLocationEdit::keyPressEvent(QKeyEvent* event)
 {
     if (event->matches(QKeySequence::Paste) && on_paste) {
@@ -49,7 +61,27 @@ void BlujayLocationEdit::keyPressEvent(QKeyEvent* event)
             return;
         }
     }
-    NativeTextEditingLineEdit::keyPressEvent(event);
+    if (handle_native_text_editing_key(*event))
+        return;
+#ifdef AK_OS_MACOS
+    // Qt reports the physical Control key as Meta on macOS.
+    if (event->modifiers() == Qt::MetaModifier && (event->key() == Qt::Key_N || event->key() == Qt::Key_P)) {
+        using Type = Web::TextEditingCommand::Type;
+        apply_text_editing_command({ event->key() == Qt::Key_N ? Type::MoveDown : Type::MoveUp });
+        event->accept();
+        return;
+    }
+    if ((event->modifiers() & ~Qt::ShiftModifier) == Qt::ControlModifier && (event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete)) {
+        if (event->key() == Qt::Key_Backspace && !isReadOnly() && (hasSelectedText() || cursorPosition() > 0)) {
+            if (!hasSelectedText())
+                home(true);
+            del();
+        }
+        event->accept();
+        return;
+    }
+#endif
+    QLineEdit::keyPressEvent(event);
 }
 
 void BlujayLocationEdit::contextMenuEvent(QContextMenuEvent* event)

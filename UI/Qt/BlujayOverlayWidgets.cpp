@@ -36,6 +36,48 @@ static auto const MIME_DESK_TAB = QStringLiteral("application/x-blujay-desk-tab"
 static auto const MIME_DESK_FOLDER = QStringLiteral("application/x-blujay-desk-folder");
 static auto const MIME_SHELF_ITEM = QStringLiteral("application/x-blujay-shelf-item");
 
+static QColor session_mode_accent(BlujayOverlayColors const& colors, BlujayTabTree::FolderMode mode)
+{
+    if (mode == BlujayTabTree::FolderMode::Private)
+        return colors.is_dark ? QColor(0xb2, 0x8a, 0xff) : QColor(0x6d, 0x42, 0xc7);
+    if (mode == BlujayTabTree::FolderMode::Isolated)
+        return colors.is_dark ? QColor(0x4f, 0xd1, 0xc5) : QColor(0x0d, 0x7a, 0x72);
+    return colors.accent;
+}
+
+static void draw_folder_icon(QPainter& painter, QRectF const& bounds, bool is_collapsed, QColor const& color, qreal stroke_width, qreal fill_alpha, bool draw_open_flap)
+{
+    qreal const l = bounds.left();
+    qreal const r = bounds.right();
+    qreal const t = bounds.top();
+    qreal const b = bounds.bottom();
+    qreal const w = bounds.width();
+    qreal const h = bounds.height();
+    qreal const rad = min(1.5, min(w, h) * 0.14);
+    qreal const tab_end_x = l + w * 0.38;
+    qreal const notch_x = l + w * 0.49;
+    qreal const notch_y = t + h * 0.19;
+
+    QPainterPath folder;
+    folder.moveTo(l, t + rad);
+    folder.quadTo(l, t, l + rad, t);
+    folder.lineTo(tab_end_x, t);
+    folder.lineTo(notch_x, notch_y);
+    folder.lineTo(r - rad, notch_y);
+    folder.quadTo(r, notch_y, r, notch_y + rad);
+    folder.lineTo(r, b - rad);
+    folder.quadTo(r, b, r - rad, b);
+    folder.lineTo(l + rad, b);
+    folder.quadTo(l, b, l, b - rad);
+    folder.closeSubpath();
+
+    painter.setPen(QPen(color, stroke_width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(blujay_with_alpha(color, fill_alpha));
+    painter.drawPath(folder);
+    if (draw_open_flap && !is_collapsed)
+        painter.drawLine(QPointF(l + 1.2, t + h * 0.42), QPointF(r - 1.2, t + h * 0.42));
+}
+
 BlujayLocationEdit::BlujayLocationEdit(QWidget* parent)
     : NativeTextEditingLineEdit(parent)
 {
@@ -413,23 +455,8 @@ void PaneHeaderWidget::paintEvent(QPaintEvent*)
 
             // Crisp mini vector folder glyph.
             auto folder_color = m_active ? m_colors.accent : m_colors.muted_text;
-            qreal fx = layout.scope_rect.left() + 6.0;
-            qreal fy = layout.scope_rect.center().y();
-            QPainterPath folder;
-            folder.moveTo(fx, fy - 3.2);
-            folder.quadTo(fx, fy - 4.4, fx + 1.2, fy - 4.4);
-            folder.lineTo(fx + 4.4, fy - 4.4);
-            folder.lineTo(fx + 5.7, fy - 2.8);
-            folder.lineTo(fx + 10.8, fy - 2.8);
-            folder.quadTo(fx + 12.0, fy - 2.8, fx + 12.0, fy - 1.6);
-            folder.lineTo(fx + 12.0, fy + 3.4);
-            folder.quadTo(fx + 12.0, fy + 4.6, fx + 10.8, fy + 4.6);
-            folder.lineTo(fx + 1.2, fy + 4.6);
-            folder.quadTo(fx, fy + 4.6, fx, fy + 3.4);
-            folder.closeSubpath();
-            painter.setPen(QPen(folder_color, 1.25, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            painter.setBrush(blujay_with_alpha(folder_color, 0.16));
-            painter.drawPath(folder);
+            QRectF folder_rect(layout.scope_rect.left() + 6.0, layout.scope_rect.center().y() - 4.4, 12.0, 9.0);
+            draw_folder_icon(painter, folder_rect, true, folder_color, 1.25, 0.16, false);
 
             if (!m_editing_scope) {
                 auto scope_font = make_scope_font();
@@ -458,9 +485,7 @@ void PaneHeaderWidget::paintEvent(QPaintEvent*)
             auto pill_font = make_pill_font();
             QRectF pill_rect(layout.mode_pill_rect);
             bool is_private = m_scope_mode == BlujayTabTree::FolderMode::Private;
-            QColor pill_accent = is_private
-                ? m_colors.accent
-                : (m_colors.is_dark ? QColor(0x4f, 0xd1, 0xc5) : QColor(0x0d, 0x7a, 0x72));
+            QColor pill_accent = is_private ? m_colors.accent : session_mode_accent(m_colors, m_scope_mode);
             painter.setPen(QPen(blujay_with_alpha(pill_accent, 0.50), 1.0));
             painter.setBrush(blujay_with_alpha(pill_accent, m_colors.is_dark ? 0.22 : 0.14));
             painter.drawRoundedRect(pill_rect, 9.5, 9.5);
@@ -741,30 +766,8 @@ static void draw_fallback_row_icon(QPainter& painter, QRectF const& icon_rect, B
         painter.drawLine(QPointF(c.x() + 0.5, c.y() + 4.0), QPointF(c.x() + 4.5, c.y()));
     } else if (row_kind == BlujayOverlayRowKind::ShelfFolder || row_kind == BlujayOverlayRowKind::DeskFolder) {
         // Crisp vector folder icon (closed vs open).
-        QPainterPath folder;
-        qreal l = c.x() - 6.8;
-        qreal r = c.x() + 6.8;
-        qreal t = c.y() - 5.2;
-        qreal b = c.y() + 5.4;
-        folder.moveTo(l, t + 1.5);
-        folder.quadTo(l, t, l + 1.5, t);
-        folder.lineTo(l + 5.2, t);
-        folder.lineTo(l + 6.8, t + 2.0);
-        folder.lineTo(r - 1.5, t + 2.0);
-        folder.quadTo(r, t + 2.0, r, t + 3.5);
-        folder.lineTo(r, b - 1.5);
-        folder.quadTo(r, b, r - 1.5, b);
-        folder.lineTo(l + 1.5, b);
-        folder.quadTo(l, b, l, b - 1.5);
-        folder.closeSubpath();
-
-        painter.setPen(QPen(color, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter.setBrush(blujay_with_alpha(color, is_collapsed ? 0.24 : 0.12));
-        painter.drawPath(folder);
-        if (!is_collapsed) {
-            // Subtle open-flap line inside the folder when expanded.
-            painter.drawLine(QPointF(l + 1.2, t + 4.4), QPointF(r - 1.2, t + 4.4));
-        }
+        QRectF folder_rect(c.x() - 6.8, c.y() - 5.2, 13.6, 10.6);
+        draw_folder_icon(painter, folder_rect, is_collapsed, color, 1.35, is_collapsed ? 0.24 : 0.12, true);
     } else if (row_kind == BlujayOverlayRowKind::Bookmark) {
         // Crisp 5-point star for saved Shelf items without a cached favicon.
         QPainterPath star;
@@ -1131,13 +1134,11 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         }
     } else {
         bool is_verbatim_search = index.data(ROW_IS_VERBATIM_SEARCH_ROLE).toBool();
-        QColor private_accent = m_colors.is_dark ? QColor(0xb2, 0x8a, 0xff) : QColor(0x6d, 0x42, 0xc7);
-        QColor isolated_accent = m_colors.is_dark ? QColor(0x4f, 0xd1, 0xc5) : QColor(0x0d, 0x7a, 0x72);
         auto glyph_color = has_solid_selection
             ? m_colors.selection_text
-            : ((is_folder_row && session_mode == BlujayTabTree::FolderMode::Private) ? private_accent
-                  : ((is_folder_row && session_mode == BlujayTabTree::FolderMode::Isolated) ? isolated_accent
-                        : ((row_kind == BlujayOverlayRowKind::Go || is_verbatim_search || is_folder_row) ? m_colors.accent : (is_selected ? secondary_color : m_colors.muted_text))));
+            : (is_folder_row
+                      ? session_mode_accent(m_colors, session_mode)
+                      : ((row_kind == BlujayOverlayRowKind::Go || is_verbatim_search) ? m_colors.accent : (is_selected ? secondary_color : m_colors.muted_text)));
         draw_fallback_row_icon(painter, badge_rect, row_kind, is_collapsed, glyph_color);
     }
     painter.restore();
@@ -1203,9 +1204,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         if (session_mode == BlujayTabTree::FolderMode::Default)
             return;
         bool is_private = session_mode == BlujayTabTree::FolderMode::Private;
-        QColor mode_accent = is_private
-            ? (m_colors.is_dark ? QColor(0xb2, 0x8a, 0xff) : QColor(0x6d, 0x42, 0xc7))
-            : (m_colors.is_dark ? QColor(0x4f, 0xd1, 0xc5) : QColor(0x0d, 0x7a, 0x72));
+        QColor mode_accent = session_mode_accent(m_colors, session_mode);
         auto pill_bg = has_solid_selection
             ? blujay_with_alpha(m_colors.selection_text, 0.20)
             : blujay_with_alpha(mode_accent, m_colors.is_dark ? 0.22 : 0.13);

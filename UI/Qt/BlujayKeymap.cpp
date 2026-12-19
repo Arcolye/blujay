@@ -219,47 +219,39 @@ struct ListedShortcut {
     StringView description;
 };
 
+#if defined(AK_OS_MACOS)
+#    define BLUJAY_PRIMARY_MOD "⌘"
+#    define BLUJAY_PRIMARY_MOD_COMBINED "⌘"
+#    define BLUJAY_CTRL_MOD "⌃"
+#    define BLUJAY_TAP_MOD_NAME "Command"
+#else
+#    define BLUJAY_PRIMARY_MOD "Ctrl"
+#    define BLUJAY_PRIMARY_MOD_COMBINED "Ctrl+"
+#    define BLUJAY_CTRL_MOD "Ctrl"
+#    define BLUJAY_TAP_MOD_NAME "left Ctrl"
+#endif
+
 // Keys that work while looking at the page, outside the overlay.
 static constexpr auto s_page_shortcuts = to_array<ListedShortcut>({
-#if defined(AK_OS_MACOS)
-    { "⌘"sv, "Tap Command to open or close the overlay"sv },
-    { "⌘ L"sv, "Edit the address of this page"sv },
-    { "⌘ T"sv, "Jump to a tab or Shelf item, or open a new tab"sv },
-    { "⌘ /"sv, "Same as ⌘ T"sv },
-    { "⌘ ←"sv, "Back (hold ⌘ to see the history trail; ignored while editing text)"sv },
-    { "⌘ →"sv, "Forward (hold ⌘ to see the history trail; ignored while editing text)"sv },
-    { "⌘ 1–9"sv, "Jump to that item on the Shelf"sv },
-    { "⌃ Tab"sv, "Recent tabs: keep holding Ctrl and press Tab to move, let go to switch"sv },
-    { "⌃ Shift Tab"sv, "Recent tabs, starting from the least recent"sv },
-    { "⌘ Shift C"sv, "Copy the address of this page"sv },
-    { "⌘ Shift N"sv, "New Private folder"sv },
-    { "⌘ Click"sv, "Open a link in a background tab (so does a middle click)"sv },
-    { "⌘ Shift Click"sv, "Open a link in a new tab, and go to it"sv },
-#else
-    { "Ctrl"sv, "Tap left Ctrl to open or close the overlay"sv },
-    { "Ctrl L"sv, "Edit the address of this page"sv },
-    { "Ctrl T"sv, "Jump to a tab or Shelf item, or open a new tab"sv },
-    { "Ctrl /"sv, "Same as Ctrl T"sv },
-    { "Ctrl ←"sv, "Back (hold Ctrl to see the history trail; ignored while editing text)"sv },
-    { "Ctrl →"sv, "Forward (hold Ctrl to see the history trail; ignored while editing text)"sv },
-    { "Ctrl 1–9"sv, "Jump to that item on the Shelf"sv },
-    { "Ctrl Tab"sv, "Recent tabs: keep holding Ctrl and press Tab to move, let go to switch"sv },
-    { "Ctrl Shift Tab"sv, "Recent tabs, starting from the least recent"sv },
-    { "Ctrl Shift C"sv, "Copy the address of this page"sv },
-    { "Ctrl Shift N"sv, "New Private folder"sv },
-    { "Ctrl Click"sv, "Open a link in a background tab (so does a middle click)"sv },
-    { "Ctrl Shift Click"sv, "Open a link in a new tab, and go to it"sv },
-#endif
+    { BLUJAY_PRIMARY_MOD ""sv, "Tap " BLUJAY_TAP_MOD_NAME " to open or close the overlay"sv },
+    { BLUJAY_PRIMARY_MOD " L"sv, "Edit the address of this page"sv },
+    { BLUJAY_PRIMARY_MOD " T"sv, "Jump to a tab or Shelf item, or open a new tab"sv },
+    { BLUJAY_PRIMARY_MOD " /"sv, "Same as " BLUJAY_PRIMARY_MOD " T"sv },
+    { BLUJAY_PRIMARY_MOD " ←"sv, "Back (hold " BLUJAY_PRIMARY_MOD " to see the history trail; ignored while editing text)"sv },
+    { BLUJAY_PRIMARY_MOD " →"sv, "Forward (hold " BLUJAY_PRIMARY_MOD " to see the history trail; ignored while editing text)"sv },
+    { BLUJAY_PRIMARY_MOD " 1–9"sv, "Jump to that item on the Shelf"sv },
+    { BLUJAY_CTRL_MOD " Tab"sv, "Recent tabs: keep holding Ctrl and press Tab to move, let go to switch"sv },
+    { BLUJAY_CTRL_MOD " Shift Tab"sv, "Recent tabs, starting from the least recent"sv },
+    { BLUJAY_PRIMARY_MOD " Shift C"sv, "Copy the address of this page"sv },
+    { BLUJAY_PRIMARY_MOD " Shift N"sv, "New Private folder"sv },
+    { BLUJAY_PRIMARY_MOD " Click"sv, "Open a link in a background tab (so does a middle click)"sv },
+    { BLUJAY_PRIMARY_MOD " Shift Click"sv, "Open a link in a new tab, and go to it"sv },
 });
 
-// Keys that work while typing in the overlay's address field.
+// Keys that work while typing in the overlay's address bar.
 static constexpr auto s_address_shortcuts = to_array<ListedShortcut>({
     { "Enter"sv, "Go to the selected row: the address, a tab, a Shelf item, or a page from history"sv },
-#if defined(AK_OS_MACOS)
-    { "⌘ Enter"sv, "The same, in a new tab"sv },
-#else
-    { "Ctrl Enter"sv, "The same, in a new tab"sv },
-#endif
+    { BLUJAY_PRIMARY_MOD " Enter"sv, "The same, in a new tab"sv },
     { "↑ ↓"sv, "Select a row"sv },
     { "Esc"sv, "Stop typing, and use single keys again"sv },
 });
@@ -305,14 +297,15 @@ JsonValue blujay_shortcuts_as_json()
         address_shortcuts.must_append(shortcut_as_json(shortcut.keys, shortcut.description));
 
     JsonArray sections;
-#if defined(AK_OS_MACOS)
-    sections.must_append(section_as_json("In the overlay"sv, "Tap ⌘, then one key. Most are the letter of the ⌘ shortcut that does the same: tap ⌘, then W, is ⌘W."sv, move(command_shortcuts)));
-#else
-    sections.must_append(section_as_json("In the overlay"sv, "Tap Ctrl, then one key. Most are the letter of the Ctrl shortcut that does the same: tap Ctrl, then W, is Ctrl+W."sv, move(command_shortcuts)));
-#endif
+    sections.must_append(section_as_json("In the overlay"sv, "Tap " BLUJAY_PRIMARY_MOD ", then one key. Most are the letter of the " BLUJAY_PRIMARY_MOD " shortcut that does the same: tap " BLUJAY_PRIMARY_MOD ", then W, is " BLUJAY_PRIMARY_MOD_COMBINED "W."sv, move(command_shortcuts)));
     sections.must_append(section_as_json("On the page"sv, {}, move(page_shortcuts)));
     sections.must_append(section_as_json("Typing in the address bar"sv, {}, move(address_shortcuts)));
     return sections;
+
+#undef BLUJAY_PRIMARY_MOD
+#undef BLUJAY_PRIMARY_MOD_COMBINED
+#undef BLUJAY_CTRL_MOD
+#undef BLUJAY_TAP_MOD_NAME
 }
 
 }

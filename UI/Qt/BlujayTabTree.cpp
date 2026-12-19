@@ -890,38 +890,31 @@ Vector<BlujayTabTree::DeskFolderId> BlujayTabTree::all_folder_ids() const
     return ids;
 }
 
-Vector<BlujayTabTree::Entry> BlujayTabTree::ordered_entries(ReadonlySpan<void*> all_tabs, ReadonlySpan<void*> recent_tabs) const
-{
-    return ordered_entries(all_tabs, recent_tabs, OrderOptions {});
-}
-
-Vector<BlujayTabTree::Entry> BlujayTabTree::ordered_entries(ReadonlySpan<void*> all_tabs, ReadonlySpan<void*> recent_tabs, OrderOptions const& options) const
-{
-    HashTable<void*> live_tabs;
-    for (auto* tab : all_tabs) {
-        if (tab)
-            live_tabs.set(tab);
-    }
-
-    HashMap<void*, size_t> recency_rank;
-    for (size_t i = 0; i < recent_tabs.size(); ++i) {
-        if (auto* tab = recent_tabs[i]; tab && !recency_rank.contains(tab))
-            recency_rank.set(tab, i);
-    }
-
-    auto live_parent_of = [&](void* tab) -> void* {
-        auto* parent = parent_of(tab);
-        return (parent && live_tabs.contains(parent)) ? parent : nullptr;
+struct BlujayTabTree::LiveTreeContext {
+    struct SubtreeMetrics {
+        size_t best_rank { NumericLimits<size_t>::max() };
+        size_t live_count { 0 };
     };
 
-    auto count_live_descendants = [&](void* root_node) -> size_t {
+    BlujayTabTree const& tree;
+    HashTable<void*> live_tabs;
+    HashMap<void*, size_t> recency_rank;
+
+    void* live_parent_of(void* tab) const
+    {
+        auto* parent = tree.parent_of(tab);
+        return (parent && live_tabs.contains(parent)) ? parent : nullptr;
+    }
+
+    size_t count_live_descendants(void* root_node) const
+    {
         HashTable<void*> seen;
         size_t count = 0;
         auto walk = [&](auto& self, void* node) -> void {
             if (!node || seen.contains(node))
                 return;
             seen.set(node);
-            if (auto children = m_children.get(node); children.has_value()) {
+            if (auto children = tree.m_children.get(node); children.has_value()) {
                 for (auto* child : *children) {
                     if (!child || live_parent_of(child) != node || seen.contains(child))
                         continue;
@@ -932,36 +925,94 @@ Vector<BlujayTabTree::Entry> BlujayTabTree::ordered_entries(ReadonlySpan<void*> 
         };
         walk(walk, root_node);
         return count;
-    };
+    }
+
+    SubtreeMetrics scan_subtree(void* root_node) const
+    {
+        SubtreeMetrics metrics;
+        HashTable<void*> seen;
+        auto walk = [&](auto& self, void* node) -> void {
+            if (!node || !live_tabs.contains(node) || seen.contains(node))
+                return;
+            seen.set(node);
+            ++metrics.live_count;
+            if (auto rank = recency_rank.get(node); rank.has_value())
+                metrics.best_rank = min(metrics.best_rank, *rank);
+            if (auto children = tree.m_children.get(node); children.has_value()) {
+                for (auto* child : *children) {
+                    if (live_parent_of(child) == node)
+                        self(self, child);
+                }
+            }
+        };
+        walk(walk, root_node);
+        return metrics;
+    }
+
+    template<typename EmitCallback>
+    void emit_tab_subtree(void* root_node, size_t start_depth, bool respect_collapsed, void* always_expanded_root, HashTable<void*>& emitted, EmitCallback&& emit_node) const
+    {
+        auto walk = [&](auto& self, void* node, size_t depth) -> void {
+            if (!node || !live_tabs.contains(node) || emitted.contains(node))
+                return;
+            emitted.set(node);
+            auto descendants = count_live_descendants(node);
+            bool collapsed = respect_collapsed && descendants > 0 && tree.is_collapsed(node) && node != always_expanded_root;
+            emit_node(node, depth, descendants, collapsed);
+            if (collapsed)
+                return;
+            if (auto children = tree.m_children.get(node); children.has_value()) {
+                for (auto* child : *children) {
+                    if (live_parent_of(child) == node)
+                        self(self, child, depth + 1);
+                }
+            }
+        };
+        walk(walk, root_node, start_depth);
+    }
+};
+
+BlujayTabTree::LiveTreeContext BlujayTabTree::build_live_tree_context(ReadonlySpan<void*> all_tabs, ReadonlySpan<void*> recent_tabs) const
+{
+    LiveTreeContext context { *this, {}, {} };
+    for (auto* tab : all_tabs) {
+        if (tab)
+            context.live_tabs.set(tab);
+    }
+    for (size_t i = 0; i < recent_tabs.size(); ++i) {
+        if (auto* tab = recent_tabs[i]; tab && !context.recency_rank.contains(tab))
+            context.recency_rank.set(tab, i);
+    }
+    return context;
+}
+
+Vector<BlujayTabTree::Entry> BlujayTabTree::ordered_entries(ReadonlySpan<void*> all_tabs, ReadonlySpan<void*> recent_tabs) const
+{
+    return ordered_entries(all_tabs, recent_tabs, OrderOptions {});
+}
+
+Vector<BlujayTabTree::Entry> BlujayTabTree::ordered_entries(ReadonlySpan<void*> all_tabs, ReadonlySpan<void*> recent_tabs, OrderOptions const& options) const
+{
+    auto ctx = build_live_tree_context(all_tabs, recent_tabs);
 
     Vector<Entry> entries;
     entries.ensure_capacity(all_tabs.size());
     HashTable<void*> emitted;
 
-    auto emit_tree = [&](auto& self, void* node, size_t depth) -> void {
-        if (!node || !live_tabs.contains(node) || emitted.contains(node))
-            return;
-        emitted.set(node);
-        auto descendants = count_live_descendants(node);
-        bool collapsed = options.respect_collapsed && descendants > 0 && is_collapsed(node) && node != options.scope_root;
-        entries.append({
-            .tab = node,
-            .depth = depth,
-            .descendant_count = descendants,
-            .is_collapsed = collapsed,
-        });
-        if (collapsed)
-            return;
-        if (auto children = m_children.get(node); children.has_value()) {
-            for (auto* child : *children) {
-                if (live_parent_of(child) == node)
-                    self(self, child, depth + 1);
-            }
-        }
+    auto emit_tree = [&](void* root_node, size_t start_depth) {
+        ctx.emit_tab_subtree(root_node, start_depth, options.respect_collapsed, options.scope_root, emitted,
+            [&](void* node, size_t depth, size_t descendants, bool collapsed) {
+                entries.append({
+                    .tab = node,
+                    .depth = depth,
+                    .descendant_count = descendants,
+                    .is_collapsed = collapsed,
+                });
+            });
     };
 
-    if (options.scope_root && live_tabs.contains(options.scope_root)) {
-        emit_tree(emit_tree, options.scope_root, 0);
+    if (options.scope_root && ctx.live_tabs.contains(options.scope_root)) {
+        emit_tree(options.scope_root, 0);
         return entries;
     }
 
@@ -974,24 +1025,10 @@ Vector<BlujayTabTree::Entry> BlujayTabTree::ordered_entries(ReadonlySpan<void*> 
     Vector<RootInfo> roots;
     for (size_t i = 0; i < all_tabs.size(); ++i) {
         auto* tab = all_tabs[i];
-        if (!tab || live_parent_of(tab) != nullptr)
+        if (!tab || ctx.live_parent_of(tab) != nullptr)
             continue;
-
-        size_t best_rank = NumericLimits<size_t>::max();
-        HashTable<void*> seen;
-        auto scan_root = [&](auto& self, void* node) -> void {
-            if (!node || !live_tabs.contains(node) || seen.contains(node))
-                return;
-            seen.set(node);
-            if (auto rank = recency_rank.get(node); rank.has_value())
-                best_rank = min(best_rank, *rank);
-            if (auto children = m_children.get(node); children.has_value()) {
-                for (auto* child : *children)
-                    self(self, child);
-            }
-        };
-        scan_root(scan_root, tab);
-        roots.append({ .tab = tab, .best_rank = best_rank, .original_index = i });
+        auto metrics = ctx.scan_subtree(tab);
+        roots.append({ .tab = tab, .best_rank = metrics.best_rank, .original_index = i });
     }
 
     quick_sort(roots, [](RootInfo const& a, RootInfo const& b) {
@@ -1001,7 +1038,7 @@ Vector<BlujayTabTree::Entry> BlujayTabTree::ordered_entries(ReadonlySpan<void*> 
     });
 
     for (auto const& root : roots)
-        emit_tree(emit_tree, root.tab, 0);
+        emit_tree(root.tab, 0);
 
     if (!options.respect_collapsed) {
         for (auto* tab : all_tabs) {
@@ -1015,112 +1052,41 @@ Vector<BlujayTabTree::Entry> BlujayTabTree::ordered_entries(ReadonlySpan<void*> 
 
 Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpan<void*> all_tabs, ReadonlySpan<void*> recent_tabs, DeskOrderOptions const& options) const
 {
-    HashTable<void*> live_tabs;
-    for (auto* tab : all_tabs) {
-        if (tab)
-            live_tabs.set(tab);
-    }
-
-    HashMap<void*, size_t> recency_rank;
-    for (size_t i = 0; i < recent_tabs.size(); ++i) {
-        if (auto* tab = recent_tabs[i]; tab && !recency_rank.contains(tab))
-            recency_rank.set(tab, i);
-    }
-
-    auto live_parent_of = [&](void* tab) -> void* {
-        auto* parent = parent_of(tab);
-        return (parent && live_tabs.contains(parent)) ? parent : nullptr;
-    };
-
-    auto count_live_descendants = [&](void* root_node) -> size_t {
-        HashTable<void*> seen;
-        size_t count = 0;
-        auto walk = [&](auto& self, void* node) -> void {
-            if (!node || seen.contains(node))
-                return;
-            seen.set(node);
-            if (auto children = m_children.get(node); children.has_value()) {
-                for (auto* child : *children) {
-                    if (!child || live_parent_of(child) != node || seen.contains(child))
-                        continue;
-                    ++count;
-                    self(self, child);
-                }
-            }
-        };
-        walk(walk, root_node);
-        return count;
-    };
-
-    struct SubtreeMetrics {
-        size_t best_rank { NumericLimits<size_t>::max() };
-        size_t live_count { 0 };
-    };
-
-    auto scan_subtree = [&](void* root_node) -> SubtreeMetrics {
-        SubtreeMetrics metrics;
-        HashTable<void*> seen;
-        auto walk = [&](auto& self, void* node) -> void {
-            if (!node || !live_tabs.contains(node) || seen.contains(node))
-                return;
-            seen.set(node);
-            ++metrics.live_count;
-            if (auto rank = recency_rank.get(node); rank.has_value())
-                metrics.best_rank = min(metrics.best_rank, *rank);
-            if (auto children = m_children.get(node); children.has_value()) {
-                for (auto* child : *children) {
-                    if (live_parent_of(child) == node)
-                        self(self, child);
-                }
-            }
-        };
-        walk(walk, root_node);
-        return metrics;
-    };
+    auto ctx = build_live_tree_context(all_tabs, recent_tabs);
 
     Vector<DeskEntry> entries;
     entries.ensure_capacity(all_tabs.size() + m_folders.size());
     HashTable<void*> emitted;
 
-    auto emit_tab_tree = [&](auto& self, void* node, size_t depth) -> void {
-        if (!node || !live_tabs.contains(node) || emitted.contains(node))
-            return;
-        emitted.set(node);
-        auto descendants = count_live_descendants(node);
-        bool collapsed = options.respect_collapsed && descendants > 0 && is_collapsed(node);
-        entries.append({
-            .kind = DeskEntry::Kind::Tab,
-            .tab = node,
-            .folder_id = 0,
-            .depth = depth,
-            .descendant_count = descendants,
-            .is_collapsed = collapsed,
-        });
-        if (collapsed)
-            return;
-        if (auto children = m_children.get(node); children.has_value()) {
-            for (auto* child : *children) {
-                if (live_parent_of(child) == node)
-                    self(self, child, depth + 1);
-            }
-        }
+    auto emit_tab_tree = [&](void* root_node, size_t start_depth) {
+        ctx.emit_tab_subtree(root_node, start_depth, options.respect_collapsed, nullptr, emitted,
+            [&](void* node, size_t depth, size_t descendants, bool collapsed) {
+                entries.append({
+                    .kind = DeskEntry::Kind::Tab,
+                    .tab = node,
+                    .folder_id = 0,
+                    .depth = depth,
+                    .descendant_count = descendants,
+                    .is_collapsed = collapsed,
+                });
+            });
     };
 
-    HashMap<DeskFolderId, SubtreeMetrics> folder_metrics_cache;
+    HashMap<DeskFolderId, LiveTreeContext::SubtreeMetrics> folder_metrics_cache;
     HashTable<DeskFolderId> scanning_folders;
-    auto scan_folder = [&](auto& self, DeskFolderId folder_id) -> SubtreeMetrics {
+    auto scan_folder = [&](auto& self, DeskFolderId folder_id) -> LiveTreeContext::SubtreeMetrics {
         if (auto cached = folder_metrics_cache.get(folder_id); cached.has_value())
             return *cached;
         if (scanning_folders.contains(folder_id))
             return {};
         scanning_folders.set(folder_id);
 
-        SubtreeMetrics metrics;
+        LiveTreeContext::SubtreeMetrics metrics;
         if (auto const* folder = find_folder(folder_id)) {
             for (auto* peer : folder->root_tabs) {
-                if (!peer || !live_tabs.contains(peer))
+                if (!peer || !ctx.live_tabs.contains(peer))
                     continue;
-                auto m = scan_subtree(peer);
+                auto m = ctx.scan_subtree(peer);
                 metrics.best_rank = min(metrics.best_rank, m.best_rank);
                 metrics.live_count += m.live_count;
             }
@@ -1144,6 +1110,38 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
         size_t original_index { 0 };
     };
 
+    auto collect_folder_items = [&](DeskFolder const& folder) -> Vector<ContainerItem> {
+        Vector<ContainerItem> items;
+        size_t next_order = 0;
+        for (auto child_id : folder.child_folders) {
+            auto m = scan_folder(scan_folder, child_id);
+            if (m.live_count > 0) {
+                items.append({
+                    .kind = DeskEntry::Kind::Folder,
+                    .tab = nullptr,
+                    .folder_id = child_id,
+                    .best_rank = m.best_rank,
+                    .live_count = m.live_count,
+                    .original_index = next_order++,
+                });
+            }
+        }
+        for (auto* peer : folder.root_tabs) {
+            if (!peer || !ctx.live_tabs.contains(peer))
+                continue;
+            auto m = ctx.scan_subtree(peer);
+            items.append({
+                .kind = DeskEntry::Kind::Tab,
+                .tab = peer,
+                .folder_id = 0,
+                .best_rank = m.best_rank,
+                .live_count = m.live_count,
+                .original_index = next_order++,
+            });
+        }
+        return items;
+    };
+
     HashTable<DeskFolderId> emitted_folders;
     auto emit_items_at_depth = [&](auto& self, Vector<ContainerItem>& items, size_t depth) -> void {
         quick_sort(items, [](ContainerItem const& a, ContainerItem const& b) {
@@ -1154,7 +1152,7 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
 
         for (auto const& item : items) {
             if (item.kind == DeskEntry::Kind::Tab) {
-                emit_tab_tree(emit_tab_tree, item.tab, depth);
+                emit_tab_tree(item.tab, depth);
                 continue;
             }
 
@@ -1179,34 +1177,7 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
             if (collapsed)
                 continue;
 
-            Vector<ContainerItem> children;
-            size_t child_order = 0;
-            for (auto child_id : folder->child_folders) {
-                auto m = scan_folder(scan_folder, child_id);
-                if (m.live_count > 0) {
-                    children.append({
-                        .kind = DeskEntry::Kind::Folder,
-                        .tab = nullptr,
-                        .folder_id = child_id,
-                        .best_rank = m.best_rank,
-                        .live_count = m.live_count,
-                        .original_index = child_order++,
-                    });
-                }
-            }
-            for (auto* peer : folder->root_tabs) {
-                if (!peer || !live_tabs.contains(peer))
-                    continue;
-                auto m = scan_subtree(peer);
-                children.append({
-                    .kind = DeskEntry::Kind::Tab,
-                    .tab = peer,
-                    .folder_id = 0,
-                    .best_rank = m.best_rank,
-                    .live_count = m.live_count,
-                    .original_index = child_order++,
-                });
-            }
+            auto children = collect_folder_items(*folder);
             self(self, children, depth + 1);
         }
     };
@@ -1214,34 +1185,7 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
     // Scoped Desk Folder mode: emit direct child folders and peer tab trees inside the stepped-into folder at depth 0+.
     if (options.scope_folder_id.has_value()) {
         if (auto const* folder = find_folder(*options.scope_folder_id)) {
-            Vector<ContainerItem> scoped_items;
-            size_t next_order = 0;
-            for (auto child_id : folder->child_folders) {
-                auto m = scan_folder(scan_folder, child_id);
-                if (m.live_count > 0) {
-                    scoped_items.append({
-                        .kind = DeskEntry::Kind::Folder,
-                        .tab = nullptr,
-                        .folder_id = child_id,
-                        .best_rank = m.best_rank,
-                        .live_count = m.live_count,
-                        .original_index = next_order++,
-                    });
-                }
-            }
-            for (auto* peer : folder->root_tabs) {
-                if (!peer || !live_tabs.contains(peer))
-                    continue;
-                auto m = scan_subtree(peer);
-                scoped_items.append({
-                    .kind = DeskEntry::Kind::Tab,
-                    .tab = peer,
-                    .folder_id = 0,
-                    .best_rank = m.best_rank,
-                    .live_count = m.live_count,
-                    .original_index = next_order++,
-                });
-            }
+            auto scoped_items = collect_folder_items(*folder);
             emit_items_at_depth(emit_items_at_depth, scoped_items, 0);
             return entries;
         }
@@ -1268,9 +1212,9 @@ Vector<BlujayTabTree::DeskEntry> BlujayTabTree::ordered_desk_entries(ReadonlySpa
     }
 
     for (auto* tab : all_tabs) {
-        if (!tab || live_parent_of(tab) != nullptr || m_folder_of_root.contains(tab))
+        if (!tab || ctx.live_parent_of(tab) != nullptr || m_folder_of_root.contains(tab))
             continue;
-        auto m = scan_subtree(tab);
+        auto m = ctx.scan_subtree(tab);
         top_items.append({
             .kind = DeskEntry::Kind::Tab,
             .tab = tab,
@@ -1398,18 +1342,6 @@ void BlujayTabTree::restore_from_session_state(SessionState const& state, HashMa
 
     for (auto const& persisted : state.folders)
         restore_folder(restore_folder, persisted, {});
-}
-
-JsonObject BlujayTabTree::serialize_children_map(HashMap<i64, Vector<i64>> const& children_by_parent)
-{
-    SessionState state;
-    state.children_by_parent = children_by_parent;
-    return serialize_session_state(state);
-}
-
-HashMap<i64, Vector<i64>> BlujayTabTree::deserialize_children_map(JsonObject const& root)
-{
-    return deserialize_session_state(root).children_by_parent;
 }
 
 JsonObject BlujayTabTree::serialize_session_state(SessionState const& state)

@@ -129,7 +129,9 @@ public:
     static bool should_open_for_context_menu(WebView::ContextMenuRequest const&, Qt::CursorShape = Qt::ArrowCursor);
     // Computes the viewport-relative position for a page toast pill, anchored near a link click when available.
     static QPoint toast_position_for_viewport(QSize const& viewport_size, QSize const& toast_size, Optional<QPoint> anchor = {});
-    // Finds the 1-based visible Shelf bookmark in overlay order (skipping folders and collapsed folder contents).
+    // Lists up to 9 visible Shelf items in overlay 1–9 shortcut order (skipping folders and collapsed folder contents).
+    static Vector<BookmarkItem const*> numbered_shelf_bookmarks(Vector<BookmarkItem> const& items, HashTable<String> const& collapsed_folders);
+    // Finds the 1-based visible Shelf item in overlay order.
     static BookmarkItem const* find_numbered_shelf_bookmark(Vector<BookmarkItem> const& items, HashTable<String> const& collapsed_folders, int number);
 
     struct FolderModeChoice {
@@ -342,6 +344,8 @@ private:
     void show_row_context_menu(Pane, QListWidgetItem&, QPoint global_pos);
     void show_header_context_menu(Pane, QPoint global_pos);
     QMenu* create_overlay_menu();
+    void add_new_tab_actions(QMenu&);
+    void add_open_in_mode_actions(QMenu&, URL::URL const&);
     void rename_selected_item();
     void reload_selected_tab(bool bypass_cache);
     void toggle_mute_selected_tab();
@@ -358,8 +362,7 @@ private:
     void open_shelf_url(URL::URL const& url, bool force_new_tab) { open_shelf_url(url, force_new_tab, ShelfItemSession {}); }
     void open_shelf_url(URL::URL const&, bool force_new_tab, ShelfItemSession const&);
     void open_shelf_folder_all(String const& folder_id);
-    void open_url_in_private_tab(URL::URL const&);
-    void open_url_in_isolated_tab(URL::URL const&);
+    void open_url_in_session_mode(URL::URL const&, BlujayTabTree::FolderMode);
     void open_page(StringView url);
     bool is_in_private_scope() const;
     bool is_in_isolated_scope() const;
@@ -374,6 +377,8 @@ private:
     void clear_shelf_descendant_isolated_modes(StringView folder_id);
     void set_shelf_item_mode(String const& item_id, BlujayTabTree::FolderMode, bool is_folder);
     void set_desk_folder_mode(BlujayTabTree::DeskFolderId, BlujayTabTree::FolderMode);
+    bool record_shelf_item_session(String const& item_id, BlujayTabTree::FolderMode, Optional<String> const& existing_key = {}, Optional<String> const& parent_folder_id = {});
+    static QString mode_change_toast(QString const& subject, BlujayTabTree::FolderMode target_mode, BlujayTabTree::FolderMode parent_mode, bool erased_history = false);
     void clear_session_site_data(WebView::IsPrivate, String const& session_key, QString const& toast_message);
     void erase_urls_from_history(ReadonlySpan<URL::URL>);
     void close_tabs_without_undo(ReadonlySpan<void*>);
@@ -404,6 +409,8 @@ private:
     void promote_tab_to_folder(Tab* root, bool allow_auto_revert);
     void step_out_of_folder();
     void step_out_to_folder(Optional<BlujayTabTree::DeskFolderId> target_scope);
+    static Optional<String> append_bookmark_to_shelf_store(BookmarkStore&, URL::URL const&, Optional<String> const& title, Optional<String> const& favicon_hash, bool favicon_is_site_fallback, Optional<String> const& parent_folder_id, Optional<size_t> insert_index, bool load_cached_favicon = false);
+    static String restore_shelf_item_recursive(BookmarkStore&, BookmarkItem const&, Optional<String> const& parent_folder_id, Optional<size_t> target_index = {});
     Optional<String> add_tab_bookmark_to_shelf(Tab const&, Optional<String> const& target_folder_id, Optional<size_t> insert_index = {});
     void save_selected_to_shelf(bool whole_branch);
     void save_tab_to_shelf(Tab*, Optional<String> const& target_folder_id = {}, Optional<size_t> insert_index = {});
@@ -435,6 +442,8 @@ private:
     void finish_removing_tab_from_desk(Tab&);
     Optional<WebView::SessionHistorySnapshot> capture_tab_history_for_undo(Tab const&) const;
     Optional<size_t> capture_dissolving_ancestors_for_undo(UndoClosedTabs&, Optional<BlujayTabTree::DeskFolderId> start_folder, size_t closing_tab_count, Vector<void*> const& live_tabs) const;
+    void capture_dissolving_folder_metadata_for_undo(UndoClosedTabs&, BlujayTabTree::DeskFolderId, size_t closing_tab_count, Vector<void*> const& live_tabs) const;
+    Optional<size_t> recency_index_for_undo(HashMap<void*, size_t> const& tab_indices) const;
     void close_tab(Tab*);
     void close_desk_folder(BlujayTabTree::DeskFolderId);
     void push_undo_entry(UndoEntry);
@@ -442,7 +451,6 @@ private:
     Tab* selected_tab() const;
     QString selected_shelf_id() const;
     QString selected_row_url() const;
-    void go_to_shelf_number(int number);
     void rebuild_rows_keeping_selection();
     // Rebuilds the lists with the same row selected, wherever it moved to, such as when history arrives after typing.
     void rebuild_rows_keeping_current_item();

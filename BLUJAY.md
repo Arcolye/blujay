@@ -58,12 +58,12 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
 ### 2.3 Two-Pane Overlay: Desk & Shelf
 - **Layout:** Full-width top command band (Back, Forward, Reload, unified Address/Search bar, `+` New Tab button), centered two-column body (**Desk** on the left, **Shelf** on the right, separated by a vertical divider), and full-width bottom bar with contextual keycap hints (Command Mode, Editing Mode, inline folder creation, Undo availability) and footer buttons (`History`, `Downloads`, `Manage Shelf`, `Settings`).
 - **Streamlined Pane Headers:**
-  - Top bar `+` button is the single New Tab trigger (updating its tooltip to reflect the active Desk folder scope, with right-click access to `New Tab`, `New Isolated Tab`, and `New Private Tab`).
+  - Top bar `+` button is the single New Tab trigger (updating its tooltip to reflect the active Desk folder scope, with right-click access—shared with the Desk header menu via `add_new_tab_actions()`—to `New Tab`, `New Private Tab`, and, outside Private folders, `New Isolated Tab`).
   - Desk header displays `"Desk"` (or a multi-segment clickable breadcrumb `"‹ DESK › Parent › 📁 Current"` with mode pill when stepped into a Desk folder) and a right-aligned `+ Folder` ghost action (creating a top-level folder or subfolder in the active scope).
   - Shelf header displays `"Shelf"` and a matching right-aligned `+ Folder` ghost action.
 - **Custom Row Rendering (`OverlayRowDelegate` in `UI/Qt/BlujayOverlayWidgets.{h,cpp}`):**
   - **Favicon badges** scale images to fill the `24×24` rounded icon container (`badge_rect`) cleanly.
-  - **1–9 keycaps** sit in the left gutter of the Shelf for the first nine visible Shelf items.
+  - **1–9 keycaps** sit in the left gutter of the Shelf for the first nine visible Shelf items (computed by `numbered_shelf_bookmarks()`, shared between row rendering and `activate_shelf_number()` for both overlay `1`–`9` and page-level `Ctrl+1–9` / `⌘+1–9` shortcuts, skipping folders and collapsed folder contents).
   - **Currently displayed indicator** flush inside the left edge of Desk rows:
     - **Solid vertical accent bar** = currently displayed in *this* window (or inside a collapsed Desk folder).
     - **Dotted vertical accent bar** (3 vertical dots spanning the same 17px height) = currently displayed in *another* window (or inside a collapsed Desk folder).
@@ -81,7 +81,7 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
 ### 2.4 Nested Tabs & Desk Folders
 - **Data Model (`UI/Qt/BlujayTabTree.{h,cpp}`):** Maintains parent/child relationships between live tabs, per-tab collapse state, per-tab custom titles, and arbitrarily nestable **Desk Folders** (`DeskFolderId`, optional `parent_folder_id`, `child_folders`, title, `is_collapsed`, own `FolderMode`, `session_key`, `root_tabs`). Subfolders with `FolderMode::Default` inherit their enclosing folder's effective `Normal` / `Isolated` / `Private` session, or can introduce a tighter `Isolated` or `Private` session boundary of their own.
 - **Automatic Nesting (Forking):** Opening a link in a new tab (`Ctrl+Click`, middle-click, `target="_blank"`, `window.open`) attaches the new tab as the first child of its parent tab (`did_open_child_tab`). Duplicating a tab attaches it as a sibling (`did_duplicate_tab`).
-- **Desk Ordering:** Top-level items (loose tabs and top-level Desk folders) and sibling items inside any Desk folder (subfolders and direct tabs) are ordered by most recent activation (`tabs_by_recency()`). Within a branch or folder, descendants appear in pre-order beneath their parent/folder.
+- **Desk Ordering:** Top-level items (loose tabs and top-level Desk folders) and sibling items inside any Desk folder (subfolders and direct tabs) are ordered by most recent activation (`tabs_by_recency()`) through `BlujayTabTree`'s shared `LiveTreeContext`. Within a branch or folder, descendants appear in pre-order beneath their parent/folder.
 - **Stepping Into & Out of Folders (Folder Scoping):**
   - Pressing `→` on any collapsed Desk or Shelf row (`▸`) expands it inline first; pressing `→` again (or clicking) on a Desk folder steps into that folder (`m_scoped_desk_folder_id`), showing its subfolders and tabs at depth 0+ and displaying a clickable multi-segment breadcrumb (`‹ DESK › Parent › 📁 Current`) in the Desk header.
   - Pressing `→` on an expanded or leaf Desk tab (at Desk root or inside a folder) promotes it into a Desk folder/subfolder (flattening 1 level so the root and its direct children become peer tabs in the new folder) and steps into it. If you step back out (`←` / `Backspace` / breadcrumb) without adding/removing tabs, adding subfolders, renaming the folder, or changing its session mode, the ad-hoc folder automatically reverts cleanly back into the original tab/branch (`BlujayTabTree::revert_promoted_folder`). Explicitly choosing **Move Into Desk Folder / Subfolder** from the context menu creates a durable folder that does not auto-revert.
@@ -94,7 +94,7 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
 - **Closing Behavior & Return-to-Previous-Page:**
   - Pressing `W` on a Desk folder **always closes the entire folder and all tabs inside it** (no "dissolving"/unwrapping).
   - Closing the current tab returns focus to the previously visited tab using `m_activation_history` (strictly tabs the user actually visited, distinct from `m_recent_tabs` which places freshly forked background tabs at index 1 for `Ctrl+Tab`), falling back to parent tab, then `m_recent_tabs`.
-- **Persistence:** Saved asynchronously to `<profile>/data/BlujayTabTree.json` keyed by `SessionTabId` (parents/children, collapsed tabs, custom titles, non-Private folders with `mode` & `session_key`, and standalone Isolated tabs' `tab_sessions`). Private folders and tabs are never persisted.
+- **Persistence:** Saved asynchronously via `BlujayTabTree::SessionState` (`serialize_session_state` / `deserialize_session_state`) to `<profile>/data/BlujayTabTree.json` keyed by `SessionTabId` (parents/children, collapsed tabs, custom titles, non-Private folders with `mode` & `session_key`, and standalone Isolated tabs' `tab_sessions`). Private folders and tabs are never persisted.
 
 **Key files:** `UI/Qt/BlujayTabTree.{h,cpp}`, `UI/Qt/BlujayOverlay.{h,cpp}`, `UI/Qt/BlujayOverlayRows.cpp`, `UI/Qt/BlujayOverlayMenus.cpp`, `Libraries/LibWebView/Settings.{h,cpp}`, `Base/res/ladybird/about-pages/settings/tabs.js`, `Tests/UI/Qt/TestBlujayTabTree.cpp`.
 
@@ -171,7 +171,7 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 - **What `U` Undoes:** Closed single Desk tabs, closed tab branches (`Shift+W`), closed whole Desk folders (`W` on a folder), removed Shelf bookmarks and Shelf folders (including their `Isolated` / `Private` session metadata & `container_id`), and renames (Desk tabs, Desk folders, Shelf items).
 - **Fidelity:**
   - Restores full `SessionHistorySnapshot`, custom titles, collapsed flags, parent/child tree relationships, folder membership/mode/`session_key`, and **original recency position** on the Desk (rather than dropping restored tabs at the bottom).
-  - Private tabs and Private folders are intentionally **not** pushed onto the Undo stack.
+  - Private tabs, Private folders, and any Private descendant tabs inside a closed non-Private branch (`Shift+W`) are intentionally **not** pushed onto the Undo stack.
   - Concise toasts inform the user (e.g., `"Closed tab — press U to undo"`, `"Closed folder — press U to undo"`—deliberately omitting tab/folder names to keep toasts scannable).
 - **`Shift+T` Deduplication:** When `U` restores closed tabs, `consume_session_closed_tabs()` removes matching entries from Ladybird's `SessionStore` recently-closed units so pressing `Shift+T` afterward won't reopen duplicates; conversely, `did_reopen_tab()` consumes matching entries from `m_undo_stack` when `Shift+T` is used directly.
 

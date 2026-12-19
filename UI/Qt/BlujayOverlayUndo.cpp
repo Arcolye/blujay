@@ -42,7 +42,9 @@ Optional<FoundShelfItemLocation> find_shelf_item_location(Vector<BookmarkItem> c
     return {};
 }
 
-String restore_shelf_item_recursive(BookmarkStore& store, BookmarkItem const& item, Optional<String> const& parent_folder_id, Optional<size_t> target_index = {})
+}
+
+String BlujayOverlay::restore_shelf_item_recursive(BookmarkStore& store, BookmarkItem const& item, Optional<String> const& parent_folder_id, Optional<size_t> target_index)
 {
     Optional<String const&> parent_ref;
     if (parent_folder_id.has_value())
@@ -70,22 +72,7 @@ String restore_shelf_item_recursive(BookmarkStore& store, BookmarkItem const& it
     }
 
     auto const& bookmark = item.bookmark();
-    store.add_bookmark(bookmark.url, bookmark.title, bookmark.favicon_hash, parent_ref, bookmark.favicon_is_site_fallback);
-    String new_id;
-    if (parent_folder_id.has_value()) {
-        if (auto parent = store.find_item_by_id(*parent_folder_id); parent.has_value() && parent->is_folder() && !parent->folder().children.is_empty())
-            new_id = parent->folder().children.last().id;
-    } else if (!store.root_items().is_empty()) {
-        new_id = store.root_items().last().id;
-    }
-    if (!new_id.is_empty() && target_index.has_value()) {
-        auto count = current_list_size();
-        if (count > 0 && *target_index < count - 1)
-            store.move_item(new_id, parent_ref, *target_index);
-    }
-    return new_id;
-}
-
+    return append_bookmark_to_shelf_store(store, bookmark.url, bookmark.title, bookmark.favicon_hash, bookmark.favicon_is_site_fallback, parent_folder_id, target_index, false).value_or(String {});
 }
 
 Optional<WebView::SessionHistorySnapshot> BlujayOverlay::capture_tab_history_for_undo(Tab const& tab) const
@@ -126,6 +113,27 @@ Optional<size_t> BlujayOverlay::capture_dissolving_ancestors_for_undo(UndoClosed
         parent_snap_idx = idx;
     }
     return parent_snap_idx;
+}
+
+void BlujayOverlay::capture_dissolving_folder_metadata_for_undo(UndoClosedTabs& undo_entry, BlujayTabTree::DeskFolderId folder_id, size_t closing_tab_count, Vector<void*> const& live_tabs) const
+{
+    if (!capture_dissolving_ancestors_for_undo(undo_entry, folder_id, closing_tab_count, live_tabs).has_value())
+        return;
+    undo_entry.original_folder_id = folder_id;
+    undo_entry.folder_title = m_tab_tree.folder_title(folder_id);
+    undo_entry.folder_mode = m_tab_tree.own_folder_mode(folder_id);
+    undo_entry.folder_collapsed = m_tab_tree.is_folder_collapsed(folder_id);
+    undo_entry.was_scoped = (m_scoped_desk_folder_id == folder_id);
+}
+
+Optional<size_t> BlujayOverlay::recency_index_for_undo(HashMap<void*, size_t> const& tab_indices) const
+{
+    auto recency = const_cast<BlujayOverlay*>(this)->tabs_by_recency();
+    for (size_t i = 0; i < recency.size(); ++i) {
+        if (tab_indices.contains(recency[i]))
+            return i;
+    }
+    return {};
 }
 
 void BlujayOverlay::push_undo_entry(UndoEntry entry)
@@ -246,14 +254,7 @@ void BlujayOverlay::close_desk_folder(BlujayTabTree::DeskFolderId folder_id)
     HashMap<void*, size_t> index_of_tab;
     for (size_t i = 0; i < ordered_non_private.size(); ++i)
         index_of_tab.set(ordered_non_private[i].raw_tab, i);
-
-    auto recency = tabs_by_recency();
-    for (size_t i = 0; i < recency.size(); ++i) {
-        if (index_of_tab.contains(recency[i])) {
-            undo_entry.recency_index = i;
-            break;
-        }
-    }
+    undo_entry.recency_index = recency_index_for_undo(index_of_tab);
 
     Vector<QPointer<Tab>> ordered_pointers;
     ordered_pointers.ensure_capacity(ordered_non_private.size());
@@ -394,31 +395,25 @@ void BlujayOverlay::close_selected_branch()
     undo_entry.external_parent_tab = parent_tab_of(root);
     undo_entry.existing_folder_id = m_tab_tree.folder_of(root);
     undo_entry.session_key = root->session_key();
-    if (undo_entry.existing_folder_id.has_value()) {
-        if (capture_dissolving_ancestors_for_undo(undo_entry, undo_entry.existing_folder_id, ordered.size(), all_tabs).has_value()) {
-            undo_entry.original_folder_id = undo_entry.existing_folder_id;
-            undo_entry.folder_title = m_tab_tree.folder_title(*undo_entry.existing_folder_id);
-            undo_entry.folder_mode = m_tab_tree.own_folder_mode(*undo_entry.existing_folder_id);
-            undo_entry.folder_collapsed = m_tab_tree.is_folder_collapsed(*undo_entry.existing_folder_id);
-            undo_entry.was_scoped = (m_scoped_desk_folder_id == undo_entry.existing_folder_id);
-        }
+    if (undo_entry.existing_folder_id.has_value())
+        capture_dissolving_folder_metadata_for_undo(undo_entry, *undo_entry.existing_folder_id, ordered.size(), all_tabs);
+
+    // Filter out any Private descendant tabs so undoing a Normal branch never restores a Private tab as non-Private.
+    Vector<void*> ordered_non_private;
+    ordered_non_private.ensure_capacity(ordered.size());
+    for (auto* raw_tab : ordered) {
+        if (auto* tab = static_cast<Tab*>(raw_tab); tab && tab->is_private() == WebView::IsPrivate::No)
+            ordered_non_private.append(raw_tab);
     }
 
     HashMap<void*, size_t> index_of_tab;
-    for (size_t i = 0; i < ordered.size(); ++i)
-        index_of_tab.set(ordered[i], i);
-
-    auto recency = tabs_by_recency();
-    for (size_t i = 0; i < recency.size(); ++i) {
-        if (index_of_tab.contains(recency[i])) {
-            undo_entry.recency_index = i;
-            break;
-        }
-    }
+    for (size_t i = 0; i < ordered_non_private.size(); ++i)
+        index_of_tab.set(ordered_non_private[i], i);
+    undo_entry.recency_index = recency_index_for_undo(index_of_tab);
 
     Vector<QPointer<Tab>> ordered_pointers;
-    ordered_pointers.ensure_capacity(ordered.size());
-    for (auto* raw_tab : ordered) {
+    ordered_pointers.ensure_capacity(ordered_non_private.size());
+    for (auto* raw_tab : ordered_non_private) {
         auto* tab = static_cast<Tab*>(raw_tab);
         ordered_pointers.append(tab);
 
@@ -452,7 +447,9 @@ void BlujayOverlay::close_selected_branch()
 
     if (closed_count == ordered_pointers.size()) {
         push_undo_entry(AK::move(undo_entry));
-        show_toast(tr("Closed %1 tabs — press U to undo").arg(static_cast<int>(closed_count)));
+        show_toast(closed_count == 1
+                ? tr("Closed tab — press U to undo")
+                : tr("Closed %1 tabs — press U to undo").arg(static_cast<int>(closed_count)));
     }
 }
 

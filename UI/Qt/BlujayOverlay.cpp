@@ -250,18 +250,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
         if (m_mode == Mode::Switcher)
             return;
         auto* menu = create_overlay_menu();
-        connect(menu->addAction(tr("New Tab")), &QAction::triggered, this, [this] {
-            set_active_pane(Pane::Desk, false);
-            start_editing(Mode::NewTab, false);
-        });
-        connect(menu->addAction(tr("New Isolated Tab")), &QAction::triggered, this, [this] {
-            set_active_pane(Pane::Desk, false);
-            start_editing(Mode::NewTab, false, BlujayTabTree::FolderMode::Isolated);
-        });
-        connect(menu->addAction(tr("New Private Tab")), &QAction::triggered, this, [this] {
-            set_active_pane(Pane::Desk, false);
-            start_editing(Mode::NewTab, false, BlujayTabTree::FolderMode::Private);
-        });
+        add_new_tab_actions(*menu);
         menu->popup(m_new_tab_button->mapToGlobal(pos));
     });
     top_row->addWidget(m_new_tab_button);
@@ -744,6 +733,41 @@ void BlujayOverlay::clear_shelf_descendant_isolated_modes(StringView folder_id)
     walk(walk, item->folder().children);
 }
 
+QString BlujayOverlay::mode_change_toast(QString const& subject, BlujayTabTree::FolderMode target_mode, BlujayTabTree::FolderMode parent_mode, bool erased_history)
+{
+    if (target_mode == BlujayTabTree::FolderMode::Private)
+        return erased_history ? tr("%1 set to Private (erased from history)").arg(subject) : tr("%1 set to Private").arg(subject);
+    if (target_mode == BlujayTabTree::FolderMode::Isolated)
+        return tr("%1 set to Isolated").arg(subject);
+    if (parent_mode == BlujayTabTree::FolderMode::Isolated)
+        return tr("%1 now inherits parent Isolated session").arg(subject);
+    if (parent_mode == BlujayTabTree::FolderMode::Private)
+        return tr("%1 now inherits parent Private session").arg(subject);
+    return tr("%1 set to Normal").arg(subject);
+}
+
+bool BlujayOverlay::record_shelf_item_session(String const& item_id, BlujayTabTree::FolderMode mode, Optional<String> const& existing_key, Optional<String> const& parent_folder_id)
+{
+    if (item_id.is_empty() || mode == BlujayTabTree::FolderMode::Default)
+        return false;
+
+    auto inherited = parent_folder_id.has_value() ? shelf_item_session(*parent_folder_id) : ShelfItemSession {};
+    if (mode == BlujayTabTree::FolderMode::Private) {
+        if (parent_folder_id.has_value() && inherited.mode == BlujayTabTree::FolderMode::Private)
+            return false;
+        m_shelf_item_sessions.set(item_id, { .mode = BlujayTabTree::FolderMode::Private, .container_id = {} });
+        return true;
+    }
+
+    auto container_id = (existing_key.has_value() && !existing_key->is_empty())
+        ? *existing_key
+        : next_isolated_container_id();
+    if (parent_folder_id.has_value() && inherited.mode == BlujayTabTree::FolderMode::Isolated && inherited.container_id == container_id)
+        return false;
+    m_shelf_item_sessions.set(item_id, { .mode = BlujayTabTree::FolderMode::Isolated, .container_id = AK::move(container_id) });
+    return true;
+}
+
 void BlujayOverlay::set_shelf_item_mode(String const& item_id, BlujayTabTree::FolderMode mode, bool is_folder)
 {
     if (item_id.is_empty())
@@ -762,23 +786,11 @@ void BlujayOverlay::set_shelf_item_mode(String const& item_id, BlujayTabTree::Fo
             clear_shelf_descendant_isolated_modes(item_id);
     } else {
         auto existing = m_shelf_item_sessions.get(item_id);
-        auto container_id = (existing.has_value() && existing->container_id.has_value() && !existing->container_id->is_empty())
-            ? *existing->container_id
-            : next_isolated_container_id();
-        m_shelf_item_sessions.set(item_id, { .mode = BlujayTabTree::FolderMode::Isolated, .container_id = AK::move(container_id) });
+        record_shelf_item_session(item_id, mode, existing.has_value() ? existing->container_id : Optional<String> {});
     }
     persist_shelf_state();
     rebuild_rows_keeping_current_item();
-    if (mode == BlujayTabTree::FolderMode::Private)
-        show_toast(is_folder ? tr("Shelf folder set to Private") : tr("Shelf item set to Private"));
-    else if (mode == BlujayTabTree::FolderMode::Isolated)
-        show_toast(is_folder ? tr("Shelf folder set to Isolated") : tr("Shelf item set to Isolated"));
-    else if (parent_effective_mode == BlujayTabTree::FolderMode::Isolated)
-        show_toast(is_folder ? tr("Shelf folder now inherits parent Isolated session") : tr("Shelf item now inherits parent Isolated session"));
-    else if (parent_effective_mode == BlujayTabTree::FolderMode::Private)
-        show_toast(is_folder ? tr("Shelf folder now inherits parent Private session") : tr("Shelf item now inherits parent Private session"));
-    else
-        show_toast(is_folder ? tr("Shelf folder set to Normal") : tr("Shelf item set to Normal"));
+    show_toast(mode_change_toast(is_folder ? tr("Shelf folder") : tr("Shelf item"), mode, parent_effective_mode));
 }
 
 WebView::Autocomplete& BlujayOverlay::active_autocomplete()
@@ -1667,14 +1679,7 @@ void BlujayOverlay::did_close_tab(Tab& tab)
             if (existing_folder.has_value()) {
                 // NB: BrowserWindow::close_tab already removed `tab` from the tab strip before calling did_close_tab,
                 // so walk up from existing_folder to record any ancestor folders that will dissolve with this last tab.
-                auto live = all_window_tabs();
-                if (capture_dissolving_ancestors_for_undo(undo_entry, existing_folder, 0, live).has_value()) {
-                    undo_entry.original_folder_id = existing_folder;
-                    undo_entry.folder_title = m_tab_tree.folder_title(*existing_folder);
-                    undo_entry.folder_mode = m_tab_tree.own_folder_mode(*existing_folder);
-                    undo_entry.folder_collapsed = m_tab_tree.is_folder_collapsed(*existing_folder);
-                    undo_entry.was_scoped = (m_scoped_desk_folder_id == existing_folder);
-                }
+                capture_dissolving_folder_metadata_for_undo(undo_entry, *existing_folder, 0, all_window_tabs());
             }
 
             auto history = capture_tab_history_for_undo(tab);
@@ -2427,29 +2432,21 @@ BlujayOverlay::TargetSession BlujayOverlay::resolve_target_session(ShelfItemSess
     return {};
 }
 
-void BlujayOverlay::open_url_in_private_tab(URL::URL const& url)
+void BlujayOverlay::open_url_in_session_mode(URL::URL const& url, BlujayTabTree::FolderMode mode)
 {
-    auto session_key = next_private_session_key();
+    bool const is_private = mode == BlujayTabTree::FolderMode::Private;
+    auto session_key = is_private ? next_private_session_key() : next_isolated_container_id();
     QPointer<Tab> placeholder = untouched_blank_placeholder();
     if (isVisible())
         close();
-    (void)m_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab(), WebView::IsPrivate::Yes, AK::move(session_key));
-    cleanup_untouched_blank_placeholder(placeholder);
-    show_toast(tr("Opened in Private tab"));
-}
-
-void BlujayOverlay::open_url_in_isolated_tab(URL::URL const& url)
-{
-    auto container_id = next_isolated_container_id();
-    QPointer<Tab> placeholder = untouched_blank_placeholder();
-    if (isVisible())
-        close();
-    if (is_in_private_scope())
+    if (!is_private && is_in_private_scope())
         set_desk_scope_folder({});
-    (void)m_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab(), WebView::IsPrivate::No, AK::move(container_id));
+    (void)m_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab(),
+        is_private ? WebView::IsPrivate::Yes : WebView::IsPrivate::No, AK::move(session_key));
     cleanup_untouched_blank_placeholder(placeholder);
-    schedule_persist_tab_tree();
-    show_toast(tr("Opened in Isolated tab"));
+    if (!is_private)
+        schedule_persist_tab_tree();
+    show_toast(is_private ? tr("Opened in Private tab") : tr("Opened in Isolated tab"));
 }
 
 void BlujayOverlay::clear_session_site_data(WebView::IsPrivate is_private, String const& session_key, QString const& toast_message)
@@ -2636,16 +2633,7 @@ void BlujayOverlay::set_desk_folder_mode(BlujayTabTree::DeskFolderId folder_id, 
     rebuild_rows_keeping_current_item();
     update_pane_headers();
     notify_desk_changed();
-    if (target_mode == BlujayTabTree::FolderMode::Private)
-        show_toast(tr("Folder set to Private (erased from history)"));
-    else if (target_mode == BlujayTabTree::FolderMode::Isolated)
-        show_toast(tr("Folder set to Isolated"));
-    else if (parent_effective_mode == BlujayTabTree::FolderMode::Isolated)
-        show_toast(tr("Folder now inherits parent Isolated session"));
-    else if (parent_effective_mode == BlujayTabTree::FolderMode::Private)
-        show_toast(tr("Folder now inherits parent Private session"));
-    else
-        show_toast(tr("Folder set to Normal"));
+    show_toast(mode_change_toast(tr("Folder"), target_mode, parent_effective_mode, true));
 }
 
 void BlujayOverlay::create_new_private_folder(Optional<URL::URL> initial_url, Optional<String> title)
@@ -2674,7 +2662,7 @@ void BlujayOverlay::create_new_private_folder(Optional<URL::URL> initial_url, Op
 void BlujayOverlay::open_shelf_url(URL::URL const& url, bool force_new_tab, ShelfItemSession const& item_session)
 {
     if (m_pending_new_tab_mode == BlujayTabTree::FolderMode::Default && item_session.mode == BlujayTabTree::FolderMode::Private && !is_in_private_scope()) {
-        open_url_in_private_tab(url);
+        open_url_in_session_mode(url, BlujayTabTree::FolderMode::Private);
         return;
     }
 
@@ -2935,22 +2923,14 @@ Optional<String> BlujayOverlay::current_shelf_target_folder_id() const
 void BlujayOverlay::toggle_collapse_selected()
 {
     if (m_active_pane == Pane::Shelf) {
-        auto* item = m_shelf_rows->currentItem();
-        if (!item)
-            return;
-        auto kind = static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt());
-        String folder_id;
-        if (kind == RowKind::ShelfFolder)
-            folder_id = ak_string_from_qstring(item->data(ROW_SHELF_ID_ROLE).toString());
-        else if (kind == RowKind::Bookmark && !item->data(ROW_SHELF_PARENT_ID_ROLE).toString().isEmpty())
-            folder_id = ak_string_from_qstring(item->data(ROW_SHELF_PARENT_ID_ROLE).toString());
-        else
+        auto folder_id = current_shelf_target_folder_id();
+        if (!folder_id.has_value())
             return;
 
-        if (m_collapsed_shelf_folders.remove(folder_id)) {
+        if (m_collapsed_shelf_folders.remove(*folder_id)) {
             // expanded
         } else {
-            m_collapsed_shelf_folders.set(folder_id);
+            m_collapsed_shelf_folders.set(*folder_id);
         }
         persist_shelf_state();
         rebuild_rows_keeping_current_item();
@@ -3245,37 +3225,48 @@ void BlujayOverlay::step_out_to_folder(Optional<BlujayTabTree::DeskFolderId> tar
     update_hint();
 }
 
+Optional<String> BlujayOverlay::append_bookmark_to_shelf_store(BookmarkStore& store, URL::URL const& url, Optional<String> const& title, Optional<String> const& favicon_hash, bool favicon_is_site_fallback, Optional<String> const& parent_folder_id, Optional<size_t> insert_index, bool load_cached_favicon)
+{
+    Optional<String const&> folder_ref;
+    if (parent_folder_id.has_value())
+        folder_ref = *parent_folder_id;
+
+    if (load_cached_favicon) {
+        Application::bookmarks().add_bookmark({
+                                                  .url = url,
+                                                  .title = title,
+                                                  .favicon_hash = favicon_hash,
+                                                  .favicon_is_site_fallback = favicon_is_site_fallback,
+                                              },
+            folder_ref);
+    } else {
+        store.add_bookmark(url, title, favicon_hash, folder_ref, favicon_is_site_fallback);
+    }
+
+    Optional<String> new_id;
+    size_t list_size = 0;
+    if (parent_folder_id.has_value()) {
+        if (auto parent = store.find_item_by_id(*parent_folder_id); parent.has_value() && parent->is_folder() && !parent->folder().children.is_empty()) {
+            list_size = parent->folder().children.size();
+            new_id = parent->folder().children.last().id;
+        }
+    } else if (!store.root_items().is_empty()) {
+        list_size = store.root_items().size();
+        new_id = store.root_items().last().id;
+    }
+
+    if (new_id.has_value() && insert_index.has_value() && list_size > 0 && *insert_index < list_size - 1)
+        store.move_item(*new_id, folder_ref, *insert_index);
+    return new_id;
+}
+
 Optional<String> BlujayOverlay::add_tab_bookmark_to_shelf(Tab const& tab, Optional<String> const& target_folder_id, Optional<size_t> insert_index)
 {
-    auto& store = Application::bookmark_store();
     auto title_qstr = display_title_for_tab(&tab);
     Optional<String> title = title_qstr.isEmpty() ? Optional<String> {} : Optional<String> { ak_string_from_qstring(title_qstr) };
     Optional<String> favicon_hash = tab.is_loaded() ? tab.view().favicon_hash() : Optional<String> {};
     bool favicon_is_site_fallback = tab.is_loaded() && tab.view().favicon_is_root();
-
-    Optional<String const&> folder_ref;
-    if (target_folder_id.has_value())
-        folder_ref = *target_folder_id;
-
-    Application::bookmarks().add_bookmark({
-                                              .url = tab.url(),
-                                              .title = AK::move(title),
-                                              .favicon_hash = AK::move(favicon_hash),
-                                              .favicon_is_site_fallback = favicon_is_site_fallback,
-                                          },
-        folder_ref);
-
-    Optional<String> new_id;
-    if (target_folder_id.has_value()) {
-        if (auto parent = store.find_item_by_id(*target_folder_id); parent.has_value() && parent->is_folder() && !parent->folder().children.is_empty())
-            new_id = parent->folder().children.last().id;
-    } else if (!store.root_items().is_empty()) {
-        new_id = store.root_items().last().id;
-    }
-
-    if (new_id.has_value() && insert_index.has_value())
-        store.move_item(*new_id, folder_ref, *insert_index);
-    return new_id;
+    return append_bookmark_to_shelf_store(Application::bookmark_store(), tab.url(), title, favicon_hash, favicon_is_site_fallback, target_folder_id, insert_index, true);
 }
 
 void BlujayOverlay::save_tab_to_shelf(Tab* tab, Optional<String> const& target_folder_id, Optional<size_t> insert_index)
@@ -3284,22 +3275,8 @@ void BlujayOverlay::save_tab_to_shelf(Tab* tab, Optional<String> const& target_f
         return;
 
     auto new_id = add_tab_bookmark_to_shelf(*tab, target_folder_id, insert_index);
-    if (new_id.has_value()) {
-        auto tab_mode = mode_of_tab(tab);
-        auto inherited = target_folder_id.has_value() ? shelf_item_session(*target_folder_id) : ShelfItemSession {};
-        if (tab_mode == BlujayTabTree::FolderMode::Private && inherited.mode != BlujayTabTree::FolderMode::Private) {
-            m_shelf_item_sessions.set(*new_id, { .mode = BlujayTabTree::FolderMode::Private, .container_id = {} });
-            persist_shelf_state();
-        } else if (tab_mode == BlujayTabTree::FolderMode::Isolated) {
-            auto container_id = (tab->session_key().has_value() && !tab->session_key()->is_empty())
-                ? *tab->session_key()
-                : next_isolated_container_id();
-            if (inherited.mode != BlujayTabTree::FolderMode::Isolated || inherited.container_id != container_id) {
-                m_shelf_item_sessions.set(*new_id, { .mode = BlujayTabTree::FolderMode::Isolated, .container_id = AK::move(container_id) });
-                persist_shelf_state();
-            }
-        }
-    }
+    if (new_id.has_value() && record_shelf_item_session(*new_id, mode_of_tab(tab), tab->session_key(), target_folder_id))
+        persist_shelf_state();
     if (target_folder_id.has_value())
         m_collapsed_shelf_folders.remove(*target_folder_id);
     show_toast(tr("Saved to Shelf ★"));
@@ -3337,17 +3314,8 @@ void BlujayOverlay::save_branch_to_shelf(Tab* root, Optional<String> const& targ
     Optional<String> new_folder_opt = new_folder_id;
     for (auto* t : savable)
         (void)add_tab_bookmark_to_shelf(*t, new_folder_opt);
-    auto root_mode = mode_of_tab(root);
-    if (root_mode == BlujayTabTree::FolderMode::Private) {
-        m_shelf_item_sessions.set(new_folder_id, { .mode = BlujayTabTree::FolderMode::Private, .container_id = {} });
+    if (record_shelf_item_session(new_folder_id, mode_of_tab(root), root->session_key()))
         persist_shelf_state();
-    } else if (root_mode == BlujayTabTree::FolderMode::Isolated) {
-        auto container_id = (root->session_key().has_value() && !root->session_key()->is_empty())
-            ? *root->session_key()
-            : next_isolated_container_id();
-        m_shelf_item_sessions.set(new_folder_id, { .mode = BlujayTabTree::FolderMode::Isolated, .container_id = AK::move(container_id) });
-        persist_shelf_state();
-    }
     if (target_folder_id.has_value())
         m_collapsed_shelf_folders.remove(*target_folder_id);
     show_toast(tr("Saved %1 tabs to Shelf folder").arg(savable.size()));
@@ -3387,14 +3355,8 @@ void BlujayOverlay::save_desk_folder_to_shelf(BlujayTabTree::DeskFolderId folder
 
         auto mode = is_root ? m_tab_tree.folder_mode(current_id) : m_tab_tree.own_folder_mode(current_id);
         auto key = is_root ? m_tab_tree.folder_session_key(current_id) : m_tab_tree.own_folder_session_key(current_id);
-        if (mode == BlujayTabTree::FolderMode::Private) {
-            m_shelf_item_sessions.set(new_folder_id, { .mode = BlujayTabTree::FolderMode::Private, .container_id = {} });
+        if (record_shelf_item_session(new_folder_id, mode, key))
             shelf_state_dirty = true;
-        } else if (mode == BlujayTabTree::FolderMode::Isolated) {
-            auto container_id = (key.has_value() && !key->is_empty()) ? *key : next_isolated_container_id();
-            m_shelf_item_sessions.set(new_folder_id, { .mode = BlujayTabTree::FolderMode::Isolated, .container_id = AK::move(container_id) });
-            shelf_state_dirty = true;
-        }
 
         auto effective_folder_mode = m_tab_tree.folder_mode(current_id);
         auto effective_folder_key = m_tab_tree.folder_session_key(current_id);
@@ -3408,14 +3370,8 @@ void BlujayOverlay::save_desk_folder_to_shelf(BlujayTabTree::DeskFolderId folder
                 auto tab_mode = mode_of_tab(t);
                 if (bookmark_id.has_value() && tab_mode != BlujayTabTree::FolderMode::Default
                     && (tab_mode != effective_folder_mode || t->session_key() != effective_folder_key)) {
-                    if (tab_mode == BlujayTabTree::FolderMode::Private) {
-                        m_shelf_item_sessions.set(*bookmark_id, { .mode = BlujayTabTree::FolderMode::Private, .container_id = {} });
+                    if (record_shelf_item_session(*bookmark_id, tab_mode, t->session_key()))
                         shelf_state_dirty = true;
-                    } else if (tab_mode == BlujayTabTree::FolderMode::Isolated) {
-                        auto container_id = (t->session_key().has_value() && !t->session_key()->is_empty()) ? *t->session_key() : next_isolated_container_id();
-                        m_shelf_item_sessions.set(*bookmark_id, { .mode = BlujayTabTree::FolderMode::Isolated, .container_id = AK::move(container_id) });
-                        shelf_state_dirty = true;
-                    }
                 }
             }
         }
@@ -3644,13 +3600,8 @@ void BlujayOverlay::commit_inline_edit()
         if (parent_folder_id.has_value())
             parent_ref = *parent_folder_id;
         auto new_folder_id = Application::bookmark_store().add_folder(ak_string_from_qstring(text), parent_ref);
-        if (mode == BlujayTabTree::FolderMode::Private) {
-            m_shelf_item_sessions.set(new_folder_id, { .mode = BlujayTabTree::FolderMode::Private, .container_id = {} });
+        if (record_shelf_item_session(new_folder_id, mode))
             persist_shelf_state();
-        } else if (mode == BlujayTabTree::FolderMode::Isolated) {
-            m_shelf_item_sessions.set(new_folder_id, { .mode = BlujayTabTree::FolderMode::Isolated, .container_id = next_isolated_container_id() });
-            persist_shelf_state();
-        }
         if (parent_folder_id.has_value())
             m_collapsed_shelf_folders.remove(*parent_folder_id);
         set_active_pane(Pane::Shelf, false);
@@ -4069,30 +4020,32 @@ Vector<BlujayTabTree::DeskEntry> BlujayOverlay::ordered_desk_entries(bool includ
     return entries;
 }
 
-BookmarkItem const* BlujayOverlay::find_numbered_shelf_bookmark(Vector<BookmarkItem> const& items, HashTable<String> const& collapsed_folders, int number)
+Vector<BookmarkItem const*> BlujayOverlay::numbered_shelf_bookmarks(Vector<BookmarkItem> const& items, HashTable<String> const& collapsed_folders)
 {
-    if (number < 1 || number > 9)
-        return nullptr;
-
-    int seen = 0;
-    BookmarkItem const* target = nullptr;
+    Vector<BookmarkItem const*> result;
+    result.ensure_capacity(9);
     auto walk = [&](auto& self, Vector<BookmarkItem> const& nodes) -> void {
         for (auto const& entry : nodes) {
-            if (target)
+            if (result.size() >= 9)
                 return;
             if (entry.is_folder()) {
                 if (!collapsed_folders.contains(entry.id))
                     self(self, entry.folder().children);
                 continue;
             }
-            if (++seen == number) {
-                target = &entry;
-                return;
-            }
+            result.append(&entry);
         }
     };
     walk(walk, items);
-    return target;
+    return result;
+}
+
+BookmarkItem const* BlujayOverlay::find_numbered_shelf_bookmark(Vector<BookmarkItem> const& items, HashTable<String> const& collapsed_folders, int number)
+{
+    if (number < 1 || number > 9)
+        return nullptr;
+    auto numbered = numbered_shelf_bookmarks(items, collapsed_folders);
+    return static_cast<size_t>(number) <= numbered.size() ? numbered[static_cast<size_t>(number - 1)] : nullptr;
 }
 
 void BlujayOverlay::activate_shelf_number(int number)
@@ -4105,21 +4058,6 @@ void BlujayOverlay::activate_shelf_number(int number)
     m_pending_new_tab_mode = BlujayTabTree::FolderMode::Default;
     m_mode = Mode::CurrentTab;
     open_shelf_url(target->bookmark().url, false, item_session);
-}
-
-void BlujayOverlay::go_to_shelf_number(int number)
-{
-    if (number < 1 || number > 9)
-        return;
-    for (int row = 0; row < m_shelf_rows->count(); ++row) {
-        auto* item = m_shelf_rows->item(row);
-        if (item->data(ROW_NUMBER_ROLE).toInt() != number)
-            continue;
-        set_active_pane(Pane::Shelf, false);
-        select_row(m_shelf_rows, row);
-        activate_selected_row(false);
-        return;
-    }
 }
 
 void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
@@ -4253,7 +4191,7 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
         activate_selected_row(ctrl);
         return;
     case BlujayCommand::GoToShelfItem:
-        go_to_shelf_number(binding.argument);
+        activate_shelf_number(binding.argument);
         return;
     case BlujayCommand::ToggleMute:
         toggle_mute_selected_tab();

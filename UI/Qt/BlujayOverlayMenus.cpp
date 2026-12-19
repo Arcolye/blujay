@@ -76,6 +76,34 @@ QMenu* BlujayOverlay::create_overlay_menu()
     return menu;
 }
 
+void BlujayOverlay::add_new_tab_actions(QMenu& menu)
+{
+    connect(menu.addAction(tr("New Tab")), &QAction::triggered, this, [this] {
+        set_active_pane(Pane::Desk, false);
+        start_editing(Mode::NewTab, false);
+    });
+    connect(menu.addAction(tr("New Private Tab")), &QAction::triggered, this, [this] {
+        set_active_pane(Pane::Desk, false);
+        start_editing(Mode::NewTab, false, BlujayTabTree::FolderMode::Private);
+    });
+    if (!is_in_private_scope()) {
+        connect(menu.addAction(tr("New Isolated Tab")), &QAction::triggered, this, [this] {
+            set_active_pane(Pane::Desk, false);
+            start_editing(Mode::NewTab, false, BlujayTabTree::FolderMode::Isolated);
+        });
+    }
+}
+
+void BlujayOverlay::add_open_in_mode_actions(QMenu& menu, URL::URL const& url)
+{
+    connect(menu.addAction(tr("Open in Private Tab")), &QAction::triggered, this, [this, url] {
+        open_url_in_session_mode(url, BlujayTabTree::FolderMode::Private);
+    });
+    connect(menu.addAction(tr("Open in Isolated Tab")), &QAction::triggered, this, [this, url] {
+        open_url_in_session_mode(url, BlujayTabTree::FolderMode::Isolated);
+    });
+}
+
 void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoint global_pos)
 {
     if (m_mode == Mode::Switcher)
@@ -135,15 +163,8 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
         }
 
         auto tab_mode = mode_of_tab(tab);
-        if (tab_mode == BlujayTabTree::FolderMode::Default && !is_blank_url(tab->url())) {
-            auto tab_url = tab->url();
-            connect(menu->addAction(tr("Open in Private Tab")), &QAction::triggered, this, [this, tab_url] {
-                open_url_in_private_tab(tab_url);
-            });
-            connect(menu->addAction(tr("Open in Isolated Tab")), &QAction::triggered, this, [this, tab_url] {
-                open_url_in_isolated_tab(tab_url);
-            });
-        }
+        if (tab_mode == BlujayTabTree::FolderMode::Default && !is_blank_url(tab->url()))
+            add_open_in_mode_actions(*menu, tab->url());
         if (tab_mode != BlujayTabTree::FolderMode::Default && tab->session_key().has_value() && !tab->session_key()->is_empty()) {
             auto key = *tab->session_key();
             auto priv = tab->is_private();
@@ -226,14 +247,8 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
         auto bookmark_url = URL::Parser::basic_parse(ak_string_from_qstring(item.data(ROW_URL_ROLE).toString()));
         connect(menu->addAction(tr("Open")), &QAction::triggered, this, [this] { activate_selected_row(false); });
         connect(menu->addAction(tr("Open in New Tab")), &QAction::triggered, this, [this] { activate_selected_row(true); });
-        if (bookmark_url.has_value()) {
-            connect(menu->addAction(tr("Open in Private Tab")), &QAction::triggered, this, [this, url = *bookmark_url] {
-                open_url_in_private_tab(url);
-            });
-            connect(menu->addAction(tr("Open in Isolated Tab")), &QAction::triggered, this, [this, url = *bookmark_url] {
-                open_url_in_isolated_tab(url);
-            });
-        }
+        if (bookmark_url.has_value())
+            add_open_in_mode_actions(*menu, *bookmark_url);
         connect(menu->addAction(tr("Rename…")), &QAction::triggered, this, [this] { rename_selected_item(); });
         menu->addSeparator();
         add_mode_menu(parent_effective_mode, own_mode, [this, bookmark_id](BlujayTabTree::FolderMode target_mode) {
@@ -290,14 +305,8 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
         connect(menu->addAction(tr("Open")), &QAction::triggered, this, [this] { activate_selected_row(false); });
         connect(menu->addAction(tr("Open in New Tab")), &QAction::triggered, this, [this] { activate_selected_row(true); });
         if (kind == RowKind::History) {
-            if (auto history_url = URL::Parser::basic_parse(ak_string_from_qstring(item.data(ROW_URL_ROLE).toString())); history_url.has_value()) {
-                connect(menu->addAction(tr("Open in Private Tab")), &QAction::triggered, this, [this, url = *history_url] {
-                    open_url_in_private_tab(url);
-                });
-                connect(menu->addAction(tr("Open in Isolated Tab")), &QAction::triggered, this, [this, url = *history_url] {
-                    open_url_in_isolated_tab(url);
-                });
-            }
+            if (auto history_url = URL::Parser::basic_parse(ak_string_from_qstring(item.data(ROW_URL_ROLE).toString())); history_url.has_value())
+                add_open_in_mode_actions(*menu, *history_url);
             menu->addSeparator();
             connect(menu->addAction(tr("Copy Address")), &QAction::triggered, this, [this] { copy_selected_url(); });
         }
@@ -323,20 +332,7 @@ void BlujayOverlay::show_header_context_menu(Pane pane, QPoint global_pos)
     auto* menu = create_overlay_menu();
 
     if (pane == Pane::Desk) {
-        connect(menu->addAction(tr("New Tab")), &QAction::triggered, this, [this] {
-            set_active_pane(Pane::Desk, false);
-            start_editing(Mode::NewTab, false);
-        });
-        connect(menu->addAction(tr("New Private Tab")), &QAction::triggered, this, [this] {
-            set_active_pane(Pane::Desk, false);
-            start_editing(Mode::NewTab, false, BlujayTabTree::FolderMode::Private);
-        });
-        if (!is_in_private_scope()) {
-            connect(menu->addAction(tr("New Isolated Tab")), &QAction::triggered, this, [this] {
-                set_active_pane(Pane::Desk, false);
-                start_editing(Mode::NewTab, false, BlujayTabTree::FolderMode::Isolated);
-            });
-        }
+        add_new_tab_actions(*menu);
         connect(menu->addAction(m_scoped_desk_folder_id.has_value() ? tr("New Subfolder…") : tr("New Folder…")), &QAction::triggered, this, [this] {
             start_new_folder_edit(Pane::Desk);
         });

@@ -174,11 +174,11 @@ TEST_CASE(session_persistence_round_trip_preserves_order)
     id_for_tab.set(child_2, 12);
     id_for_tab.set(grandchild, 13);
 
-    HashMap<i64, Vector<i64>> saved;
-    tree.collect_session_children([&](void* tab) { return id_for_tab.get(tab).copy(); }, saved);
+    BlujayTabTree::SessionState saved;
+    tree.collect_session_state([&](void* tab) { return id_for_tab.get(tab).copy(); }, saved);
 
-    auto json = BlujayTabTree::serialize_children_map(saved);
-    auto loaded = BlujayTabTree::deserialize_children_map(json);
+    auto json = BlujayTabTree::serialize_session_state(saved);
+    auto loaded = BlujayTabTree::deserialize_session_state(json);
 
     int restored_tabs[4] {};
     HashMap<i64, void*> tab_for_id;
@@ -188,7 +188,7 @@ TEST_CASE(session_persistence_round_trip_preserves_order)
     tab_for_id.set(13, &restored_tabs[3]);
 
     BlujayTabTree restored;
-    restored.restore_from_session_children(loaded, tab_for_id);
+    restored.restore_from_session_state(loaded, tab_for_id);
 
     Array<void*, 4> all_restored { &restored_tabs[0], &restored_tabs[1], &restored_tabs[2], &restored_tabs[3] };
     Array<void*, 1> recent { &restored_tabs[0] };

@@ -172,18 +172,18 @@ public:
     Vector<Entry> ordered_entries(ReadonlySpan<void*> all_tabs, ReadonlySpan<void*> recent_tabs, OrderOptions const& options) const;
     Vector<DeskEntry> ordered_desk_entries(ReadonlySpan<void*> all_tabs, ReadonlySpan<void*> recent_tabs, DeskOrderOptions const& options) const;
 
-    void collect_session_children(Function<Optional<i64>(void*)> const& session_id_for_tab, HashMap<i64, Vector<i64>>& out) const;
-    void restore_from_session_children(HashMap<i64, Vector<i64>> const& children_by_parent, HashMap<i64, void*> const& tab_for_session_id);
-
     void collect_session_state(Function<Optional<i64>(void*)> const& session_id_for_tab, SessionState& out) const;
     void restore_from_session_state(SessionState const& state, HashMap<i64, void*> const& tab_for_session_id);
 
-    static JsonObject serialize_children_map(HashMap<i64, Vector<i64>> const& children_by_parent);
-    static HashMap<i64, Vector<i64>> deserialize_children_map(JsonObject const&);
     static JsonObject serialize_session_state(SessionState const&);
     static SessionState deserialize_session_state(JsonObject const&);
 
 private:
+    struct LiveTreeContext;
+
+    LiveTreeContext build_live_tree_context(ReadonlySpan<void*> all_tabs, ReadonlySpan<void*> recent_tabs) const;
+    void collect_session_children(Function<Optional<i64>(void*)> const& session_id_for_tab, HashMap<i64, Vector<i64>>& out) const;
+    void restore_from_session_children(HashMap<i64, Vector<i64>> const& children_by_parent, HashMap<i64, void*> const& tab_for_session_id);
     bool is_ancestor(void* maybe_ancestor, void* node) const;
     void detach_from_parent(void* tab);
     void detach_from_folder(void* tab, Optional<DeskFolderId> protected_folder_id = {});

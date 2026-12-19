@@ -683,7 +683,12 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
     }
 
     auto shows_numbers = !is_filtering && !is_switcher && !m_is_editing;
-    int shelf_number = 0;
+    HashMap<String, int> shelf_numbers_by_id;
+    if (shows_numbers) {
+        auto numbered = numbered_shelf_bookmarks(root_items, m_collapsed_shelf_folders);
+        for (size_t i = 0; i < numbered.size(); ++i)
+            shelf_numbers_by_id.set(numbered[i]->id, static_cast<int>(i + 1));
+    }
 
     auto walk_tree = [&](auto& self, Vector<BookmarkItem> const& items, int depth, QString const& parent_id, BlujayTabTree::FolderMode parent_effective_mode) -> void {
         for (size_t i = 0; i < items.size(); ++i) {
@@ -714,7 +719,7 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
                 auto url = qstring_from_ak_string(bookmark.url.serialize());
                 listed_urls.insert(url);
                 auto title = bookmark.title.has_value() && !bookmark.title->is_empty() ? qstring_from_ak_string(*bookmark.title) : url;
-                int number = (shows_numbers && ++shelf_number <= 9) ? shelf_number : 0;
+                int number = shelf_numbers_by_id.get(entry.id).value_or(0);
 
                 auto effective_session = shelf_item_session(entry.id);
                 auto* row_item = new QListWidgetItem(favicon_for_bookmark(bookmark), title, m_shelf_rows);

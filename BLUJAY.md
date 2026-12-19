@@ -306,7 +306,8 @@ Most of Blujay lives in self-contained `UI/Qt/Blujay*` files, keeping upstream d
 - **Hold / Pinned tabs tier:** Removed (`e82d8fe70c5`); legacy pinned tabs from older sessions are automatically unpinned on restore.
 - **Separate Private Windows:** Replaced by Private Desk folders (`Shift+N` / `Ctrl+Shift+N`) and standalone Private tabs (`P`).
 - **`D` (`ToggleBookmark`) overlay command:** Removed (`dd36de78434`); superseded by `S` (save to Shelf root) and `W` (undoable remove from Shelf), avoiding URL-only ambiguity across Isolated bookmarks.
-- **12-hour auto-archive / Little Arc / Peek / Arc Spaces:** Explicitly rejected in `TODO.md`.
+- **12-hour auto-archive:** Closing tabs after a fixed timer doesn't fit the Desk model. Desk tabs should stay put and naturally fade as newer tabs push them down (possibly with a cap on top-level Desk items instead).
+- **Little Arc** (throwaway floating window for links opened from other apps), **Peek** (floating link preview without leaving the page), **Arc Spaces** (separate tab sets with their own pinned tabs): Rejected.
 
 ### 3.3 Desired features that may become more feasible in a future version of Ladybird
 - **Draft badge (`had_user_edits`):** Removed (`113261f5dcf`) because it never reliably cleared after form submission.

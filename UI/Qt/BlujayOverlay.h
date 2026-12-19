@@ -95,9 +95,9 @@ public:
     void copy_current_url();
     // Activates (jumps to or opens) the 1-based numbered bookmark on the Shelf (no-op if out of range).
     void activate_shelf_number(int number);
-    // Dismisses the selected Desk tab/folder or removes the selected Shelf item/folder.
+    // Closes the selected Desk tab/folder or removes the selected Shelf item/folder.
     void close_selected_tab();
-    // Dismisses the selected Desk tab along with all of its forked children (or the whole Desk folder).
+    // Closes the selected Desk tab along with all of its nested children (or the whole Desk folder).
     void close_selected_branch();
     // Undoes the last close, Shelf removal, or rename.
     void undo();
@@ -164,7 +164,7 @@ private:
         NewDeskFolder,
         NewShelfFolder,
         RenameShelfItem,
-        RenameDeskTask,
+        RenameDeskTab,
         RenameDeskFolder,
     };
 
@@ -226,7 +226,7 @@ private:
         bool closed_whole_folder { false };
     };
 
-    struct ShelfFolderSession {
+    struct ShelfItemSession {
         BlujayTabTree::FolderMode mode { BlujayTabTree::FolderMode::Default };
         Optional<String> container_id;
     };
@@ -235,7 +235,7 @@ private:
         BookmarkItem item;
         Optional<String> parent_folder_id;
         size_t index { 0 };
-        ShelfFolderSession session {};
+        ShelfItemSession session {};
     };
 
     struct UndoRenamedDeskTab {
@@ -265,7 +265,7 @@ private:
         Vector<ClosedTabParent> closed_tab_parents;
         Vector<UndoEntry> undo_stack;
         HashTable<String> collapsed_shelf_folders;
-        HashMap<String, ShelfFolderSession> shelf_folder_sessions;
+        HashMap<String, ShelfItemSession> shelf_item_sessions;
         bool shelf_state_loaded { false };
         bool tab_tree_persist_is_pending { false };
         bool suppress_single_tab_undo_capture { false };
@@ -352,11 +352,11 @@ private:
         bool is_explicit { false };
     };
     Tab* untouched_blank_placeholder() const;
-    TargetSession resolve_target_session() { return resolve_target_session(ShelfFolderSession {}); }
-    TargetSession resolve_target_session(ShelfFolderSession const& item_session);
+    TargetSession resolve_target_session() { return resolve_target_session(ShelfItemSession {}); }
+    TargetSession resolve_target_session(ShelfItemSession const& item_session);
     void navigate_to(URL::URL const&, bool in_new_tab);
-    void open_shelf_url(URL::URL const& url, bool force_new_tab) { open_shelf_url(url, force_new_tab, ShelfFolderSession {}); }
-    void open_shelf_url(URL::URL const&, bool force_new_tab, ShelfFolderSession const&);
+    void open_shelf_url(URL::URL const& url, bool force_new_tab) { open_shelf_url(url, force_new_tab, ShelfItemSession {}); }
+    void open_shelf_url(URL::URL const&, bool force_new_tab, ShelfItemSession const&);
     void open_shelf_folder_all(String const& folder_id);
     void open_url_in_private_tab(URL::URL const&);
     void open_url_in_isolated_tab(URL::URL const&);
@@ -368,9 +368,8 @@ private:
     Optional<String> scoped_folder_session_key() const;
     String next_private_session_key();
     String next_isolated_container_id();
-    void set_task_scope_folder(Optional<BlujayTabTree::DeskFolderId>);
-    ShelfFolderSession shelf_folder_session(String const& folder_id) const;
-    ShelfFolderSession shelf_item_session(String const& item_id) const;
+    void set_desk_scope_folder(Optional<BlujayTabTree::DeskFolderId>);
+    ShelfItemSession shelf_item_session(String const& item_id) const;
     Optional<String> parent_shelf_folder_id_of(StringView item_id) const;
     void clear_shelf_descendant_isolated_modes(StringView folder_id);
     void set_shelf_item_mode(String const& item_id, BlujayTabTree::FolderMode, bool is_folder);
@@ -401,9 +400,9 @@ private:
     void toggle_collapse_selected();
     void navigate_in();
     void navigate_out();
-    void step_into_selected_task(bool allow_auto_revert = true);
+    void step_into_selected_folder(bool allow_auto_revert = true);
     void promote_tab_to_folder(Tab* root, bool allow_auto_revert);
-    void step_out_of_task();
+    void step_out_of_folder();
     void step_out_to_folder(Optional<BlujayTabTree::DeskFolderId> target_scope);
     Optional<String> add_tab_bookmark_to_shelf(Tab const&, Optional<String> const& target_folder_id, Optional<size_t> insert_index = {});
     void save_selected_to_shelf(bool whole_branch);
@@ -484,8 +483,8 @@ private:
     QPointer<Tab> m_tab_under_overlay;
     // The tab whose address is being edited, when editing started from a highlighted Desk tab.
     QPointer<Tab> m_edit_target_tab;
-    // When stepped into a Desk folder/task, only tabs belonging to this folder appear on the Desk.
-    Optional<BlujayTabTree::DeskFolderId> m_task_scope_folder_id;
+    // When stepped into a Desk folder, only tabs and subfolders belonging to this folder appear on the Desk.
+    Optional<BlujayTabTree::DeskFolderId> m_scoped_desk_folder_id;
     // Tracks a tab/branch ad-hoc promoted via → so ← cleanly reverts it if untouched.
     struct EphemeralPromotedFolder {
         BlujayTabTree::DeskFolderId folder_id { 0 };
@@ -511,7 +510,7 @@ private:
     bool& m_suppress_single_tab_undo_capture;
     bool& m_is_restoring_undo;
     HashTable<String>& m_collapsed_shelf_folders;
-    HashMap<String, ShelfFolderSession>& m_shelf_folder_sessions;
+    HashMap<String, ShelfItemSession>& m_shelf_item_sessions;
     u64& m_next_private_session_counter;
     BlujayTabTree::FolderMode m_pending_new_tab_mode { BlujayTabTree::FolderMode::Default };
 

@@ -180,15 +180,15 @@ void BlujayOverlay::close_desk_folder(BlujayTabTree::DeskFolderId folder_id)
         return;
 
     auto parent_folder = m_tab_tree.parent_folder_of(folder_id);
-    bool was_scoped_in_subtree = m_task_scope_folder_id.has_value()
-        && (*m_task_scope_folder_id == folder_id || m_tab_tree.is_folder_ancestor(folder_id, *m_task_scope_folder_id));
+    bool was_scoped_in_subtree = m_scoped_desk_folder_id.has_value()
+        && (*m_scoped_desk_folder_id == folder_id || m_tab_tree.is_folder_ancestor(folder_id, *m_scoped_desk_folder_id));
 
     bool const is_private_folder = m_tab_tree.is_folder_private(folder_id);
     if (is_private_folder) {
         close_tabs_without_undo(m_tab_tree.folder_tabs_leaves_first(folder_id));
-        if (was_scoped_in_subtree && (!m_task_scope_folder_id.has_value() || !m_tab_tree.has_folder(*m_task_scope_folder_id)))
-            set_task_scope_folder(parent_folder.has_value() && m_tab_tree.has_folder(*parent_folder) ? parent_folder : Optional<BlujayTabTree::DeskFolderId> {});
-        show_toast(tr("Closed private folder"));
+        if (was_scoped_in_subtree && (!m_scoped_desk_folder_id.has_value() || !m_tab_tree.has_folder(*m_scoped_desk_folder_id)))
+            set_desk_scope_folder(parent_folder.has_value() && m_tab_tree.has_folder(*parent_folder) ? parent_folder : Optional<BlujayTabTree::DeskFolderId> {});
+        show_toast(tr("Closed Private folder"));
         return;
     }
 
@@ -279,8 +279,8 @@ void BlujayOverlay::close_desk_folder(BlujayTabTree::DeskFolderId folder_id)
 
     close_tabs_without_undo(m_tab_tree.folder_tabs_leaves_first(folder_id));
 
-    if (was_scoped_in_subtree && (!m_task_scope_folder_id.has_value() || !m_tab_tree.has_folder(*m_task_scope_folder_id)))
-        set_task_scope_folder(surviving_parent.has_value() && m_tab_tree.has_folder(*surviving_parent) ? surviving_parent : Optional<BlujayTabTree::DeskFolderId> {});
+    if (was_scoped_in_subtree && (!m_scoped_desk_folder_id.has_value() || !m_tab_tree.has_folder(*m_scoped_desk_folder_id)))
+        set_desk_scope_folder(surviving_parent.has_value() && m_tab_tree.has_folder(*surviving_parent) ? surviving_parent : Optional<BlujayTabTree::DeskFolderId> {});
 
     if (ordered_pointers.is_empty()) {
         show_toast(tr("Closed folder"));
@@ -335,7 +335,7 @@ void BlujayOverlay::close_selected_tab()
             auto id = ak_string_from_qstring(shelf_id);
             auto& store = Application::bookmark_store();
             if (auto located = find_shelf_item_location(store.root_items(), id); located.has_value()) {
-                auto session = m_shelf_folder_sessions.get(id).value_or(ShelfFolderSession {});
+                auto session = m_shelf_item_sessions.get(id).value_or(ShelfItemSession {});
                 push_undo_entry(UndoRemovedShelfItem {
                     .item = AK::move(located->item),
                     .parent_folder_id = AK::move(located->parent_folder_id),
@@ -343,7 +343,7 @@ void BlujayOverlay::close_selected_tab()
                     .session = AK::move(session),
                 });
             }
-            if (m_shelf_folder_sessions.remove(id))
+            if (m_shelf_item_sessions.remove(id))
                 persist_shelf_state();
             store.remove_item(id);
             rebuild_rows();
@@ -386,7 +386,7 @@ void BlujayOverlay::close_selected_branch()
 
     if (root->is_private() == WebView::IsPrivate::Yes) {
         close_tabs_without_undo(m_tab_tree.subtree_leaves_first(root));
-        show_toast(tr("Closed private tabs"));
+        show_toast(tr("Closed Private tabs"));
         return;
     }
 
@@ -400,7 +400,7 @@ void BlujayOverlay::close_selected_branch()
             undo_entry.folder_title = m_tab_tree.folder_title(*undo_entry.existing_folder_id);
             undo_entry.folder_mode = m_tab_tree.own_folder_mode(*undo_entry.existing_folder_id);
             undo_entry.folder_collapsed = m_tab_tree.is_folder_collapsed(*undo_entry.existing_folder_id);
-            undo_entry.was_scoped = (m_task_scope_folder_id == undo_entry.existing_folder_id);
+            undo_entry.was_scoped = (m_scoped_desk_folder_id == undo_entry.existing_folder_id);
         }
     }
 
@@ -565,7 +565,7 @@ void BlujayOverlay::undo()
 
                 if (restored_folder_id.has_value()) {
                     if (closed.was_scoped)
-                        set_task_scope_folder(*restored_folder_id);
+                        set_desk_scope_folder(*restored_folder_id);
                     if (closed.original_folder_id.has_value() && !remapped_folder_ids.contains(*closed.original_folder_id))
                         remapped_folder_ids.set(*closed.original_folder_id, *restored_folder_id);
                     if (!remapped_folder_ids.is_empty()) {
@@ -619,7 +619,7 @@ void BlujayOverlay::undo()
                 rebuild_rows();
                 update_pane_headers();
 
-                if (restored_folder_id.has_value() && (!m_task_scope_folder_id.has_value() || m_tab_tree.parent_folder_of(*restored_folder_id) == m_task_scope_folder_id)) {
+                if (restored_folder_id.has_value() && (!m_scoped_desk_folder_id.has_value() || m_tab_tree.parent_folder_of(*restored_folder_id) == m_scoped_desk_folder_id)) {
                     select_desk_folder(*restored_folder_id);
                 } else if (!restored_tabs.is_empty()) {
                     select_desk_tab(restored_tabs[0]);
@@ -628,7 +628,7 @@ void BlujayOverlay::undo()
 
                 if (closed.closed_whole_folder && closed.folder_title.has_value()) {
                     auto title = qstring_from_ak_string(*closed.folder_title);
-                    show_toast(tr("Restored folder “%1”").arg(title.isEmpty() ? tr("Untitled folder") : title));
+                    show_toast(tr("Restored folder “%1”").arg(title.isEmpty() ? tr("Untitled") : title));
                 } else if (restored_tabs.size() > 1) {
                     show_toast(tr("Restored %1 tabs").arg(static_cast<int>(restored_tabs.size())));
                 } else {
@@ -645,7 +645,7 @@ void BlujayOverlay::undo()
                 }
                 auto restored_id = restore_shelf_item_recursive(store, removed.item, parent_id, removed.index);
                 if (removed.session.mode != BlujayTabTree::FolderMode::Default && !restored_id.is_empty()) {
-                    m_shelf_folder_sessions.set(restored_id, removed.session);
+                    m_shelf_item_sessions.set(restored_id, removed.session);
                     persist_shelf_state();
                 }
                 if (parent_id.has_value())
@@ -656,7 +656,7 @@ void BlujayOverlay::undo()
                     select_shelf_item(qstring_from_ak_string(restored_id));
                 QString label;
                 if (removed.item.is_folder())
-                    label = removed.item.folder().title.has_value() ? qstring_from_ak_string(*removed.item.folder().title) : tr("Folder");
+                    label = removed.item.folder().title.has_value() ? qstring_from_ak_string(*removed.item.folder().title) : tr("Untitled");
                 else
                     label = removed.item.bookmark().title.has_value() ? qstring_from_ak_string(*removed.item.bookmark().title) : qstring_from_ak_string(removed.item.bookmark().url.serialize());
                 show_toast(tr("Restored “%1” to Shelf").arg(label));

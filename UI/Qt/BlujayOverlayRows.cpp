@@ -48,14 +48,14 @@ static bool matches(QString const& needle, QString const& title, QString const& 
     return true;
 }
 
-static int count_shelf_items(Vector<BookmarkItem> const& items)
+static int count_shelf_bookmarks(Vector<BookmarkItem> const& items)
 {
     int count = 0;
     for (auto const& item : items) {
         if (item.is_bookmark())
             ++count;
         else
-            count += count_shelf_items(item.folder().children);
+            count += count_shelf_bookmarks(item.folder().children);
     }
     return count;
 }
@@ -510,8 +510,8 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         auto* empty = new QListWidgetItem(tr("No matching Desk tabs or history"), m_desk_rows);
         empty->setFlags(Qt::NoItemFlags);
         empty->setData(ROW_IS_EMPTY_STATE_ROLE, true);
-    } else if (m_desk_rows->count() == 0 && !is_switcher && m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id)) {
-        auto* empty = new QListWidgetItem(tr("Type a URL or search above to open the first tab in this folder"), m_desk_rows);
+    } else if (m_desk_rows->count() == 0 && !is_switcher && m_scoped_desk_folder_id.has_value() && m_tab_tree.has_folder(*m_scoped_desk_folder_id)) {
+        auto* empty = new QListWidgetItem(tr("Type an address or search above to open the first tab in this folder"), m_desk_rows);
         empty->setFlags(Qt::NoItemFlags);
         empty->setData(ROW_IS_EMPTY_STATE_ROLE, true);
     }
@@ -536,7 +536,7 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
         return {};
     };
 
-    auto is_bookmark_live_on_desk = [&](BookmarkItem::Bookmark const& bookmark, ShelfFolderSession const& session, QString const& serialized_url) -> bool {
+    auto is_bookmark_live_on_desk = [&](BookmarkItem::Bookmark const& bookmark, ShelfItemSession const& session, QString const& serialized_url) -> bool {
         if (session.mode == BlujayTabTree::FolderMode::Private)
             return false;
         if (session.mode == BlujayTabTree::FolderMode::Isolated) {
@@ -576,7 +576,7 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
                 auto const& entry = items[i];
                 if (entry.is_folder()) {
                     auto const& folder = entry.folder();
-                    auto name = folder.title.has_value() && !folder.title->is_empty() ? qstring_from_ak_string(*folder.title) : tr("Untitled folder");
+                    auto name = folder.title.has_value() && !folder.title->is_empty() ? qstring_from_ak_string(*folder.title) : tr("Untitled");
                     auto next_path = folder_path.isEmpty() ? name : folder_path + QStringLiteral(" › ") + name;
                     auto name_ak = ak_string_from_qstring(name);
                     auto folder_path_ak = ak_string_from_qstring(folder_path);
@@ -593,9 +593,9 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
                             .shelf_id = qstring_from_ak_string(entry.id),
                             .parent_id = parent_id,
                             .sibling_index = static_cast<int>(i),
-                            .descendant_count = count_shelf_items(folder.children),
+                            .descendant_count = count_shelf_bookmarks(folder.children),
                             .is_collapsed = m_collapsed_shelf_folders.contains(entry.id),
-                            .session_mode = shelf_folder_session(entry.id).mode,
+                            .session_mode = shelf_item_session(entry.id).mode,
                             .score = *score,
                             .original_order = next_order++,
                         });
@@ -688,11 +688,11 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
     auto walk_tree = [&](auto& self, Vector<BookmarkItem> const& items, int depth, QString const& parent_id, BlujayTabTree::FolderMode parent_effective_mode) -> void {
         for (size_t i = 0; i < items.size(); ++i) {
             auto const& entry = items[i];
-            auto direct_session = m_shelf_folder_sessions.get(entry.id).value_or(ShelfFolderSession {});
+            auto direct_session = m_shelf_item_sessions.get(entry.id).value_or(ShelfItemSession {});
             auto display_own_mode = clamp_child_folder_mode(parent_effective_mode, direct_session.mode);
             if (entry.is_folder()) {
                 auto const& folder = entry.folder();
-                auto name = folder.title.has_value() && !folder.title->is_empty() ? qstring_from_ak_string(*folder.title) : tr("Untitled folder");
+                auto name = folder.title.has_value() && !folder.title->is_empty() ? qstring_from_ak_string(*folder.title) : tr("Untitled");
                 bool collapsed = m_collapsed_shelf_folders.contains(entry.id);
                 auto effective_mode = display_own_mode != BlujayTabTree::FolderMode::Default ? display_own_mode : parent_effective_mode;
 
@@ -759,14 +759,14 @@ void BlujayOverlay::rebuild_rows()
     m_desk_delegate->set_filtering(is_filtering);
     m_shelf_delegate->set_filtering(is_filtering);
 
-    // Collect currently open URLs so Shelf favorites can display a subtle live dot.
-    // Keep private tabs out of normal live-dot indicators unless stepped into that private folder.
+    // Collect currently open URLs so Shelf items can display a subtle live dot.
+    // Keep Private tabs out of normal live-dot indicators unless stepped into that Private folder.
     QSet<QString> open_urls;
     for (auto* window : desk_windows()) {
         for (int i = 0; i < window->tab_count(); ++i) {
             if (auto* tab = window->tab_at(i)) {
                 if (tab->is_private() == WebView::IsPrivate::Yes
-                    && (!is_in_private_scope() || m_tab_tree.folder_of(tab) != m_task_scope_folder_id)) {
+                    && (!is_in_private_scope() || m_tab_tree.folder_of(tab) != m_scoped_desk_folder_id)) {
                     continue;
                 }
                 open_urls.insert(qstring_from_ak_string(tab->url().serialize()));

@@ -138,7 +138,7 @@ static void append_list_node(StringBuilder& builder, BlujayMarkdownNode const& n
     if (node.is_folder()) {
         auto label = sanitize_inline_text(node.title);
         if (label.is_empty())
-            label = "Untitled folder"_string;
+            label = "Untitled"_string;
         builder.append("**"sv);
         builder.append(label);
         builder.append("**\n"sv);
@@ -162,7 +162,7 @@ static void append_nodes_with_headings(StringBuilder& builder, ReadonlySpan<Bluj
                 builder.append('\n');
             auto folder_title = sanitize_inline_text(node.title);
             if (folder_title.is_empty())
-                folder_title = "Untitled folder"_string;
+                folder_title = "Untitled"_string;
             for (size_t i = 0; i < folder_heading_level; ++i)
                 builder.append('#');
             builder.append(' ');

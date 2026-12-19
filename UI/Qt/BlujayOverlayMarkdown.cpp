@@ -46,7 +46,7 @@ static BlujayMarkdownNode shelf_item_to_markdown_node(BookmarkItem const& item)
 
     auto const& folder = item.folder();
     BlujayMarkdownNode node;
-    node.title = folder.title.value_or(MUST(String::from_utf8("Untitled folder"sv)));
+    node.title = folder.title.value_or(MUST(String::from_utf8("Untitled"sv)));
     node.children.ensure_capacity(folder.children.size());
     for (auto const& child : folder.children)
         node.children.append(shelf_item_to_markdown_node(child));
@@ -100,8 +100,8 @@ bool BlujayOverlay::try_import_pasted_markdown(QString const& raw_text, bool fro
         return true;
     }
 
-    auto active_scope = (m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id))
-        ? m_task_scope_folder_id
+    auto active_scope = (m_scoped_desk_folder_id.has_value() && m_tab_tree.has_folder(*m_scoped_desk_folder_id))
+        ? m_scoped_desk_folder_id
         : Optional<BlujayTabTree::DeskFolderId> {};
     auto target_session = resolve_target_session();
     Optional<WebView::IsPrivate> import_private;
@@ -253,10 +253,10 @@ Vector<BlujayMarkdownNode> BlujayOverlay::collect_desk_markdown_nodes(Optional<B
 Vector<BlujayMarkdownSection> BlujayOverlay::build_markdown_export_sections()
 {
     Vector<BlujayMarkdownSection> sections;
-    if (m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id)) {
+    if (m_scoped_desk_folder_id.has_value() && m_tab_tree.has_folder(*m_scoped_desk_folder_id)) {
         sections.append({
-            .heading = ak_string_from_qstring(display_title_for_desk_folder(*m_task_scope_folder_id)),
-            .items = collect_desk_markdown_nodes(m_task_scope_folder_id),
+            .heading = ak_string_from_qstring(display_title_for_desk_folder(*m_scoped_desk_folder_id)),
+            .items = collect_desk_markdown_nodes(m_scoped_desk_folder_id),
         });
         return sections;
     }
@@ -332,7 +332,7 @@ void BlujayOverlay::copy_selected_as_markdown()
     }
 
     QGuiApplication::clipboard()->setText(qstring_from_ak_string(markdown));
-    show_toast(count == 1 ? tr("Copied as Markdown") : tr("Copied %1 tabs as Markdown").arg(count));
+    show_toast(count == 1 ? tr("Copied as Markdown") : tr("Copied %1 links as Markdown").arg(count));
 }
 
 void BlujayOverlay::export_markdown_to_clipboard()
@@ -346,7 +346,7 @@ void BlujayOverlay::export_markdown_to_clipboard()
     }
 
     QGuiApplication::clipboard()->setText(qstring_from_ak_string(markdown));
-    show_toast(count == 1 ? tr("Exported 1 tab as Markdown") : tr("Exported %1 tabs as Markdown").arg(count));
+    show_toast(count == 1 ? tr("Exported 1 link as Markdown") : tr("Exported %1 links as Markdown").arg(count));
 }
 
 void BlujayOverlay::save_markdown_to_file()
@@ -359,9 +359,9 @@ void BlujayOverlay::save_markdown_to_file()
         return;
     }
 
-    auto default_name = QStringLiteral("blujay-tabs.md");
-    if (m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id)) {
-        auto slug = display_title_for_desk_folder(*m_task_scope_folder_id).trimmed();
+    auto default_name = QStringLiteral("blujay.md");
+    if (m_scoped_desk_folder_id.has_value() && m_tab_tree.has_folder(*m_scoped_desk_folder_id)) {
+        auto slug = display_title_for_desk_folder(*m_scoped_desk_folder_id).trimmed();
         slug.replace('/', '-');
         slug.replace('\\', '-');
         if (!slug.isEmpty())
@@ -369,7 +369,7 @@ void BlujayOverlay::save_markdown_to_file()
     }
 
     close();
-    auto file_path = QFileDialog::getSaveFileName(&m_window, tr("Export Tabs as Markdown"), default_name, tr("Markdown files (*.md);;All files (*)"));
+    auto file_path = QFileDialog::getSaveFileName(&m_window, tr("Export as Markdown"), default_name, tr("Markdown files (*.md);;All files (*)"));
     if (file_path.isEmpty())
         return;
 
@@ -384,7 +384,7 @@ void BlujayOverlay::save_markdown_to_file()
         return;
     }
     file.close();
-    show_toast(count == 1 ? tr("Saved 1 tab to Markdown") : tr("Saved %1 tabs to Markdown").arg(count));
+    show_toast(count == 1 ? tr("Saved 1 link to Markdown") : tr("Saved %1 links to Markdown").arg(count));
 }
 
 }

@@ -91,6 +91,18 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
     auto kind = static_cast<RowKind>(item.data(ROW_KIND_ROLE).toInt());
     auto* menu = create_overlay_menu();
 
+    auto add_mode_menu = [&](BlujayTabTree::FolderMode parent_effective_mode, BlujayTabTree::FolderMode own_mode, auto&& on_select) {
+        auto* mode_menu = menu->addMenu(tr("Mode"));
+        for (auto const& choice : allowed_folder_mode_choices(parent_effective_mode)) {
+            auto* action = mode_menu->addAction(choice.menu_label);
+            action->setCheckable(true);
+            action->setChecked(own_mode == choice.mode);
+            connect(action, &QAction::triggered, this, [on_select, target_mode = choice.mode] {
+                on_select(target_mode);
+            });
+        }
+    };
+
     switch (kind) {
     case RowKind::OpenTab: {
         auto* tab = tab_from_item(&item);
@@ -106,7 +118,7 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
             connect(menu->addAction(tr("Hard Reload")), &QAction::triggered, this, [this] { reload_selected_tab(true); });
         }
         connect(menu->addAction(tr("Edit Address")), &QAction::triggered, this, [this] { start_editing(Mode::CurrentTab, true); });
-        connect(menu->addAction(tr("Rename Tab…")), &QAction::triggered, this, [this] { rename_selected_item(); });
+        connect(menu->addAction(tr("Rename…")), &QAction::triggered, this, [this] { rename_selected_item(); });
 
         auto enclosing_folder = m_tab_tree.folder_of(tab);
         auto promote_label = enclosing_folder.has_value()
@@ -145,15 +157,15 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
             connect(menu->addAction(tr("Save Branch as Shelf Folder")), &QAction::triggered, this, [this] { save_selected_to_shelf(true); });
         if (tab->is_loaded()) {
             bool is_muted = tab->view().page_mute_state() == Web::HTML::MuteState::Muted;
-            connect(menu->addAction(is_muted ? tr("Unmute Tab") : tr("Mute Tab")), &QAction::triggered, this, [this] {
+            connect(menu->addAction(is_muted ? tr("Unmute") : tr("Mute")), &QAction::triggered, this, [this] {
                 toggle_mute_selected_tab();
             });
         }
-        connect(menu->addAction(tr("Copy URL")), &QAction::triggered, this, [this] { copy_selected_url(); });
+        connect(menu->addAction(tr("Copy Address")), &QAction::triggered, this, [this] { copy_selected_url(); });
         connect(menu->addAction(tr("Copy as Markdown")), &QAction::triggered, this, [this] { copy_selected_as_markdown(); });
 
         menu->addSeparator();
-        connect(menu->addAction(tr("Close Tab")), &QAction::triggered, this, [this] { close_selected_tab(); });
+        connect(menu->addAction(tr("Close")), &QAction::triggered, this, [this] { close_selected_tab(); });
         if (tab_mode == BlujayTabTree::FolderMode::Default && !is_blank_url(tab->url())) {
             QPointer<Tab> tab_ptr = tab;
             connect(menu->addAction(tr("Close & Erase History")), &QAction::triggered, this, [this, tab_ptr] {
@@ -172,37 +184,31 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
         auto parent_folder_id = m_tab_tree.parent_folder_of(folder_id);
         auto parent_effective_mode = parent_folder_id.has_value() ? m_tab_tree.folder_mode(*parent_folder_id) : BlujayTabTree::FolderMode::Default;
         bool is_collapsed = item.data(ROW_IS_COLLAPSED_ROLE).toBool();
-        connect(menu->addAction(tr("Step Into Folder")), &QAction::triggered, this, [this] { step_into_selected_task(); });
-        connect(menu->addAction(is_collapsed ? tr("Expand Folder") : tr("Collapse Folder")), &QAction::triggered, this, [this] {
+        connect(menu->addAction(tr("Step Into")), &QAction::triggered, this, [this] { step_into_selected_folder(); });
+        connect(menu->addAction(is_collapsed ? tr("Expand") : tr("Collapse")), &QAction::triggered, this, [this] {
             toggle_collapse_selected();
         });
         connect(menu->addAction(tr("New Subfolder…")), &QAction::triggered, this, [this, folder_id] {
             start_new_folder_edit(Pane::Desk, folder_id);
         });
-        connect(menu->addAction(tr("Rename Folder…")), &QAction::triggered, this, [this] { rename_selected_item(); });
+        connect(menu->addAction(tr("Rename…")), &QAction::triggered, this, [this] { rename_selected_item(); });
         menu->addSeparator();
-        auto* mode_menu = menu->addMenu(tr("Mode"));
-        for (auto const& choice : allowed_folder_mode_choices(parent_effective_mode)) {
-            auto* action = mode_menu->addAction(choice.menu_label);
-            action->setCheckable(true);
-            action->setChecked(own_mode == choice.mode);
-            connect(action, &QAction::triggered, this, [this, folder_id, target_mode = choice.mode] {
-                set_desk_folder_mode(folder_id, target_mode);
-            });
-        }
+        add_mode_menu(parent_effective_mode, own_mode, [this, folder_id](BlujayTabTree::FolderMode target_mode) {
+            set_desk_folder_mode(folder_id, target_mode);
+        });
         if (effective_mode != BlujayTabTree::FolderMode::Default) {
             if (auto key = m_tab_tree.folder_session_key(folder_id); key.has_value() && !key->is_empty()) {
                 auto priv = effective_mode == BlujayTabTree::FolderMode::Private ? WebView::IsPrivate::Yes : WebView::IsPrivate::No;
                 connect(menu->addAction(tr("Clear Cookies & Site Data")), &QAction::triggered, this, [this, priv, key = *key] {
-                    clear_session_site_data(priv, key, tr("Cleared folder cookies & site data"));
+                    clear_session_site_data(priv, key, tr("Cleared cookies & site data"));
                 });
             }
         }
         menu->addSeparator();
-        connect(menu->addAction(tr("Save Folder to Shelf")), &QAction::triggered, this, [this] { save_selected_to_shelf(false); });
+        connect(menu->addAction(tr("Save to Shelf")), &QAction::triggered, this, [this] { save_selected_to_shelf(false); });
         connect(menu->addAction(tr("Copy as Markdown")), &QAction::triggered, this, [this] { copy_selected_as_markdown(); });
         menu->addSeparator();
-        connect(menu->addAction(tr("Close Folder")), &QAction::triggered, this, [this] { close_selected_tab(); });
+        connect(menu->addAction(tr("Close")), &QAction::triggered, this, [this] { close_selected_tab(); });
         if (effective_mode == BlujayTabTree::FolderMode::Default) {
             connect(menu->addAction(tr("Close & Erase History")), &QAction::triggered, this, [this, folder_id] {
                 close_desk_folder_and_erase_history(folder_id);
@@ -213,8 +219,8 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
     case RowKind::Bookmark: {
         auto bookmark_id = ak_string_from_qstring(item.data(ROW_SHELF_ID_ROLE).toString());
         auto parent_folder_id = parent_shelf_folder_id_of(bookmark_id);
-        auto parent_effective_mode = parent_folder_id.has_value() ? shelf_folder_session(*parent_folder_id).mode : BlujayTabTree::FolderMode::Default;
-        auto direct_session = m_shelf_folder_sessions.get(bookmark_id).value_or(ShelfFolderSession {});
+        auto parent_effective_mode = parent_folder_id.has_value() ? shelf_item_session(*parent_folder_id).mode : BlujayTabTree::FolderMode::Default;
+        auto direct_session = m_shelf_item_sessions.get(bookmark_id).value_or(ShelfItemSession {});
         auto own_mode = clamp_child_folder_mode(parent_effective_mode, direct_session.mode);
         auto effective_session = shelf_item_session(bookmark_id);
         auto bookmark_url = URL::Parser::basic_parse(ak_string_from_qstring(item.data(ROW_URL_ROLE).toString()));
@@ -230,64 +236,52 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
         }
         connect(menu->addAction(tr("Rename…")), &QAction::triggered, this, [this] { rename_selected_item(); });
         menu->addSeparator();
-        auto* mode_menu = menu->addMenu(tr("Mode"));
-        for (auto const& choice : allowed_folder_mode_choices(parent_effective_mode)) {
-            auto* action = mode_menu->addAction(choice.menu_label);
-            action->setCheckable(true);
-            action->setChecked(own_mode == choice.mode);
-            connect(action, &QAction::triggered, this, [this, bookmark_id, target_mode = choice.mode] {
-                set_shelf_item_mode(bookmark_id, target_mode, false);
-            });
-        }
+        add_mode_menu(parent_effective_mode, own_mode, [this, bookmark_id](BlujayTabTree::FolderMode target_mode) {
+            set_shelf_item_mode(bookmark_id, target_mode, false);
+        });
         if (effective_session.mode == BlujayTabTree::FolderMode::Isolated && effective_session.container_id.has_value() && !effective_session.container_id->is_empty()) {
             connect(menu->addAction(tr("Clear Cookies & Site Data")), &QAction::triggered, this, [this, key = *effective_session.container_id] {
-                clear_session_site_data(WebView::IsPrivate::No, key, tr("Cleared container cookies & site data"));
+                clear_session_site_data(WebView::IsPrivate::No, key, tr("Cleared cookies & site data"));
             });
         }
         menu->addSeparator();
-        connect(menu->addAction(tr("Copy URL")), &QAction::triggered, this, [this] { copy_selected_url(); });
+        connect(menu->addAction(tr("Copy Address")), &QAction::triggered, this, [this] { copy_selected_url(); });
         connect(menu->addAction(tr("Copy as Markdown")), &QAction::triggered, this, [this] { copy_selected_as_markdown(); });
         menu->addSeparator();
-        connect(menu->addAction(tr("Remove from Shelf")), &QAction::triggered, this, [this] { close_selected_tab(); });
+        connect(menu->addAction(tr("Remove")), &QAction::triggered, this, [this] { close_selected_tab(); });
         break;
     }
     case RowKind::ShelfFolder: {
         auto folder_id = ak_string_from_qstring(item.data(ROW_SHELF_ID_ROLE).toString());
         auto parent_folder_id = parent_shelf_folder_id_of(folder_id);
-        auto parent_effective_mode = parent_folder_id.has_value() ? shelf_folder_session(*parent_folder_id).mode : BlujayTabTree::FolderMode::Default;
-        auto direct_session = m_shelf_folder_sessions.get(folder_id).value_or(ShelfFolderSession {});
+        auto parent_effective_mode = parent_folder_id.has_value() ? shelf_item_session(*parent_folder_id).mode : BlujayTabTree::FolderMode::Default;
+        auto direct_session = m_shelf_item_sessions.get(folder_id).value_or(ShelfItemSession {});
         auto own_mode = clamp_child_folder_mode(parent_effective_mode, direct_session.mode);
-        auto effective_session = shelf_folder_session(folder_id);
+        auto effective_session = shelf_item_session(folder_id);
         bool is_collapsed = item.data(ROW_IS_COLLAPSED_ROLE).toBool();
-        connect(menu->addAction(tr("Open All Tabs")), &QAction::triggered, this, [this, folder_id] {
+        connect(menu->addAction(tr("Open All")), &QAction::triggered, this, [this, folder_id] {
             open_shelf_folder_all(folder_id);
         });
-        connect(menu->addAction(is_collapsed ? tr("Expand Folder") : tr("Collapse Folder")), &QAction::triggered, this, [this] {
+        connect(menu->addAction(is_collapsed ? tr("Expand") : tr("Collapse")), &QAction::triggered, this, [this] {
             toggle_collapse_selected();
         });
         connect(menu->addAction(tr("New Subfolder…")), &QAction::triggered, this, [this, folder_id] {
             start_new_folder_edit(Pane::Shelf, {}, folder_id);
         });
-        connect(menu->addAction(tr("Rename Folder…")), &QAction::triggered, this, [this] { rename_selected_item(); });
+        connect(menu->addAction(tr("Rename…")), &QAction::triggered, this, [this] { rename_selected_item(); });
         menu->addSeparator();
-        auto* mode_menu = menu->addMenu(tr("Mode"));
-        for (auto const& choice : allowed_folder_mode_choices(parent_effective_mode)) {
-            auto* action = mode_menu->addAction(choice.menu_label);
-            action->setCheckable(true);
-            action->setChecked(own_mode == choice.mode);
-            connect(action, &QAction::triggered, this, [this, folder_id, target_mode = choice.mode] {
-                set_shelf_item_mode(folder_id, target_mode, true);
-            });
-        }
+        add_mode_menu(parent_effective_mode, own_mode, [this, folder_id](BlujayTabTree::FolderMode target_mode) {
+            set_shelf_item_mode(folder_id, target_mode, true);
+        });
         if (effective_session.mode == BlujayTabTree::FolderMode::Isolated && effective_session.container_id.has_value() && !effective_session.container_id->is_empty()) {
             connect(menu->addAction(tr("Clear Cookies & Site Data")), &QAction::triggered, this, [this, key = *effective_session.container_id] {
-                clear_session_site_data(WebView::IsPrivate::No, key, tr("Cleared container cookies & site data"));
+                clear_session_site_data(WebView::IsPrivate::No, key, tr("Cleared cookies & site data"));
             });
         }
         menu->addSeparator();
         connect(menu->addAction(tr("Copy as Markdown")), &QAction::triggered, this, [this] { copy_selected_as_markdown(); });
         menu->addSeparator();
-        connect(menu->addAction(tr("Remove Folder")), &QAction::triggered, this, [this] { close_selected_tab(); });
+        connect(menu->addAction(tr("Remove")), &QAction::triggered, this, [this] { close_selected_tab(); });
         break;
     }
     case RowKind::History:
@@ -305,7 +299,7 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
                 });
             }
             menu->addSeparator();
-            connect(menu->addAction(tr("Copy URL")), &QAction::triggered, this, [this] { copy_selected_url(); });
+            connect(menu->addAction(tr("Copy Address")), &QAction::triggered, this, [this] { copy_selected_url(); });
         }
         break;
     }
@@ -343,7 +337,7 @@ void BlujayOverlay::show_header_context_menu(Pane pane, QPoint global_pos)
                 start_editing(Mode::NewTab, false, BlujayTabTree::FolderMode::Isolated);
             });
         }
-        connect(menu->addAction(m_task_scope_folder_id.has_value() ? tr("New Subfolder…") : tr("New Folder…")), &QAction::triggered, this, [this] {
+        connect(menu->addAction(m_scoped_desk_folder_id.has_value() ? tr("New Subfolder…") : tr("New Folder…")), &QAction::triggered, this, [this] {
             start_new_folder_edit(Pane::Desk);
         });
         connect(menu->addAction(tr("New Private Folder")), &QAction::triggered, this, [this] {
@@ -359,12 +353,12 @@ void BlujayOverlay::show_header_context_menu(Pane pane, QPoint global_pos)
             close();
             Application::the().reopen_recently_closed_tab(&m_window);
         });
-        connect(menu->addAction(tr("Paste URL / Import Markdown")), &QAction::triggered, this, [this] {
+        connect(menu->addAction(tr("Paste Address / Import Markdown")), &QAction::triggered, this, [this] {
             paste_into_address();
         });
-        if (m_task_scope_folder_id.has_value() && m_tab_tree.has_folder(*m_task_scope_folder_id)) {
+        if (m_scoped_desk_folder_id.has_value() && m_tab_tree.has_folder(*m_scoped_desk_folder_id)) {
             menu->addSeparator();
-            connect(menu->addAction(tr("Step Out to Desk")), &QAction::triggered, this, [this] { step_out_of_task(); });
+            connect(menu->addAction(tr("Step Out")), &QAction::triggered, this, [this] { step_out_of_folder(); });
             connect(menu->addAction(tr("Rename Folder…")), &QAction::triggered, this, [this] {
                 if (m_desk_header && m_desk_header->on_scope_clicked)
                     m_desk_header->on_scope_clicked();
@@ -386,7 +380,7 @@ void BlujayOverlay::show_header_context_menu(Pane pane, QPoint global_pos)
         connect(menu->addAction(tr("Export All as Markdown")), &QAction::triggered, this, [this] { export_markdown_to_clipboard(); });
         connect(menu->addAction(tr("Save Markdown to File…")), &QAction::triggered, this, [this] { save_markdown_to_file(); });
         menu->addSeparator();
-        connect(menu->addAction(tr("Open Bookmarks Library")), &QAction::triggered, this, [this] { open_page("about:bookmarks"sv); });
+        connect(menu->addAction(tr("Manage Shelf")), &QAction::triggered, this, [this] { open_page("about:bookmarks"sv); });
     }
 
     menu->popup(global_pos);

@@ -766,7 +766,7 @@ static void draw_fallback_row_icon(QPainter& painter, QRectF const& icon_rect, B
             painter.drawLine(QPointF(l + 1.2, t + 4.4), QPointF(r - 1.2, t + 4.4));
         }
     } else if (row_kind == BlujayOverlayRowKind::Bookmark) {
-        // Crisp 5-point star for saved Shelf favorites without a cached favicon.
+        // Crisp 5-point star for saved Shelf items without a cached favicon.
         QPainterPath star;
         constexpr double outer_r = 6.0;
         constexpr double inner_r = 2.6;
@@ -1050,7 +1050,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         painter.setBrush(blujay_with_alpha(m_colors.accent, m_colors.is_dark ? 0.11 : 0.09));
         painter.drawRoundedRect(pill, pill_radius, pill_radius);
     } else if ((row_kind == BlujayOverlayRowKind::OpenTab && is_collapsed && descendant_count > 0) || row_kind == BlujayOverlayRowKind::DeskFolder) {
-        // Subtle folder card tint for Desk folders and collapsed task clusters.
+        // Subtle folder card tint for Desk folders and collapsed parent tabs.
         painter.setPen(QPen(blujay_with_alpha(m_colors.guide, row_kind == BlujayOverlayRowKind::DeskFolder ? 0.28 : 0.22), 1.0));
         painter.setBrush(blujay_with_alpha(m_colors.text, m_colors.is_dark ? 0.04 : 0.032));
         painter.drawRoundedRect(pill, pill_radius, pill_radius);
@@ -1230,7 +1230,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     if ((row_kind == BlujayOverlayRowKind::OpenTab || row_kind == BlujayOverlayRowKind::Bookmark) && session_mode != BlujayTabTree::FolderMode::Default)
         draw_session_mode_pill();
 
-    // Subtle live accent dot on Shelf favorites that are already active on the Desk.
+    // Subtle live accent dot on Shelf items that are already active on the Desk.
     if (row_kind == BlujayOverlayRowKind::Bookmark && is_live_on_desk) {
         qreal dot_r = 3.2;
         QPointF dot_center(right_edge - dot_r, pill.center().y());
@@ -1240,7 +1240,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         right_edge -= dot_r * 2.0 + 8.0;
     }
 
-    // Desk ephemeral-folder / task count pill when a parent tab has forked children.
+    // Descendant count pill when a Desk parent tab has nested children.
     if (row_kind == BlujayOverlayRowKind::OpenTab && descendant_count > 0) {
         auto label = is_collapsed ? QStringLiteral("+%1").arg(descendant_count) : QString::number(descendant_count);
         auto bg = has_solid_selection

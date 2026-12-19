@@ -125,7 +125,7 @@ public:
     Optional<String> custom_title(void* tab) const;
     void set_custom_title(void* tab, Optional<String> title);
 
-    // Desk folders: proper named containers for tasks on the Desk (arbitrarily nestable).
+    // Desk folders: named containers on the Desk (arbitrarily nestable).
     // Converts a tab (and its direct children, flattened 1 level) into a Desk folder. If the tab is already inside
     // a Desk folder, creates the new folder as a subfolder of that enclosing folder.
     DeskFolderId convert_to_folder(void* root, String title, FolderMode mode = FolderMode::Default, Optional<String> session_key = {});

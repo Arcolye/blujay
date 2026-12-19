@@ -14,6 +14,7 @@
 #include <AK/Variant.h>
 #include <AK/Vector.h>
 #include <AK/kmalloc.h>
+#include <LibGfx/Size.h>
 #include <LibURL/URL.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/SessionHistory.h>
@@ -48,10 +49,12 @@ struct ContextMenuRequest;
 namespace Ladybird {
 
 class BrowserWindow;
+class ExtensionPopover;
 struct BlujayBinding;
 struct BlujayMarkdownNode;
 struct BlujayMarkdownSection;
 class NativeTextEditingLineEdit;
+class RemoteView;
 class Tab;
 
 // Covers the whole browser window while open. Hidden, it costs nothing: the page presents straight to the compositor.
@@ -117,6 +120,8 @@ public:
     Tab* find_hidden_desk_tab_for_viewport() const;
     bool is_untouched_blank_tab(Tab const*) const;
     void notify_desk_changed();
+    void update_extension_actions();
+    void open_extension_popup(RemoteView const& owner_view, u64 view_id, String const& extension_id, QString const& extension_name, Gfx::IntSize page_size);
     void restore_tab_tree();
     static Optional<String> saved_session_key_for_tab(i64 session_tab_id);
     BlujayTabTree const& tab_tree() const { return m_tab_tree; }
@@ -346,6 +351,13 @@ private:
     QMenu* create_overlay_menu();
     void add_new_tab_actions(QMenu&);
     void add_open_in_mode_actions(QMenu&, URL::URL const&);
+    void click_extension_action(String const& extension_id, bool sidebar = false);
+    void show_extensions_menu();
+    void show_extension_button_menu(String const& extension_id, QPoint global_pos);
+    void dismiss_extension_popover();
+    QWidget& extension_popup_anchor() const;
+    void position_extension_popover();
+    Tab* extension_target_tab() const;
     void rename_selected_item();
     void reload_selected_tab(bool bypass_cache);
     void toggle_mute_selected_tab();
@@ -554,6 +566,17 @@ private:
     QToolButton* m_forward_button { nullptr };
     QToolButton* m_reload_button { nullptr };
     QToolButton* m_new_tab_button { nullptr };
+    QWidget* m_extensions_bar { nullptr };
+    QToolButton* m_extensions_button { nullptr };
+    Vector<QToolButton*> m_extension_buttons;
+    QWidget* m_footer_divider { nullptr };
+    QToolButton* m_history_button { nullptr };
+    QToolButton* m_downloads_button { nullptr };
+    QToolButton* m_bookmarks_button { nullptr };
+    QToolButton* m_settings_button { nullptr };
+    QPointer<ExtensionPopover> m_extension_popover;
+    Optional<String> m_extension_popover_extension_id;
+    bool m_extension_popover_anchored_to_overlay { false };
     QPointer<QMenu> m_context_menu;
     NativeTextEditingLineEdit* m_location { nullptr };
     BlujayOverlayList* m_desk_rows { nullptr };

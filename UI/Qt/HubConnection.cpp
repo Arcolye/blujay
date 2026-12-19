@@ -14,6 +14,7 @@
 #include <LibWebView/CrashReportOutbox.h>
 #include <LibWebView/NotificationBackend.h>
 #include <UI/Qt/Application.h>
+#include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/ExtensionInstall.h>
 #include <UI/Qt/ExtensionPopover.h>
@@ -563,6 +564,8 @@ void HubConnection::extension_actions_changed(Vector<Hub::ExtensionAction> actio
         if (auto* window = as_if<BrowserWindow>(widget)) {
             window->toolbar().update_extensions_button();
             window->update_extension_side_panel_header();
+            if (auto* overlay = window->blujay_overlay())
+                overlay->update_extension_actions();
         }
     }
 }
@@ -581,6 +584,8 @@ static ExtensionSidePanel* extension_side_panel(u64 view_id)
 void HubConnection::extension_sidebar_open(u64 view_id, u64 window_key, String extension_id)
 {
     if (auto* window = as_if<BrowserWindow>(Application::window_with_hub_key(window_key))) {
+        if (auto* overlay = window->blujay_overlay(); overlay && overlay->is_open())
+            overlay->close();
         window->open_extension_side_panel(view_id, move(extension_id));
         async_extension_sidebar_opened(view_id);
     } else {
@@ -590,8 +595,13 @@ void HubConnection::extension_sidebar_open(u64 view_id, u64 window_key, String e
 
 void HubConnection::extension_sidebar_visibility(u64 view_id, bool visible)
 {
-    if (auto* panel = extension_side_panel(view_id))
+    if (auto* panel = extension_side_panel(view_id)) {
+        if (visible) {
+            if (auto* overlay = panel->browser_window().blujay_overlay(); overlay && overlay->is_open())
+                overlay->close();
+        }
         panel->browser_window().set_extension_side_panel_visible(*panel, visible);
+    }
 }
 
 void HubConnection::extension_sidebar_close(u64 view_id)
@@ -618,7 +628,10 @@ void HubConnection::extension_popup_open(u64 view_id, u64 owner_view_id, String 
         if (action.extension_id == extension_id)
             extension_name = qstring_from_ak_string(action.display_name);
     }
-    window->toolbar().open_extension_popup(*owner_view, view_id, extension_id, extension_name, size);
+    if (auto* overlay = window->blujay_overlay())
+        overlay->open_extension_popup(*owner_view, view_id, extension_id, extension_name, size);
+    else
+        window->toolbar().open_extension_popup(*owner_view, view_id, extension_id, extension_name, size);
 }
 
 void HubConnection::extension_popup_resize(u64 view_id, Gfx::IntSize size)

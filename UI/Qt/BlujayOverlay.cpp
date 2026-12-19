@@ -25,11 +25,15 @@
 #include <UI/Qt/BookmarkStore.h>
 #include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/BrowserWindow.h>
+#include <UI/Qt/ExtensionPopover.h>
 #include <UI/Qt/HubConnection.h>
+#include <UI/Qt/Icon.h>
 #if defined(AK_OS_MACOS)
 #    include <UI/Qt/MacWindow.h>
 #endif
 #include <UI/Qt/NativeTextEditingLineEdit.h>
+#include <UI/Qt/Popover.h>
+#include <UI/Qt/RemoteView.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Tab.h>
 #include <UI/Qt/WebContentView.h>
@@ -47,6 +51,7 @@
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QScreen>
 #include <QScrollBar>
 #include <QTimer>
 #include <QToolButton>
@@ -128,6 +133,26 @@ static QToolButton* make_button(QWidget* parent, QString const& text, QString co
     button->setAutoRaise(true);
     button->setCursor(Qt::PointingHandCursor);
     return button;
+}
+
+static QIcon create_history_chrome_icon(QColor const& color)
+{
+    QIcon icon;
+    for (int dpr : ICON_DEVICE_PIXEL_RATIOS) {
+        QPixmap pixmap(CHROME_ICON_CANVAS_SIZE * dpr, CHROME_ICON_CANVAS_SIZE * dpr);
+        pixmap.setDevicePixelRatio(dpr);
+        pixmap.fill(Qt::transparent);
+
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(QPen(color, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(QPointF(8.0, 8.0), 6.25, 6.25);
+        painter.drawLine(QPointF(8.0, 4.5), QPointF(8.0, 8.0));
+        painter.drawLine(QPointF(8.0, 8.0), QPointF(10.4, 9.6));
+        icon.addPixmap(pixmap);
+    }
+    return icon;
 }
 
 BlujayOverlay::SharedState& BlujayOverlay::shared_desk_state()
@@ -390,12 +415,48 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     bottom_row->setSpacing(6);
     m_hint = new KeycapHintBar(bottom_inner);
     bottom_row->addWidget(m_hint, 1);
-    auto* history_button = make_button(bottom_inner, tr("History"), tr("about:history (H)"));
-    auto* downloads_button = make_button(bottom_inner, tr("Downloads"), tr("about:downloads (J)"));
-    auto* bookmarks_button = make_button(bottom_inner, tr("Manage Shelf"), tr("about:bookmarks"));
-    auto* settings_button = make_button(bottom_inner, tr("Settings"), tr("about:settings (,)"));
-    for (auto* button : { history_button, downloads_button, bookmarks_button, settings_button }) {
+
+    // Extension actions (pinned icons + puzzle overflow button) sit in the footer so the top address bar keeps full width.
+    m_extensions_bar = new QWidget(bottom_inner);
+    auto* extensions_layout = new QHBoxLayout(m_extensions_bar);
+    extensions_layout->setContentsMargins(0, 0, 0, 0);
+    extensions_layout->setSpacing(4);
+    m_extensions_button = make_button(m_extensions_bar, {}, tr("Extensions"));
+    m_extensions_button->setObjectName("BlujayFooterButton");
+    m_extensions_button->setCheckable(true);
+    m_extensions_button->setFixedSize(30, 30);
+    m_extensions_button->setIconSize({ CHROME_ICON_CANVAS_SIZE, CHROME_ICON_CANVAS_SIZE });
+    connect(m_extensions_button, &QToolButton::clicked, this, [this] {
+        m_extensions_button->setChecked(false);
+        if (!has_loaded_extensions()) {
+            open_page("about:extensions"sv);
+            return;
+        }
+        if (m_extension_popover && m_extension_popover->is_open() && &extension_popup_anchor() == m_extensions_button) {
+            dismiss_extension_popover();
+            return;
+        }
+        show_extensions_menu();
+    });
+    extensions_layout->addWidget(m_extensions_button);
+    bottom_row->addWidget(m_extensions_bar);
+
+    m_footer_divider = new QWidget(bottom_inner);
+    m_footer_divider->setFixedSize(1, 16);
+    bottom_row->addWidget(m_footer_divider);
+
+    m_history_button = make_button(bottom_inner, {}, tr("History (H)"));
+    m_history_button->setAccessibleName(tr("History"));
+    m_downloads_button = make_button(bottom_inner, {}, tr("Downloads (J)"));
+    m_downloads_button->setAccessibleName(tr("Downloads"));
+    m_bookmarks_button = make_button(bottom_inner, {}, tr("Manage Shelf"));
+    m_bookmarks_button->setAccessibleName(tr("Manage Shelf"));
+    m_settings_button = make_button(bottom_inner, {}, tr("Settings (,)"));
+    m_settings_button->setAccessibleName(tr("Settings"));
+    for (auto* button : { m_history_button, m_downloads_button, m_bookmarks_button, m_settings_button }) {
         button->setObjectName("BlujayFooterButton");
+        button->setFixedSize(30, 30);
+        button->setIconSize({ CHROME_ICON_CANVAS_SIZE, CHROME_ICON_CANVAS_SIZE });
         bottom_row->addWidget(button);
     }
     layout->addWidget(m_bottom_band);
@@ -428,10 +489,10 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
         set_active_pane(Pane::Desk, false);
         start_editing(Mode::NewTab, false);
     });
-    connect(history_button, &QToolButton::clicked, this, [this] { open_page("about:history"sv); });
-    connect(downloads_button, &QToolButton::clicked, this, [this] { open_page("about:downloads"sv); });
-    connect(bookmarks_button, &QToolButton::clicked, this, [this] { open_page("about:bookmarks"sv); });
-    connect(settings_button, &QToolButton::clicked, this, [this] { open_page("about:settings"sv); });
+    connect(m_history_button, &QToolButton::clicked, this, [this] { open_page("about:history"sv); });
+    connect(m_downloads_button, &QToolButton::clicked, this, [this] { open_page("about:downloads"sv); });
+    connect(m_bookmarks_button, &QToolButton::clicked, this, [this] { open_page("about:bookmarks"sv); });
+    connect(m_settings_button, &QToolButton::clicked, this, [this] { open_page("about:settings"sv); });
 
     connect(m_location, &QLineEdit::textEdited, this, [this] {
         if (m_pending_pasted_url.has_value() && m_location->text().trimmed() != qstring_from_ak_string(m_pending_pasted_url->serialize()))
@@ -513,6 +574,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
 
 BlujayOverlay::~BlujayOverlay()
 {
+    dismiss_extension_popover();
     qApp->removeEventFilter(this);
 }
 
@@ -1111,6 +1173,18 @@ void BlujayOverlay::apply_theme()
     m_top_divider->setStyleSheet(divider_style);
     m_bottom_divider->setStyleSheet(divider_style);
     m_center_divider->setStyleSheet(QStringLiteral("background: %1;").arg(blujay_qss_color(blujay_with_alpha(colors.guide, 0.22))));
+    if (m_footer_divider)
+        m_footer_divider->setStyleSheet(divider_style);
+
+    auto footer_icon_color = colors.muted_text.isValid() ? colors.muted_text : palette().color(QPalette::ButtonText);
+    if (m_history_button)
+        m_history_button->setIcon(create_history_chrome_icon(footer_icon_color));
+    if (m_downloads_button)
+        m_downloads_button->setIcon(create_chrome_icon(ChromeIcon::Download, footer_icon_color));
+    if (m_bookmarks_button)
+        m_bookmarks_button->setIcon(create_chrome_icon(ChromeIcon::Bookmarks, footer_icon_color));
+    if (m_settings_button)
+        m_settings_button->setIcon(create_chrome_icon(ChromeIcon::SiteSettings, footer_icon_color));
 
     auto scrollbar_thumb = blujay_with_alpha(colors.muted_text, 0.42);
     auto scrollbar_thumb_hover = blujay_with_alpha(colors.muted_text, 0.72);
@@ -1125,8 +1199,8 @@ void BlujayOverlay::apply_theme()
         #BlujayNavButton { font-size: 17px; padding: 0; border-radius: 9px; color: %3; background: transparent; border: none; }
         #BlujayNavButton:hover { background: %8; }
         #BlujayNavButton:disabled { color: %7; }
-        #BlujayFooterButton { font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 7px; color: %7; background: transparent; border: none; }
-        #BlujayFooterButton:hover { background: %8; color: %3; }
+        #BlujayFooterButton { font-size: 12px; font-weight: 600; padding: 0; border-radius: 7px; color: %7; background: transparent; border: none; }
+        #BlujayFooterButton:hover, #BlujayFooterButton:checked { background: %8; color: %3; }
         #BlujayInlineEditBar { background: %9; border: 1px solid %10; border-radius: 9px; }
         #BlujayInlineEditLabel { font-size: 12px; font-weight: 600; color: %7; }
         #BlujayInlineEdit { font-size: 13px; padding: 4px 8px; border-radius: 6px;
@@ -1160,6 +1234,9 @@ void BlujayOverlay::apply_theme()
 
     setStyleSheet(overlay_style + scrollbar_style);
     m_toast.apply_theme(colors);
+    if (m_extension_popover)
+        m_extension_popover->update_chrome_style(m_window.palette());
+    update_extension_actions();
 
     if (isVisible()) {
         m_backdrop.sync_theme(m_colors.is_dark);
@@ -1204,6 +1281,7 @@ void BlujayOverlay::paintEvent(QPaintEvent* event)
 
 void BlujayOverlay::open(Mode mode, Focus focus)
 {
+    dismiss_extension_popover();
     if (!Application::settings().first_run_complete())
         (void)Application::settings().complete_first_run();
     if (auto* trail = m_window.blujay_history_trail())
@@ -1229,6 +1307,7 @@ void BlujayOverlay::open(Mode mode, Focus focus)
     m_desk_delegate->set_active_pane(true);
     m_shelf_delegate->set_active_pane(false);
     update_navigation_buttons();
+    update_extension_actions();
     update_hint();
     rebuild_rows();
 
@@ -1268,6 +1347,7 @@ void BlujayOverlay::start_editing(Mode mode, bool keep_address, BlujayTabTree::F
     m_location->setText(m_filled_address);
     update_location_placeholder();
     update_navigation_buttons();
+    update_extension_actions();
     update_hint();
     if (keep_address)
         rebuild_rows_keeping_selection();
@@ -1336,6 +1416,7 @@ void BlujayOverlay::stop_editing()
     update_location_placeholder();
     m_location->deselect();
     update_navigation_buttons();
+    update_extension_actions();
     update_hint();
     rebuild_rows();
     if (target_tab) {
@@ -1488,6 +1569,7 @@ void BlujayOverlay::close()
 {
     if (!isVisible())
         return;
+    dismiss_extension_popover();
     if (m_context_menu)
         m_context_menu->close();
     cancel_inline_edit();
@@ -1726,6 +1808,8 @@ void BlujayOverlay::did_close_tab(Tab& tab)
 
     if (m_inline_edit_tab == &tab)
         cancel_inline_edit();
+    if (m_extension_popover && tab.is_loaded() && m_extension_popover->owner_view_id() == tab.view().view_id())
+        dismiss_extension_popover();
     finish_removing_tab_from_desk(tab);
 }
 
@@ -2095,6 +2179,251 @@ void BlujayOverlay::update_navigation_buttons()
     m_reload_button->setEnabled(has_page);
     if (m_new_tab_button)
         m_new_tab_button->setVisible(m_mode != Mode::Switcher);
+    bool show_footer_tools = m_mode != Mode::Switcher;
+    if (m_extensions_bar)
+        m_extensions_bar->setVisible(show_footer_tools);
+    if (m_footer_divider)
+        m_footer_divider->setVisible(show_footer_tools);
+    for (auto* button : { m_history_button, m_downloads_button, m_bookmarks_button, m_settings_button }) {
+        if (button)
+            button->setVisible(show_footer_tools);
+    }
+}
+
+Tab* BlujayOverlay::extension_target_tab() const
+{
+    return m_tab_under_overlay ? m_tab_under_overlay.data() : m_window.current_tab();
+}
+
+QWidget& BlujayOverlay::extension_popup_anchor() const
+{
+    if (m_extension_popover_extension_id.has_value()) {
+        auto id = qstring_from_ak_string(*m_extension_popover_extension_id);
+        for (auto* button : m_extension_buttons) {
+            if (button->property("extensionId").toString() == id && button->isVisible())
+                return *button;
+        }
+    }
+    return *m_extensions_button;
+}
+
+void BlujayOverlay::position_extension_popover()
+{
+    if (!m_extension_popover || !m_extension_popover->isVisible())
+        return;
+    if (m_extension_popover_anchored_to_overlay && isVisible()) {
+        move_popover_above(*m_extension_popover, extension_popup_anchor(), PopoverAlignment::Trailing);
+        return;
+    }
+    QRect top_right(max(0, m_window.width() - 16), 12, 0, 0);
+    move_popover_below(*m_extension_popover, m_window, PopoverAlignment::Trailing, top_right);
+}
+
+void BlujayOverlay::dismiss_extension_popover()
+{
+    if (!m_extension_popover)
+        return;
+    if (m_extension_popover->isVisible())
+        m_extension_popover->close_immediately();
+    else
+        m_extension_popover->dismiss();
+    m_extension_popover = nullptr;
+    m_extension_popover_extension_id.clear();
+    m_extension_popover_anchored_to_overlay = false;
+    if (m_extensions_button)
+        m_extensions_button->setChecked(false);
+    for (auto* button : m_extension_buttons)
+        button->setChecked(false);
+}
+
+void BlujayOverlay::update_extension_actions()
+{
+    if (!m_extensions_bar || !m_extensions_button)
+        return;
+
+    auto const& actions = extension_actions();
+    auto* target_tab = extension_target_tab();
+    auto tab_id = (target_tab && target_tab->is_loaded()) ? Optional<u64> { target_tab->view().view_id() } : Optional<u64> {};
+    auto tab_is_private = target_tab ? target_tab->is_private() : m_window.is_private();
+
+    // Dismiss an open extension popup if its page action was hidden for the active tab.
+    if (m_extension_popover && m_extension_popover_extension_id.has_value()) {
+        auto still_there = any_of(actions, [&](auto const& action) {
+            return action.extension_id == *m_extension_popover_extension_id
+                && (!action.is_page_action || extension_action_state(action, tab_id).enabled);
+        });
+        if (!still_there)
+            dismiss_extension_popover();
+    }
+
+    bool visible = m_mode != Mode::Switcher;
+    m_extensions_bar->setVisible(visible);
+    auto icon_color = m_colors.muted_text.isValid() ? m_colors.muted_text : palette().color(QPalette::ButtonText);
+    m_extensions_button->setIcon(create_chrome_icon(ChromeIcon::Extensions, icon_color));
+    m_extensions_button->setToolTip(has_loaded_extensions() ? tr("Extensions") : tr("Extensions (about:extensions)"));
+    if (!visible)
+        return;
+
+    Vector<Hub::ExtensionAction const*> pinned;
+    for (auto const& action : actions) {
+        if (action.pinned && !action.is_sidebar && (!action.is_page_action || extension_action_state(action, tab_id).enabled))
+            pinned.append(&action);
+    }
+
+    auto apply_button_state = [&](QToolButton& button, Hub::ExtensionAction const& action) {
+        auto const& state = extension_action_state(action, tab_id);
+        bool runs_in_tab = tab_is_private == WebView::IsPrivate::No || action.runs_in_private_windows;
+        auto icon = icon_of_extension_action(state);
+        if (icon.isNull())
+            icon = create_chrome_icon(ChromeIcon::Extensions, icon_color);
+        if (!state.enabled || !runs_in_tab)
+            icon = QIcon(icon.pixmap(TOOLBAR_ICON_SIZE, TOOLBAR_ICON_SIZE, QIcon::Disabled));
+        button.setIcon(icon_with_extension_badge(icon, state, TOOLBAR_ICON_SIZE, palette()));
+        auto tooltip = qstring_from_ak_string(state.title);
+        if (tooltip.isEmpty())
+            tooltip = qstring_from_ak_string(action.display_name);
+        if (!runs_in_tab)
+            tooltip = tr("%1 (off in Private tabs)").arg(tooltip);
+        button.setToolTip(tooltip);
+        button.setAccessibleName(qstring_from_ak_string(action.display_name));
+        button.setChecked(m_extension_popover && m_extension_popover->is_open() && m_extension_popover_extension_id == action.extension_id);
+    };
+
+    bool same_buttons = m_extension_buttons.size() == pinned.size();
+    for (size_t i = 0; same_buttons && i < pinned.size(); ++i)
+        same_buttons = m_extension_buttons[i]->property("extensionId").toString() == qstring_from_ak_string(pinned[i]->extension_id);
+    if (same_buttons) {
+        for (size_t i = 0; i < pinned.size(); ++i)
+            apply_button_state(*m_extension_buttons[i], *pinned[i]);
+        return;
+    }
+
+    for (auto* button : m_extension_buttons)
+        button->deleteLater();
+    m_extension_buttons.clear();
+
+    auto* bar_layout = static_cast<QHBoxLayout*>(m_extensions_bar->layout());
+    for (auto const* pinned_action : pinned) {
+        auto const& action = *pinned_action;
+        auto* button = make_button(m_extensions_bar, {}, {});
+        button->setObjectName("BlujayFooterButton");
+        button->setCheckable(true);
+        button->setFixedSize(30, 30);
+        button->setIconSize({ TOOLBAR_ICON_SIZE, TOOLBAR_ICON_SIZE });
+        button->setProperty("extensionId", qstring_from_ak_string(action.extension_id));
+        apply_button_state(*button, action);
+        connect(button, &QToolButton::clicked, this, [this, button, extension_id = action.extension_id] {
+            bool already_open = m_extension_popover && m_extension_popover->is_open() && m_extension_popover_extension_id == extension_id;
+            button->setChecked(already_open);
+            if (already_open) {
+                dismiss_extension_popover();
+                return;
+            }
+            click_extension_action(extension_id, false);
+        });
+        button->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(button, &QWidget::customContextMenuRequested, this, [this, button, extension_id = action.extension_id](QPoint const& pos) {
+            show_extension_button_menu(extension_id, button->mapToGlobal(pos));
+        });
+        bar_layout->insertWidget(bar_layout->indexOf(m_extensions_button), button);
+        m_extension_buttons.append(button);
+    }
+}
+
+void BlujayOverlay::click_extension_action(String const& extension_id, bool sidebar)
+{
+    auto* target_tab = extension_target_tab();
+    if (!target_tab || !target_tab->is_loaded())
+        return;
+
+    auto tab_is_private = target_tab->is_private();
+    for (auto const& action : extension_actions()) {
+        if (action.extension_id != extension_id || action.is_sidebar != sidebar)
+            continue;
+        if (tab_is_private == WebView::IsPrivate::Yes && !action.runs_in_private_windows) {
+            show_toast(tr("Extension is off in Private tabs"));
+            return;
+        }
+        auto const& state = extension_action_state(action, target_tab->view().view_id());
+        if (!state.enabled)
+            return;
+        break;
+    }
+
+    auto view_id = target_tab->view().view_id();
+    // Side panels dock alongside the web view, so close the overlay to reveal them; regular extension popups stay
+    // anchored directly above the clicked footer icon inside the overlay.
+    if (sidebar && isVisible())
+        close();
+    HubConnection::the().async_extension_action_clicked(view_id, extension_id, sidebar);
+}
+
+void BlujayOverlay::open_extension_popup(RemoteView const& owner_view, u64 view_id, String const& extension_id, QString const& extension_name, Gfx::IntSize page_size)
+{
+    dismiss_extension_popover();
+
+    bool const anchor_to_overlay = isVisible();
+    auto* popover = new ExtensionPopover(&m_window, owner_view, view_id, extension_name);
+    m_extension_popover = popover;
+    m_extension_popover_extension_id = extension_id;
+    m_extension_popover_anchored_to_overlay = anchor_to_overlay;
+
+    if (anchor_to_overlay) {
+        popover->button = [this]() -> QWidget const& { return extension_popup_anchor(); };
+        popover->on_visibility_change = [this, popover](bool visible) {
+            if (m_extension_popover != popover)
+                return;
+            if (auto* anchor_button = qobject_cast<QToolButton*>(&extension_popup_anchor()))
+                anchor_button->setChecked(visible);
+            if (!visible && isVisible()) {
+                QTimer::singleShot(0, this, [this] {
+                    if (isVisible() && (!m_extension_popover || !m_extension_popover->isVisible()))
+                        reclaim_focus();
+                });
+            }
+        };
+    }
+
+    popover->on_size_change = [this, popover] {
+        if (m_extension_popover == popover && popover->isVisible())
+            position_extension_popover();
+    };
+    popover->room_for_card = [this, popover] {
+        if (m_extension_popover_anchored_to_overlay && isVisible()) {
+            auto& anchor = extension_popup_anchor();
+            auto* screen = screen_for_popover_above(anchor);
+            if (!screen)
+                screen = anchor.screen();
+            auto width = screen ? screen->availableGeometry().width() : NumericLimits<int>::max();
+            return QSize { width, max(160, room_for_popover_above(*popover, anchor)) };
+        }
+        QRect top_right(max(0, m_window.width() - 16), 12, 0, 0);
+        auto* screen = screen_for_popover_below(m_window, top_right);
+        if (!screen)
+            screen = m_window.screen();
+        if (!screen)
+            return QSize { NumericLimits<int>::max(), NumericLimits<int>::max() };
+        auto available = screen->availableGeometry();
+        auto top_y = m_window.mapToGlobal(top_right.bottomRight()).y() + 16;
+        return QSize { available.width(), max(160, available.bottom() - top_y) };
+    };
+    popover->on_ready_to_show = [this, popover] {
+        if (!popover->is_open())
+            return;
+        if (!m_window.isActiveWindow() || (m_extension_popover_anchored_to_overlay && !isVisible())) {
+            popover->dismiss();
+            return;
+        }
+        popover->show();
+        position_extension_popover();
+        popover->raise();
+    };
+    popover->set_page_size(page_size);
+    popover->update_chrome_style(m_window.palette());
+    if (anchor_to_overlay) {
+        if (auto* anchor_button = qobject_cast<QToolButton*>(&extension_popup_anchor()))
+            anchor_button->setChecked(true);
+    }
 }
 
 void BlujayOverlay::update_location_placeholder()
@@ -4212,11 +4541,20 @@ QString BlujayOverlay::address_of(Tab const* tab) const
 
 void BlujayOverlay::refresh_after_tab_change()
 {
+    auto* current = m_window.current_tab();
+    bool had_extension_popover = m_extension_popover != nullptr;
+    if (m_extension_popover && (!current || !current->is_loaded() || m_extension_popover->owner_view_id() != current->view().view_id()))
+        dismiss_extension_popover();
     if (!isVisible())
         return;
 
-    auto* current = m_window.current_tab();
     if (current != m_tab_under_overlay) {
+        // If an open extension popup opened or activated another tab (e.g. an extension's dashboard/options page),
+        // close the overlay so the user lands directly on the newly opened tab.
+        if (had_extension_popover && !m_extension_popover) {
+            close();
+            return;
+        }
         detach_from_tab_under_overlay();
         attach_to_tab_under_overlay(current);
         auto is_empty_search = m_is_editing && m_filled_address.isEmpty();
@@ -4227,6 +4565,7 @@ void BlujayOverlay::refresh_after_tab_change()
                 m_location->selectAll();
         }
         update_navigation_buttons();
+        update_extension_actions();
 #if defined(AK_OS_MACOS)
         raise();
         m_backdrop.sync_theme(m_colors.is_dark);
@@ -4405,16 +4744,17 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
                 setGeometry(m_window.rect());
                 m_backdrop.on_resize(m_colors.is_dark);
             }
+            position_extension_popover();
             return false;
         }
         if (type == QEvent::WindowActivate) {
 #if !defined(AK_OS_MACOS)
             cancel_ctrl_tap();
 #endif
-            if (isVisible()) {
+            if (isVisible() && !(m_extension_popover && m_extension_popover->isVisible())) {
                 reclaim_focus();
                 QTimer::singleShot(0, this, [this] {
-                    if (isVisible() && m_window.isActiveWindow())
+                    if (isVisible() && m_window.isActiveWindow() && !(m_extension_popover && m_extension_popover->isVisible()))
                         reclaim_focus();
                 });
             }
@@ -4478,7 +4818,7 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
             return false;
         if (auto* widget = as_if<QWidget>(object); widget && widget->window() == &m_window && widget != this && !isAncestorOf(widget)) {
             QTimer::singleShot(0, this, [this] {
-                if (isVisible())
+                if (isVisible() && !(m_extension_popover && m_extension_popover->isVisible()))
                     reclaim_focus();
             });
         }

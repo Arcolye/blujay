@@ -8,7 +8,7 @@ This document summarizes how **Blujay** differs from vanilla **Ladybird**—both
 
 Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web engine and Qt UI. Where traditional browsers (and vanilla Ladybird) surround the web page with persistent chrome and bind browsing state to windows, Blujay follows 5 core principles:
 
-1. **Show me the content!** The page fills the entire window. The tab strip, navigation toolbar, and bookmarks bar are gone. Every browser control—tabs, folders, bookmarks, address bar, history, search, zoom, media, and settings—lives in a single full-window **Overlay** that opens instantly over the blurred page and disappears back to the page when done.
+1. **Show me the content!** The page fills the entire window. The tab strip, navigation toolbar, and bookmarks bar are gone. Every browser control—tabs, folders, bookmarks, address bar, history, search, zoom, media, extensions, and settings—lives in a single full-window **Overlay** that opens instantly over the blurred page and disappears back to the page when done.
 2. **Control with 1 key tap.** You tap the overlay modifier (`Ctrl` on Linux, `⌘` on macOS) to open the overlay, and now you're in **Command Mode**: press a single letter (`W`, `T`, `G`,  `E`, `U`, `/`, etc.). Standard shortcuts (`Ctrl+L`, `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`, `Ctrl+1–9`) still work from the page view and route through the overlay.
 3. **Desk & Shelf**
    - The **Desk** (left pane) holds everything currently in flight: open tabs, forked child branches, and Desk folders ("tasks"). Session restore is **on by default** because the Desk *is* your workspace. Nesting tabs and folders gives you the context isolation other browsers provide via workspaces and new windows. Tabs don't get archived after a fixed time; they get pushed down by more recently used tabs, but they're always searchable and re-discoverable.
@@ -56,7 +56,7 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
 ---
 
 ### 2.3 Two-Pane Overlay: Desk & Shelf
-- **Layout:** Full-width top command band (Back, Forward, Reload, unified Address/Search bar, `+` New Tab button), centered two-column body (**Desk** on the left, **Shelf** on the right, separated by a vertical divider), and full-width bottom bar with contextual keycap hints (Command Mode, Editing Mode, inline folder creation, Undo availability) and footer buttons (`History`, `Downloads`, `Manage Shelf`, `Settings`).
+- **Layout:** Full-width top command band (Back, Forward, Reload, unified Address/Search bar, `+` New Tab button), centered two-column body (**Desk** on the left, **Shelf** on the right, separated by a vertical divider), and full-width bottom bar with contextual keycap hints (Command Mode, Editing Mode, inline folder creation, Undo availability), an Extensions bar (pinned action icons + puzzle overflow button), and compact icon buttons (`History`, `Downloads`, `Manage Shelf`, `Settings`) (footer tools hidden in `Mode::Switcher`).
 - **Streamlined Pane Headers:**
   - Top bar `+` button is the single New Tab trigger (updating its tooltip to reflect the active Desk folder scope, with right-click access—shared with the Desk header menu via `add_new_tab_actions()`—to `New Tab`, `New Private Tab`, and, outside Private folders, `New Isolated Tab`).
   - Desk header displays `"Desk"` (or a multi-segment clickable breadcrumb `"‹ DESK › Parent › 📁 Current"` with mode pill when stepped into a Desk folder) and a right-aligned `+ Folder` ghost action (creating a top-level folder or subfolder in the active scope).
@@ -278,6 +278,20 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 
 ---
 
+### 2.15 Web Extensions in the Chromeless Overlay
+- **Overlay Footer Extensions Bar (`UI/Qt/BlujayOverlay.{h,cpp}`, `UI/Qt/BlujayOverlayMenus.cpp`):**
+  - Pinned extension action icons (with badge overlays and per-tab enabled/Private state, showing `"… (off in Private tabs)"` when blocked) and a puzzle overflow button sit in the overlay footer alongside compact `30×30` icon buttons (`History`, `Downloads`, `Manage Shelf`, `Settings`), keeping the top address bar full-width.
+  - Clicking the puzzle button opens `about:extensions` directly when no extensions are loaded, or opens an upward-anchored menu (`show_extensions_menu()`) with unpinned actions, sidebar toggles (`Toggle <Name> Sidebar`), a `Pin to Overlay` submenu, and `Manage Extensions`.
+  - Right-clicking a pinned extension icon (`show_extension_button_menu()`) provides `Unpin`, `Options`, extension-registered action menu items (closing the overlay on trigger), and `Manage Extensions`.
+- **Upward-Anchored Popups & Overlay Coordination:**
+  - `HubConnection::extension_actions_changed()` syncs `overlay->update_extension_actions()` across windows, and `HubConnection::extension_popup_open()` routes popups to `BlujayOverlay::open_extension_popup()` instead of the hidden toolbar.
+  - When the overlay is open, `ExtensionPopover` anchors upward above the clicked footer icon (`move_popover_above` / `room_for_popover_above`), tracks window resizes, and suppresses `BlujayOverlay::eventFilter` focus reclaim while open (reclaiming overlay focus on dismiss, or closing the overlay in `refresh_after_tab_change()` if the popup opens/activates another tab). When triggered with the overlay closed, the popover anchors below the window's top-right corner (`move_popover_below`).
+  - Opening an extension sidebar (`HubConnection::extension_sidebar_open`, `extension_sidebar_visibility(true)`, or sidebar action click), launching an extension install dialog (`UI/Qt/ExtensionInstall.cpp` `dialog_parent()`), or triggering `m_open_extensions_action` (`UI/Qt/ApplicationActions.cpp`) automatically closes the active overlay.
+
+**Key files:** `UI/Qt/BlujayOverlay.{h,cpp}`, `UI/Qt/BlujayOverlayMenus.cpp`, `UI/Qt/HubConnection.cpp`, `UI/Qt/ExtensionInstall.cpp`, `UI/Qt/ApplicationActions.cpp`.
+
+---
+
 ## 3. Upstream Ladybird Merge Guide
 
 ### 3.1 Key Upstream Integration Seams
@@ -298,7 +312,8 @@ Most of Blujay lives in self-contained `UI/Qt/Blujay*` files, keeping upstream d
 | `UI/Qt/WebContentView.{h,cpp}` | `session_key` in `WebContentViewInitialState`; `recent_click_position()`; `FloatingSurfaceCoverage`; `scaled_visible_snapshot()`; `frame_presented()` signal |
 | `UI/Qt/MacWindow.{h,mm}` | `AppKitViewBackdropBlur`, `set_appkit_window_controls_visible`, `set_appkit_command_tap_handler`, `set_appkit_control_tab_handler` |
 | `UI/Qt/BrowserWindow.{h,cpp}` & `UI/Qt/Tab.{h,cpp}` | Hidden tab strip (`set_tab_bar_visible(false)`); `m_blujay_overlay` & `m_blujay_history_trail` wiring; per-tab `m_is_private` & `m_session_key` inheritance/restore; `transfer_tab_to_viewport()`, `adopt_tab(..., ActivateTab)`, `close_tab` hidden-Desk fallback, `closeEvent` viewport tab migration |
-| `UI/Qt/Application.{h,cpp}` & `UI/Qt/ApplicationActions.cpp` | `is_quitting()`, `open_new_window` opening overlay in `Mode::NewTab`, `New Private Folder` replacing `New Private Window`, overlay close on global actions, `Ctrl+Shift+C` copy URL, `about:shortcuts` route |
+| `UI/Qt/Application.{h,cpp}` & `UI/Qt/ApplicationActions.cpp` | `is_quitting()`, `open_new_window` opening overlay in `Mode::NewTab`, `New Private Folder` replacing `New Private Window`, overlay close on global actions (including `m_open_extensions_action`), `Ctrl+Shift+C` copy URL, `about:shortcuts` route |
+| `UI/Qt/HubConnection.cpp` & `UI/Qt/ExtensionInstall.cpp` | `extension_actions_changed()` syncing `overlay->update_extension_actions()`; `extension_popup_open()` routing to `overlay->open_extension_popup()`; closing active overlay on `extension_sidebar_open`, `extension_sidebar_visibility(true)`, and `dialog_parent()` |
 | `UI/Qt/Theme.{h,cpp}` & `UI/Qt/RemoteView.{h,cpp}` | Per-tab `m_session_key` plumbing; `Theme::neutral_palette` / accent helpers for overlay |
 
 ### 3.2 Explicitly Removed / Rejected Features (Do Not Re-Introduce)

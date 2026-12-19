@@ -5,6 +5,8 @@
  */
 
 #include <UI/Qt/Application.h>
+#include <UI/Qt/BlujayOverlay.h>
+#include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeStyle.h>
 #include <UI/Qt/ExtensionInstall.h>
 #include <UI/Qt/Icon.h>
@@ -40,7 +42,12 @@ static constexpr QMargins CARD_SHADOW_MARGINS { 68, 40, 68, 100 };
 
 static QWidget* dialog_parent()
 {
-    return Application::the().active_window_if_any();
+    auto* window = Application::the().active_window_if_any();
+    if (window) {
+        if (auto* overlay = window->blujay_overlay(); overlay && overlay->is_open())
+            overlay->close();
+    }
+    return window;
 }
 
 void choose_extension_to_install()

@@ -8,6 +8,10 @@
 #include <UI/Qt/Application.h>
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BrowserWindow.h>
+#include <UI/Qt/ContextMenus.h>
+#include <UI/Qt/ExtensionPopover.h>
+#include <UI/Qt/HubConnection.h>
+#include <UI/Qt/Icon.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Tab.h>
 #include <UI/Qt/WebContentView.h>
@@ -17,6 +21,7 @@
 #include <QMenu>
 #include <QPalette>
 #include <QTimer>
+#include <QToolButton>
 
 namespace Ladybird {
 
@@ -102,6 +107,142 @@ void BlujayOverlay::add_open_in_mode_actions(QMenu& menu, URL::URL const& url)
     connect(menu.addAction(tr("Open in Isolated Tab")), &QAction::triggered, this, [this, url] {
         open_url_in_session_mode(url, BlujayTabTree::FolderMode::Isolated);
     });
+}
+
+void BlujayOverlay::show_extensions_menu()
+{
+    if (m_mode == Mode::Switcher || !m_extensions_button)
+        return;
+
+    auto* menu = create_overlay_menu();
+    auto* target_tab = extension_target_tab();
+    auto tab_id = (target_tab && target_tab->is_loaded()) ? Optional<u64> { target_tab->view().view_id() } : Optional<u64> {};
+    auto tab_is_private = target_tab ? target_tab->is_private() : m_window.is_private();
+    auto icon_color = m_colors.text.isValid() ? m_colors.text : palette().color(QPalette::ButtonText);
+
+    auto const& actions = extension_actions();
+    if (tab_is_private == WebView::IsPrivate::Yes && !any_of(actions, [](auto const& action) { return action.runs_in_private_windows; })) {
+        auto* note = menu->addAction(tr("Extensions are off in Private tabs"));
+        note->setEnabled(false);
+        menu->addSeparator();
+    }
+
+    bool has_rows = false;
+    bool has_pinnable = false;
+    for (auto const& action : actions) {
+        if (!action.is_sidebar)
+            has_pinnable = true;
+        if (action.pinned && !action.is_sidebar)
+            continue;
+        auto const& state = extension_action_state(action, tab_id);
+        if (action.is_page_action && !state.enabled)
+            continue;
+
+        bool runs_in_tab = tab_is_private == WebView::IsPrivate::No || action.runs_in_private_windows;
+        bool can_open = state.enabled && runs_in_tab;
+        auto icon = icon_of_extension_action(state);
+        if (icon.isNull())
+            icon = create_chrome_icon(ChromeIcon::Extensions, icon_color);
+        if (!can_open)
+            icon = QIcon(icon.pixmap(TOOLBAR_ICON_SIZE, TOOLBAR_ICON_SIZE, QIcon::Disabled));
+        icon = icon_with_extension_badge(icon, state, TOOLBAR_ICON_SIZE, palette());
+
+        auto name = escape_ampersands(qstring_from_ak_string(action.display_name));
+        auto label = action.is_sidebar ? tr("Toggle %1 Sidebar").arg(name) : name;
+        auto* row = menu->addAction(icon, label);
+        row->setEnabled(can_open);
+        connect(row, &QAction::triggered, this, [this, extension_id = action.extension_id, sidebar = action.is_sidebar] {
+            click_extension_action(extension_id, sidebar);
+        });
+        has_rows = true;
+    }
+
+    if (has_rows)
+        menu->addSeparator();
+
+    if (has_pinnable) {
+        auto* pin_menu = menu->addMenu(tr("Pin to Overlay"));
+        for (auto const& action : actions) {
+            if (action.is_sidebar)
+                continue;
+            auto name = escape_ampersands(qstring_from_ak_string(action.display_name));
+            auto* pin_action = pin_menu->addAction(name);
+            pin_action->setCheckable(true);
+            pin_action->setChecked(action.pinned);
+            connect(pin_action, &QAction::triggered, this, [extension_id = action.extension_id, next_pinned = !action.pinned] {
+                HubConnection::the().async_set_extension_pinned(extension_id, next_pinned);
+            });
+        }
+        menu->addSeparator();
+    }
+
+    connect(menu->addAction(tr("Manage Extensions")), &QAction::triggered, this, [this] {
+        open_page("about:extensions"sv);
+    });
+
+    // Pop upward above the footer puzzle button so the menu opens neatly into the overlay.
+    menu->adjustSize();
+    auto hint = menu->sizeHint();
+    auto pos = m_extensions_button->mapToGlobal(QPoint(m_extensions_button->width() - hint.width(), -hint.height() - 4));
+    menu->popup(pos);
+}
+
+void BlujayOverlay::show_extension_button_menu(String const& extension_id, QPoint global_pos)
+{
+    if (m_mode == Mode::Switcher)
+        return;
+
+    auto* menu = create_overlay_menu();
+    auto* target_tab = extension_target_tab();
+    auto tab_is_private = target_tab ? target_tab->is_private() : m_window.is_private();
+
+    connect(menu->addAction(tr("Unpin")), &QAction::triggered, this, [extension_id] {
+        HubConnection::the().async_set_extension_pinned(extension_id, false);
+    });
+
+    auto has_options_page = any_of(extension_actions(), [&](auto const& action) {
+        return action.extension_id == extension_id
+            && action.has_options_page
+            && (tab_is_private == WebView::IsPrivate::No || action.runs_in_private_windows);
+    });
+    if (has_options_page && target_tab && target_tab->is_loaded()) {
+        connect(menu->addAction(tr("Options")), &QAction::triggered, this, [this, extension_id] {
+            auto* tab = extension_target_tab();
+            if (!tab || !tab->is_loaded())
+                return;
+            auto view_id = tab->view().view_id();
+            close();
+            HubConnection::the().async_open_extension_options_page(view_id, extension_id);
+        });
+    }
+
+    if (target_tab && target_tab->is_loaded()) {
+        auto view_id = target_tab->view().view_id();
+        auto extension_menus = HubConnection::the().extension_button_menu_items(view_id, extension_id);
+        if (!extension_menus.is_empty()) {
+            menu->addSeparator();
+            auto before_count = menu->actions().size();
+            for (auto const& extension_menu : extension_menus)
+                add_extension_menu_items(*menu, view_id, extension_menu.items);
+            auto all_actions = menu->actions();
+            auto connect_close = [&](auto& self, QList<QAction*> const& actions, qsizetype start_index) -> void {
+                for (qsizetype i = start_index; i < actions.size(); ++i) {
+                    if (auto* sub = actions[i]->menu())
+                        self(self, sub->actions(), 0);
+                    else
+                        connect(actions[i], &QAction::triggered, this, [this] { close(); });
+                }
+            };
+            connect_close(connect_close, all_actions, before_count);
+        }
+    }
+
+    menu->addSeparator();
+    connect(menu->addAction(tr("Manage Extensions")), &QAction::triggered, this, [this] {
+        open_page("about:extensions"sv);
+    });
+
+    menu->popup(global_pos);
 }
 
 void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoint global_pos)

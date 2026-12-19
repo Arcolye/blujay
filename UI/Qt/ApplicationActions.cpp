@@ -476,7 +476,7 @@ void Application::create_application_actions(PageOptions const& options)
     m_reset_zoom_action = make_action("Reset Zoom"sv, on_active_view([](auto& view) { view.reset_zoom(); }));
     m_reset_zoom_action->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_0));
 
-    for (auto* action : { m_open_settings_action, m_open_downloads_action, m_reload_action, m_reload_bypassing_cache_action, m_zoom_in_action, m_zoom_out_action, m_reset_zoom_action })
+    for (auto* action : { m_open_settings_action, m_open_downloads_action, m_open_extensions_action, m_reload_action, m_reload_bypassing_cache_action, m_zoom_in_action, m_zoom_out_action, m_reset_zoom_action })
         QObject::connect(action, &QAction::triggered, m_application_menu_owner, close_active_overlay);
 
     m_undo_action = make_action("Undo"sv,

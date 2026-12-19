@@ -169,7 +169,7 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
     QListWidgetItem* tabs_header = nullptr;
     int tabs_count = 0;
 
-    auto shows_tree = nested_tabs_enabled() && !is_filtering && !is_switcher;
+    auto shows_tree = !is_filtering && !is_switcher;
     auto live_tabs = all_window_tabs();
 
     auto ensure_section_header = [&]() {
@@ -376,7 +376,7 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
     } else {
         for (auto const& entry : ordered_desk_entries(shows_tree, shows_tree)) {
             if (entry.kind == BlujayTabTree::DeskEntry::Kind::Folder)
-                add_desk_folder_row(entry.folder_id, shows_tree ? static_cast<int>(entry.depth) : 0, entry.is_collapsed, false);
+                add_desk_folder_row(entry.folder_id, static_cast<int>(entry.depth), entry.is_collapsed, false);
             else
                 add_tab_row(entry);
         }

@@ -371,10 +371,6 @@ void BlujayOverlay::close_selected_branch()
         close_desk_folder(*folder_id);
         return;
     }
-    if (!nested_tabs_enabled()) {
-        close_selected_tab();
-        return;
-    }
     auto* root = selected_tab();
     if (!root)
         return;

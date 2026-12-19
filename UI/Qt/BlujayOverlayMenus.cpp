@@ -98,7 +98,7 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
             menu->deleteLater();
             return;
         }
-        bool has_children = nested_tabs_enabled() && m_tab_tree.has_children(tab);
+        bool has_children = m_tab_tree.has_children(tab);
         bool is_collapsed = item.data(ROW_IS_COLLAPSED_ROLE).toBool();
 
         if (tab->is_loaded()) {

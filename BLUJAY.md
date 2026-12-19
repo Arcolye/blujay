@@ -80,7 +80,7 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
 
 ### 2.4 Nested Tabs & Desk Folders
 - **Data Model (`UI/Qt/BlujayTabTree.{h,cpp}`):** Maintains parent/child relationships between live tabs, per-tab collapse state, per-tab custom titles, and arbitrarily nestable **Desk Folders** (`DeskFolderId`, optional `parent_folder_id`, `child_folders`, title, `is_collapsed`, own `FolderMode`, `session_key`, `root_tabs`). Subfolders with `FolderMode::Default` inherit their enclosing folder's effective `Normal` / `Isolated` / `Private` session, or can introduce a tighter `Isolated` or `Private` session boundary of their own.
-- **Automatic Nesting (Forking):** Opening a link in a new tab (`Ctrl+Click`, middle-click, `target="_blank"`, `window.open`) attaches the new tab as the first child of its parent tab (`did_open_child_tab`). Duplicating a tab attaches it as a sibling (`did_duplicate_tab`). Controlled by `TabSettings::nested_tabs_enabled` (default `true`, exposed in `about:settings` → Tabs).
+- **Automatic Nesting (Forking):** Opening a link in a new tab (`Ctrl+Click`, middle-click, `target="_blank"`, `window.open`) attaches the new tab as the first child of its parent tab (`did_open_child_tab`). Duplicating a tab attaches it as a sibling (`did_duplicate_tab`).
 - **Desk Ordering:** Top-level items (loose tabs and top-level Desk folders) and sibling items inside any Desk folder (subfolders and direct tabs) are ordered by most recent activation (`tabs_by_recency()`). Within a branch or folder, descendants appear in pre-order beneath their parent/folder.
 - **Stepping Into & Out of Folders (Task Scoping):**
   - Pressing `→` on any collapsed Desk or Shelf row (`▸`) expands it inline first; pressing `→` again (or clicking) on a Desk folder steps into that folder (`m_task_scope_folder_id`), showing its subfolders and tabs at depth 0+ and displaying a clickable multi-segment breadcrumb (`‹ DESK › Parent › 📁 Current`) in the Desk header.
@@ -270,7 +270,6 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
   - Leaves the first-run New Tab page unobstructed (`UI/Qt/Application.cpp` skips auto-focusing the location editor while `!first_run_complete()`) so the user sees `"Tap Ctrl / Right Click"`, and marks `first_run_complete` on first `BlujayOverlay::open()`.
 - **Default Settings Changes (`Libraries/LibWebView/Settings.{h,cpp}`):**
   - `m_restore_previous_session` defaults to **`true`** (in both member initializer and JSON fallback).
-  - `TabSettings::nested_tabs_enabled` defaults to **`true`** (`"nestedTabsEnabled"`).
   - `ContentSettings::default_zoom_level_factor` defaults to **`1.1`** (110%, content-forward; `1.0` is kept for test mode, headless mode, and WebDriver), and `ViewImplementation::reset_zoom()` resets to `default_zoom_level_factor`.
 - **Blujay Persistence Files (inside `<profile>/data/`):**
   - `BlujayTabTree.json` — Desk parent/child tree, collapsed states, custom tab titles, non-Private Desk folders (`mode`, `session_key`), and standalone Isolated tab `session_key`s keyed by `SessionTabId`.
@@ -292,7 +291,7 @@ Most of Blujay lives in self-contained `UI/Qt/Blujay*` files, keeping upstream d
 | `Libraries/LibWebView/RequestServerManager.{h,cpp}` | `cache_path_for_site` mixes `session.storage_key()` into HMAC; `clear_cache_for_session`; `retire_all_for_session`; `client_disconnected` retires idle non-default `RequestServerInstance`s |
 | `Libraries/LibWebView/{CookieJar,WorkerAgentManager,CanonicalNavigable,CanonicalTraversable,WebContentPage,WebWorkerClient}.*` | Session isolation by `BrowsingSession` pointer / `id()` rather than `IsPrivate` boolean |
 | `Libraries/LibWebView/ApplyHistoryStep.h` & `CanonicalTraversable.cpp` | `has_begun_applying_continuations()` preventing mid-continuation history traversal superseding |
-| `Libraries/LibWebView/Settings.{h,cpp}` | `m_restore_previous_session = true` default; `TabSettings::nested_tabs_enabled`; `ContentSettings::default_zoom_level_factor = 1.1`; `complete_first_run()` calling `on_persist` |
+| `Libraries/LibWebView/Settings.{h,cpp}` | `m_restore_previous_session = true` default; `ContentSettings::default_zoom_level_factor = 1.1`; `complete_first_run()` calling `on_persist` |
 | `Services/Hub/{HubServer.ipc,HubClient.ipc,ConnectionFromUI.*,View.*}` | `session_key` in `CreateViewRequest` / `View::InitialState`; `clear_session_site_data` & `delete_isolated_session_storage` IPCs; `is_interactive` in context menu IPC |
 | `Services/WebContent/{PageClient.cpp,WebContentClient.ipc}` | `is_interactive_context_menu_target()` for right-click dead-space overlay toggle |
 | `Libraries/LibGfx/VulkanImage.{h,cpp}`, `UI/Qt/WebContentViewLinux.cpp` & `UI/Qt/PageHostLinux.cpp` | `read_linux_dmabuf_into_scaled_bitmap()` and `FloatingSurfaceCoverage::OpaqueFullView` skipping full-res readbacks/repaints under the overlay |
@@ -306,6 +305,7 @@ Most of Blujay lives in self-contained `UI/Qt/Blujay*` files, keeping upstream d
 - **Hold / Pinned tabs tier:** Removed (`e82d8fe70c5`); legacy pinned tabs from older sessions are automatically unpinned on restore.
 - **Separate Private Windows:** Replaced by Private Desk folders (`Shift+N` / `Ctrl+Shift+N`) and standalone Private tabs (`P`).
 - **`D` (`ToggleBookmark`) overlay command:** Removed (`dd36de78434`); superseded by `S` (save to Shelf root) and `W` (undoable remove from Shelf), avoiding URL-only ambiguity across Isolated bookmarks.
+- **Nested Tabs toggle (`nestedTabsEnabled`):** Removed so the Desk always uses one consistent tree model (Search and `Ctrl+Tab` already provide flat views).
 - **12-hour auto-archive:** Closing tabs after a fixed timer doesn't fit the Desk model. Desk tabs should stay put and naturally fade as newer tabs push them down (possibly with a cap on top-level Desk items instead).
 - **Little Arc** (throwaway floating window for links opened from other apps), **Peek** (floating link preview without leaving the page), **Arc Spaces** (separate tab sets with their own pinned tabs): Rejected.
 

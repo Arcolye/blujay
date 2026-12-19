@@ -309,7 +309,6 @@ private:
     Vector<void*> tabs_by_recency_raw();
     Vector<void*> all_window_tabs() const;
     Vector<BlujayTabTree::DeskEntry> ordered_desk_entries(bool include_tree, bool respect_collapsed = true);
-    bool nested_tabs_enabled() const;
     Tab* parent_tab_of(Tab const*) const;
     QString parent_prefix_for(Tab const*) const;
     QString desk_folder_path_prefix(BlujayTabTree::DeskFolderId, bool include_self = false) const;
@@ -323,7 +322,6 @@ private:
     void persist_shelf_state();
     void schedule_tab_change_refresh();
     virtual void appearance_changed() override;
-    virtual void tab_settings_changed() override;
     virtual void search_engine_settings_changed() override;
     virtual void bookmarks_changed() override;
     void apply_theme();

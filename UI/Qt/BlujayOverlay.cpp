@@ -2012,17 +2012,6 @@ void BlujayOverlay::schedule_tab_change_refresh()
     });
 }
 
-bool BlujayOverlay::nested_tabs_enabled() const
-{
-    return Application::settings().tab_settings().nested_tabs_enabled;
-}
-
-void BlujayOverlay::tab_settings_changed()
-{
-    if (isVisible())
-        schedule_rows_refresh();
-}
-
 Tab* BlujayOverlay::parent_tab_of(Tab const* tab) const
 {
     if (!tab)
@@ -2068,8 +2057,6 @@ QString BlujayOverlay::desk_folder_path_prefix(BlujayTabTree::DeskFolderId folde
 
 QString BlujayOverlay::parent_prefix_for(Tab const* tab) const
 {
-    if (!nested_tabs_enabled())
-        return {};
     if (auto* parent = parent_tab_of(tab)) {
         auto prefix = display_title_for_tab(parent);
         static constexpr int max_parent_label_chars = 24;
@@ -3028,7 +3015,7 @@ void BlujayOverlay::navigate_in()
             rebuild_rows_keeping_current_item();
             return;
         }
-    } else if (auto* tab = selected_tab(); tab && nested_tabs_enabled() && m_tab_tree.has_children(tab) && m_tab_tree.is_collapsed(tab)) {
+    } else if (auto* tab = selected_tab(); tab && m_tab_tree.has_children(tab) && m_tab_tree.is_collapsed(tab)) {
         m_tab_tree.set_collapsed(tab, false);
         schedule_persist_tab_tree();
         rebuild_rows_keeping_current_item();

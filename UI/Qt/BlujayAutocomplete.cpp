@@ -104,7 +104,7 @@ bool should_prioritize_blujay_literal_url(StringView typed_input)
     auto trimmed = typed_input.trim_whitespace();
     if (trimmed.is_empty())
         return false;
-    return WebView::classify_user_input_ignoring_local_files(trimmed).classification != WebView::UserInputClassification::Search;
+    return WebView::classify_user_input(trimmed).classification != WebView::UserInputClassification::Search;
 }
 
 static bool contains_word_start_ignoring_ascii_case(StringView haystack, StringView needle)

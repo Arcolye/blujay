@@ -355,7 +355,7 @@ public:
     explicit LadybirdQApplication(Main::Arguments& arguments)
         : QApplication(arguments.argc, arguments.argv)
     {
-        setApplicationDisplayName(QStringLiteral("Blujay"));
+        setApplicationDisplayName(QStringLiteral(BROWSER_NAME));
 #if defined(AK_OS_MACOS)
         setQuitOnLastWindowClosed(false);
         install_appkit_event_capture();

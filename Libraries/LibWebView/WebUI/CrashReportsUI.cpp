@@ -8,6 +8,7 @@
 #include <AK/Hex.h>
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
+#include <LibCore/BrowserVersion.h>
 #include <LibCrypto/Hash/Hash.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/CrashReportDiagnostics.h>
@@ -37,7 +38,7 @@ static StringView plain_process_name(StringView process)
         return "Video decoder"sv;
     if (process == "ladybird-webrtc"sv || process == "WebRTCClient"sv)
         return "WebRTC process"sv;
-    return "Blujay"sv;
+    return BROWSER_NAME ""sv;
 }
 
 static Optional<String> website_host(String const& website)

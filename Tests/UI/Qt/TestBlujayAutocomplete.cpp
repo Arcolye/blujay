@@ -147,6 +147,8 @@ TEST_CASE(blujay_literal_url_detection_distinguishes_queries_from_addresses)
     EXPECT(!should_prioritize_blujay_literal_url("flux"sv));
     EXPECT(!should_prioritize_blujay_literal_url("flux sleep mattress"sv));
     EXPECT(!should_prioritize_blujay_literal_url("hacker n"sv));
+    EXPECT(!should_prioritize_blujay_literal_url("home"sv));
+    EXPECT(!should_prioritize_blujay_literal_url("CMakeLists.txt"sv));
 
     EXPECT(should_prioritize_blujay_literal_url("x.com"sv));
     EXPECT(should_prioritize_blujay_literal_url("https://x.com/home"sv));
@@ -154,6 +156,7 @@ TEST_CASE(blujay_literal_url_detection_distinguishes_queries_from_addresses)
     EXPECT(should_prioritize_blujay_literal_url("localhost:3000"sv));
     EXPECT(should_prioritize_blujay_literal_url("127.0.0.1"sv));
     EXPECT(should_prioritize_blujay_literal_url("about:settings"sv));
+    EXPECT(should_prioritize_blujay_literal_url("/"sv));
 }
 
 TEST_CASE(blujay_filter_match_scoring_prefers_strong_matches_across_desk_and_shelf)

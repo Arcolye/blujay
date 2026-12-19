@@ -23,6 +23,7 @@
 #include <UI/Qt/BlujayKeymap.h>
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BookmarkStore.h>
+#include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/HubConnection.h>
 #if defined(AK_OS_MACOS)
@@ -115,8 +116,7 @@ bool BlujayOverlay::should_open_for_context_menu(WebView::ContextMenuRequest con
 // A tab showing nothing yet, such as a new one, which the overlay offers to fill.
 bool BlujayOverlay::is_blank_url(URL::URL const& url)
 {
-    auto serialized = url.serialize();
-    return serialized == "about:blank"sv || serialized == "about:newtab"sv;
+    return url == URL::about_blank() || Application::settings().is_builtin_new_tab_page(url);
 }
 
 static QToolButton* make_button(QWidget* parent, QString const& text, QString const& tool_tip)
@@ -3259,12 +3259,19 @@ Optional<String> BlujayOverlay::add_tab_bookmark_to_shelf(Tab const& tab, Option
     auto title_qstr = display_title_for_tab(&tab);
     Optional<String> title = title_qstr.isEmpty() ? Optional<String> {} : Optional<String> { ak_string_from_qstring(title_qstr) };
     Optional<String> favicon_hash = tab.is_loaded() ? tab.view().favicon_hash() : Optional<String> {};
+    bool favicon_is_site_fallback = tab.is_loaded() && tab.view().favicon_is_root();
 
     Optional<String const&> folder_ref;
     if (target_folder_id.has_value())
         folder_ref = *target_folder_id;
 
-    store.add_bookmark(tab.url(), AK::move(title), AK::move(favicon_hash), folder_ref);
+    Application::bookmarks().add_bookmark({
+                                              .url = tab.url(),
+                                              .title = AK::move(title),
+                                              .favicon_hash = AK::move(favicon_hash),
+                                              .favicon_is_site_fallback = favicon_is_site_fallback,
+                                          },
+        folder_ref);
 
     Optional<String> new_id;
     if (target_folder_id.has_value()) {

@@ -52,20 +52,19 @@ Reference notes from syncing `upstream/master` (`9f01b5150fc` → `ec9344ead0c`,
 
 ---
 
-## 3. Upstream Additions That Make Blujay Code Redundant / Simplifiable
+## 3. Upstream Additions That Make Blujay Code Redundant / Simplifiable *(Completed)*
 
-- **`LADYBIRD_BROWSER_NAME` CMake Option (`88e075b4226`):**
-  - Upstream now separates `ENGINE_NAME` (`Ladybird`, kept in `User-Agent` and `Sec-CH-UA` for web compat) from `BROWSER_NAME` (configurable via `-DLADYBIRD_BROWSER_NAME=Blujay`), which drives product name, crash reports, and Qt UI strings.
-  - *Already done during merge:* Defaulted `LADYBIRD_BROWSER_NAME` to `"Blujay"` in `Meta/CMake/cmake_options.cmake` and adopted `BROWSER_NAME` in `LibCore/CMakeLists.txt`, `ProcessManagerWindow.cpp`, `ApplicationActions.cpp`, `Application.cpp`, and `Tab.cpp`.
-  - **Follow-up cleanup:** Audit and revert any remaining redundant manual `"Ladybird" → "Blujay"` string patches across `Libraries/` and `UI/Qt/` that can now use `BROWSER_NAME` directly, shrinking future merge conflict surfaces.
-- **Relative CWD Path Guard in `BlujayAutocomplete` (`f96a14515c1`):**
-  - Upstream fixed `classify_user_input()` so typed omnibox input no longer resolves relative paths against the current working directory (only CLI arguments do).
-  - **Follow-up cleanup:** Re-check `should_prioritize_blujay_literal_url()` in `UI/Qt/BlujayAutocomplete.cpp` and simplify/remove any CWD-file workaround that is now handled upstream (keeping tests passing).
-- **`prepare_for_window_move()` & Tab Adoption (`a8236c6059a`, `7b928c35417`):**
-  - `prepare_for_window_move()` is removed by `PageHost`; check if our custom `ActivateTab` parameter in `BrowserWindow::adopt_tab` can converge with upstream's background-adopt path.
-- **Spare `WebContent` Process Opt-In (`f82be3bcf63`):**
-  - Upstream made the spare `WebContent` process opt-in and off by default. Keep Blujay's `open_page_for_new_tab(BrowsingSession&)` check so Isolated/Private containers still never touch a spare process when a user enables that setting.
-- **First-Run `about:welcome` & `is_builtin_new_tab_page` (`04bdada711a`, `aaa2633199b`):**
-  - Upstream moved the builtin new-tab-page check into `Settings` and stopped prepending Welcome when launched with URLs. Keep Blujay's override that skips `about:welcome` on first run too, and adopt `Settings::is_builtin_new_tab_page()` where appropriate.
-- **Bookmark Favicon Fetching (`66e64f4d43a`, `87c7ca4fad4`, `2c37d27b4b0`):**
-  - Check whether Shelf bookmarks now automatically inherit fresher favicons from Ladybird's `BookmarkStore` / history fallback and whether any Blujay fallback logic can be simplified.
+- [x] **`LADYBIRD_BROWSER_NAME` CMake Option (`88e075b4226`):**
+  - Defaulted `LADYBIRD_BROWSER_NAME` to `"Blujay"` in `Meta/CMake/cmake_options.cmake` (keeping `ENGINE_NAME = Ladybird` in `User-Agent` / `Sec-CH-UA`).
+  - Reverted `UI/Qt/VersionPage.cpp` back to upstream verbatim (`BROWSER_NAME`) and adopted `BROWSER_NAME` across `LibCore/CMakeLists.txt`, `ProcessManagerWindow.cpp`, `ApplicationActions.cpp`, `Application.cpp`, `Tab.cpp`, `SettingsUI.cpp`, `CrashReportsUI.cpp`, `MediaSessionCoordinator.cpp`, `AudioDaemonSocket.cpp`, and `PulseAudioWrappers.cpp`.
+  - Storage paths, profile directories, and OS bundle/desktop IDs (`org.blujay.Blujay.*`) intentionally stay explicit `"Blujay"`.
+- [x] **Relative CWD Path Guard in `BlujayAutocomplete` (`f96a14515c1`):**
+  - Switched `should_prioritize_blujay_literal_url()` in `UI/Qt/BlujayAutocomplete.cpp` from `classify_user_input_ignoring_local_files()` to `classify_user_input()` now that upstream ignores relative CWD paths while still recognizing explicit absolute file paths (covered in `TestBlujayAutocomplete.cpp`).
+- [x] **`prepare_for_window_move()` & Tab Adoption (`a8236c6059a`, `7b928c35417`):**
+  - Removed obsolete `prepare_for_window_move()` calls in `BrowserWindow.cpp` and converged `adopt_tab(..., ActivateTab)` with upstream's background-adopt signature.
+- [x] **Spare `WebContent` Process Opt-In (`f82be3bcf63`):**
+  - Verified Blujay's `open_page_for_new_tab(BrowsingSession&)` guard stays intact so Isolated/Private containers never touch the spare process even when enabled.
+- [x] **First-Run `about:welcome` & `is_builtin_new_tab_page` (`04bdada711a`, `aaa2633199b`):**
+  - Kept Blujay's override skipping `about:welcome` on first run and updated `BlujayOverlay::is_blank_url()` to use `Application::settings().is_builtin_new_tab_page(url)`.
+- [x] **Bookmark Favicon Fetching (`66e64f4d43a`, `87c7ca4fad4`, `2c37d27b4b0`):**
+  - Routed `BlujayOverlay::add_tab_bookmark_to_shelf()` through `Application::bookmarks().add_bookmark(...)` with `favicon_is_site_fallback = tab.view().favicon_is_root()` so saved Shelf bookmarks (including deferred/unloaded Desk tabs) automatically inherit cached page favicons and root `/favicon.ico` fallbacks and refresh across redirects.

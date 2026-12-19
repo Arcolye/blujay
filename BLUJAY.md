@@ -153,7 +153,7 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 - **Cross-Window Tab Identification:** Desk rows store `ROW_TAB_PTR_ROLE` (`quintptr`) validated against live `desk_windows()` (never per-window integer tab indices), and Desk drag MIME data carries the same validated pointer value.
 - **Switching & Swapping (`BlujayOverlay::activate_desk_tab` + `BrowserWindow::transfer_tab_to_viewport`):**
   - Selecting a tab already hosted in the current window activates it directly.
-  - Selecting a **hidden** tab hosted in another window transfers it silently into the current window via `transfer_tab_to_viewport` (`prepare_for_window_move()` → `adopt_tab()` → `finish_window_move()` + `SessionStore::tab_moved()`) without disturbing the other window or detaching the tab from `BlujayTabTree`.
+  - Selecting a **hidden** tab hosted in another window transfers it silently into the current window via `transfer_tab_to_viewport` (`adopt_tab()` → `finish_window_move()` + `PageHost` re-parenting + `SessionStore::tab_moved()`) without disturbing the other window or detaching the tab from `BlujayTabTree`.
   - Selecting a tab currently **visible** in another window swaps the two windows' displayed tabs cleanly.
 - **New Window (`Ctrl+N`):** Opens a new viewport window and brings up the overlay in `Mode::NewTab` showing the full shared Desk & Shelf. Picking an existing Desk tab, Shelf item, or URL automatically closes the temporary untouched blank placeholder tab (`cleanup_untouched_blank_placeholder`) so no stray blank tabs accumulate on the Desk.
 - **Closing Windows & Tabs:**
@@ -295,7 +295,7 @@ Most of Blujay lives in self-contained `UI/Qt/Blujay*` files, keeping upstream d
 | `Libraries/LibWebView/Settings.{h,cpp}` | `m_restore_previous_session = true` default; `TabSettings::nested_tabs_enabled`; `ContentSettings::default_zoom_level_factor = 1.1`; `complete_first_run()` calling `on_persist` |
 | `Services/Hub/{HubServer.ipc,HubClient.ipc,ConnectionFromUI.*,View.*}` | `session_key` in `CreateViewRequest` / `View::InitialState`; `clear_session_site_data` & `delete_isolated_session_storage` IPCs; `is_interactive` in context menu IPC |
 | `Services/WebContent/{PageClient.cpp,WebContentClient.ipc}` | `is_interactive_context_menu_target()` for right-click dead-space overlay toggle |
-| `Libraries/LibGfx/VulkanImage.{h,cpp}` & `UI/Qt/WebContentViewLinux.cpp` | `read_linux_dmabuf_into_scaled_bitmap()` and `FloatingSurfaceCoverage::OpaqueFullView` skipping full-res readbacks/repaints under the overlay |
+| `Libraries/LibGfx/VulkanImage.{h,cpp}`, `UI/Qt/WebContentViewLinux.cpp` & `UI/Qt/PageHostLinux.cpp` | `read_linux_dmabuf_into_scaled_bitmap()` and `FloatingSurfaceCoverage::OpaqueFullView` skipping full-res readbacks/repaints under the overlay |
 | `UI/Qt/WebContentView.{h,cpp}` | `session_key` in `WebContentViewInitialState`; `recent_click_position()`; `FloatingSurfaceCoverage`; `scaled_visible_snapshot()`; `frame_presented()` signal |
 | `UI/Qt/MacWindow.{h,mm}` | `AppKitViewBackdropBlur`, `set_appkit_window_controls_visible`, `set_appkit_command_tap_handler`, `set_appkit_control_tab_handler` |
 | `UI/Qt/BrowserWindow.{h,cpp}` & `UI/Qt/Tab.{h,cpp}` | Hidden tab strip (`set_tab_bar_visible(false)`); `m_blujay_overlay` & `m_blujay_history_trail` wiring; per-tab `m_is_private` & `m_session_key` inheritance/restore; `transfer_tab_to_viewport()`, `adopt_tab(..., ActivateTab)`, `close_tab` hidden-Desk fallback, `closeEvent` viewport tab migration |

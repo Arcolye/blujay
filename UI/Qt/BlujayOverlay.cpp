@@ -1277,8 +1277,15 @@ void BlujayOverlay::paintEvent(QPaintEvent* event)
     m_backdrop.paint(painter, rect(), event->rect(), background);
 }
 
-void BlujayOverlay::open(Mode mode, Focus focus)
+void BlujayOverlay::open(Mode mode, Focus focus, BlujayTabTree::FolderMode new_tab_mode)
 {
+    if (m_scoped_desk_folder_id.has_value() && !m_tab_tree.has_folder(*m_scoped_desk_folder_id))
+        m_scoped_desk_folder_id.clear();
+    if (mode == Mode::NewTab && new_tab_mode == BlujayTabTree::FolderMode::Isolated && is_in_private_scope()) {
+        show_toast(tr("Private folders only hold Private tabs"));
+        return;
+    }
+
     dismiss_extension_popover();
     if (!Application::settings().first_run_complete())
         (void)Application::settings().complete_first_run();
@@ -1287,16 +1294,15 @@ void BlujayOverlay::open(Mode mode, Focus focus)
     cancel_inline_edit();
     clear_pending_pasted_link();
     m_mode = mode;
-    m_pending_new_tab_mode = BlujayTabTree::FolderMode::Default;
+    m_pending_new_tab_mode = (mode == Mode::NewTab) ? new_tab_mode : BlujayTabTree::FolderMode::Default;
     m_active_pane = Pane::Desk;
     m_edit_target_tab = nullptr;
+    m_selection_manually_moved_for_query = false;
     m_is_editing = mode == Mode::NewTab || (mode == Mode::CurrentTab && focus == Focus::Address);
     setGeometry(m_window.rect());
     if (!isVisible())
         attach_to_tab_under_overlay(m_window.current_tab());
 
-    if (m_scoped_desk_folder_id.has_value() && !m_tab_tree.has_folder(*m_scoped_desk_folder_id))
-        m_scoped_desk_folder_id.clear();
     apply_theme();
 
     m_filled_address = mode == Mode::CurrentTab ? address_of(m_tab_under_overlay) : QString {};
@@ -5072,6 +5078,14 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
             return true;
         case BlujayGlobalAction::OpenNew:
             open(Mode::NewTab);
+            return true;
+        case BlujayGlobalAction::OpenNewPrivate:
+            if (!key_event.isAutoRepeat())
+                open(Mode::NewTab, Focus::Address, BlujayTabTree::FolderMode::Private);
+            return true;
+        case BlujayGlobalAction::OpenNewIsolated:
+            if (!key_event.isAutoRepeat())
+                open(Mode::NewTab, Focus::Address, BlujayTabTree::FolderMode::Isolated);
             return true;
         case BlujayGlobalAction::RecentForward:
             cycle_recent_tabs(1);

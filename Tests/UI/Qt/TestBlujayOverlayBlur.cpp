@@ -402,14 +402,40 @@ TEST_CASE(keymap_unifies_global_actions_and_editing_commands)
         EXPECT_EQ(t_binding->command, BlujayCommand::NewTabAddress);
     }
 
-    // Global actions cover toggle, Ctrl+L, Ctrl+T, Ctrl+/, Ctrl+Shift+C, Ctrl+Shift+N.
+    // Global actions cover toggle, Ctrl+L, Ctrl+T, Ctrl+P, Ctrl+I, Ctrl+/, Ctrl+Shift+C, Ctrl+Shift+N.
     EXPECT(Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_F18, Qt::NoModifier)) == BlujayGlobalAction::Toggle);
     EXPECT(Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_L, Qt::ControlModifier)) == BlujayGlobalAction::OpenCurrent);
     EXPECT(Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_T, Qt::ControlModifier)) == BlujayGlobalAction::OpenNew);
+    EXPECT(Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_P, Qt::ControlModifier)) == BlujayGlobalAction::OpenNewPrivate);
+    EXPECT(Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_I, Qt::ControlModifier)) == BlujayGlobalAction::OpenNewIsolated);
     EXPECT(Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Slash, Qt::ControlModifier)) == BlujayGlobalAction::OpenNew);
     EXPECT(Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier)) == BlujayGlobalAction::CopyUrl);
     EXPECT(Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier)) == BlujayGlobalAction::NewPrivateFolder);
+    EXPECT(!Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_P, Qt::ControlModifier | Qt::ShiftModifier)).has_value());
+    EXPECT(!Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_I, Qt::ControlModifier | Qt::ShiftModifier)).has_value());
     EXPECT(!Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier)).has_value());
+
+    // about:shortcuts lists Ctrl+P and Ctrl+I (⌘+P / ⌘+I on macOS) in the "On the page" section.
+    {
+        auto shortcuts_json = Ladybird::blujay_shortcuts_as_json();
+        VERIFY(shortcuts_json.is_array());
+        bool found_page_private = false;
+        bool found_page_isolated = false;
+        for (auto const& section_value : shortcuts_json.as_array().values()) {
+            auto const& section = section_value.as_object();
+            if (section.get_string("title"sv) != "On the page"sv)
+                continue;
+            for (auto const& shortcut_value : section.get_array("shortcuts"sv)->values()) {
+                auto const& keys = shortcut_value.as_object().get_array("keys"sv)->values();
+                if (keys.size() == 2 && keys[1].as_string() == "P"sv)
+                    found_page_private = true;
+                if (keys.size() == 2 && keys[1].as_string() == "I"sv)
+                    found_page_isolated = true;
+            }
+        }
+        EXPECT(found_page_private);
+        EXPECT(found_page_isolated);
+    }
 
     // Editing commands cover navigation, Esc, Enter, Tab, Ctrl+W, Ctrl+R, F5, and ignore plain typing.
     EXPECT(Ladybird::blujay_editing_command_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier)) == BlujayCommand::Close);

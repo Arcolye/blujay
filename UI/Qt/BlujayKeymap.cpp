@@ -146,6 +146,10 @@ Optional<BlujayGlobalAction> blujay_global_action_for(QKeyEvent const& event)
         return BlujayGlobalAction::OpenCurrent;
     if (modifiers == Qt::ControlModifier && event.key() == Qt::Key_T)
         return BlujayGlobalAction::OpenNew;
+    if (modifiers == Qt::ControlModifier && event.key() == Qt::Key_P)
+        return BlujayGlobalAction::OpenNewPrivate;
+    if (modifiers == Qt::ControlModifier && event.key() == Qt::Key_I)
+        return BlujayGlobalAction::OpenNewIsolated;
     if ((modifiers & ~Qt::ShiftModifier) == Qt::ControlModifier && event.key() == Qt::Key_Slash)
         return BlujayGlobalAction::OpenNew;
 #if !defined(AK_OS_MACOS)
@@ -237,6 +241,8 @@ static constexpr auto s_page_shortcuts = to_array<ListedShortcut>({
     { BLUJAY_PRIMARY_MOD ""sv, "Tap " BLUJAY_TAP_MOD_NAME " to open or close the overlay"sv },
     { BLUJAY_PRIMARY_MOD " L"sv, "Edit the address of this page"sv },
     { BLUJAY_PRIMARY_MOD " T"sv, "Jump to a tab or Shelf item, or open a new tab"sv },
+    { BLUJAY_PRIMARY_MOD " P"sv, "Open a new Private tab"sv },
+    { BLUJAY_PRIMARY_MOD " I"sv, "Open a new Isolated tab"sv },
     { BLUJAY_PRIMARY_MOD " /"sv, "Same as " BLUJAY_PRIMARY_MOD " T"sv },
     { BLUJAY_PRIMARY_MOD " ←"sv, "Back (hold " BLUJAY_PRIMARY_MOD " to see the history trail; ignored while editing text)"sv },
     { BLUJAY_PRIMARY_MOD " →"sv, "Forward (hold " BLUJAY_PRIMARY_MOD " to see the history trail; ignored while editing text)"sv },

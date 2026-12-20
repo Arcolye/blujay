@@ -87,7 +87,7 @@ public:
 
     using Pane = BlujayOverlayPane;
 
-    void open(Mode = Mode::CurrentTab, Focus = Focus::Commands);
+    void open(Mode = Mode::CurrentTab, Focus = Focus::Commands, BlujayTabTree::FolderMode new_tab_mode = BlujayTabTree::FolderMode::Default);
     // Opens the switcher, or moves through it while it is open. 1 is Ctrl+Tab, -1 is Ctrl+Shift+Tab.
     void cycle_recent_tabs(int direction);
     // Picks the selected tab if the switcher is currently open, and reports whether it was.

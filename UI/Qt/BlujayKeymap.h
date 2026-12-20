@@ -84,6 +84,8 @@ enum class BlujayGlobalAction : u8 {
     Toggle,
     OpenCurrent,
     OpenNew,
+    OpenNewPrivate,
+    OpenNewIsolated,
     RecentForward,
     RecentBack,
     CopyUrl,

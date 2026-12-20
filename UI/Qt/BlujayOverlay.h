@@ -360,6 +360,8 @@ private:
     void handle_middle_click(Pane, QListWidgetItem&);
     void show_row_context_menu(Pane, QListWidgetItem&, QPoint global_pos);
     void show_header_context_menu(Pane, QPoint global_pos);
+    void trigger_history_navigation(int delta, bool from_mouse_click);
+    void show_history_button_menu(int direction, QToolButton&);
     QMenu* create_overlay_menu();
     void add_new_tab_actions(QMenu&);
     void add_open_in_mode_actions(QMenu&, URL::URL const&);

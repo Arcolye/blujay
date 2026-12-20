@@ -15,21 +15,28 @@
 #if defined(AK_OS_MACOS)
 #    include <UI/Qt/MacWindow.h>
 #endif
+#include <UI/Qt/Menu.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Tab.h>
 #include <UI/Qt/WebContentView.h>
 
+#include <QAction>
 #include <QApplication>
+#include <QCursor>
+#include <QEnterEvent>
 #include <QEvent>
 #include <QFont>
 #include <QFontMetrics>
 #include <QKeyEvent>
 #include <QMargins>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
 #include <QRect>
+#include <QStyle>
+#include <QToolButton>
 #include <QUrl>
 #include <QWidget>
 #include <cmath>
@@ -65,6 +72,12 @@ constexpr int SUBTITLE_TOP_GAP = 3;
 constexpr int MAX_CACHED_ENTRIES_PER_TAB = 128;
 constexpr int TRANSIENT_HIDE_TIMEOUT_MS = 950;
 constexpr int CLOSE_GATE_TRANSIENT_TIMEOUT_MS = 1600;
+
+constexpr int PILL_SHADOW_MARGIN = 10;
+constexpr int PILL_CORNER_RADIUS = 13;
+constexpr int PILL_HORIZONTAL_PADDING = 6;
+constexpr int PILL_VERTICAL_PADDING = 5;
+constexpr int NAV_PILL_LEAVE_TIMEOUT_MS = 550;
 
 QColor with_alpha(QColor color, int alpha)
 {
@@ -289,16 +302,321 @@ private:
 #endif
 };
 
+class BlujayHistoryTrail::NavPillWidget final : public QWidget {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    explicit NavPillWidget(QWidget* parent)
+        : QWidget(parent)
+    {
+        setObjectName("BlujayNavPill");
+        setFocusPolicy(Qt::NoFocus);
+        setMouseTracking(true);
+#if defined(AK_OS_MACOS)
+        setAttribute(Qt::WA_DontCreateNativeAncestors);
+        setAttribute(Qt::WA_NativeWindow);
+        setAttribute(Qt::WA_OpaquePaintEvent);
+#else
+        setAttribute(Qt::WA_TranslucentBackground);
+        setAttribute(Qt::WA_NoSystemBackground);
+#endif
+
+        auto make_nav_button = [&](QString const& label, QString const& tooltip) -> QToolButton* {
+            auto* button = new QToolButton(this);
+            button->setObjectName("BlujayNavPillButton");
+            button->setText(label);
+            button->setToolTip(tooltip);
+            button->setAutoRaise(true);
+            button->setFocusPolicy(Qt::NoFocus);
+            button->setCursor(Qt::PointingHandCursor);
+            button->setContextMenuPolicy(Qt::CustomContextMenu);
+            return button;
+        };
+
+#if defined(AK_OS_MACOS)
+        m_back_button = make_nav_button(QStringLiteral("←"), tr("Back (⌘←)"));
+        m_forward_button = make_nav_button(QStringLiteral("→"), tr("Forward (⌘→)"));
+#else
+        m_back_button = make_nav_button(QStringLiteral("←"), tr("Back (Ctrl+Left)"));
+        m_forward_button = make_nav_button(QStringLiteral("→"), tr("Forward (Ctrl+Right)"));
+#endif
+
+        connect(m_back_button, &QToolButton::clicked, this, [this] {
+            if (on_step)
+                on_step(-1);
+        });
+        connect(m_forward_button, &QToolButton::clicked, this, [this] {
+            if (on_step)
+                on_step(1);
+        });
+        connect(m_back_button, &QWidget::customContextMenuRequested, this, [this](QPoint const&) {
+            if (on_history_menu)
+                on_history_menu(-1, *m_back_button);
+        });
+        connect(m_forward_button, &QWidget::customContextMenuRequested, this, [this](QPoint const&) {
+            if (on_history_menu)
+                on_history_menu(1, *m_forward_button);
+        });
+
+        hide();
+    }
+
+    Function<void(int)> on_step;
+    Function<void(int, QWidget&)> on_history_menu;
+    Function<void(bool)> on_hover_changed;
+
+    void set_layout_geometry(BlujayNavPillGeometry const& geometry)
+    {
+        m_card_rect = geometry.card_rect;
+        setGeometry(geometry.widget_rect);
+        m_back_button->setGeometry(geometry.back_button_rect);
+        m_forward_button->setGeometry(geometry.forward_button_rect);
+        update();
+    }
+
+    void set_button_state(BlujayNavPillButtonState const& state)
+    {
+        m_back_button->setEnabled(state.can_go_back);
+        m_forward_button->setEnabled(state.can_go_forward);
+
+        if (m_back_is_close_gate != state.back_is_close_gate) {
+            m_back_is_close_gate = state.back_is_close_gate;
+            m_back_button->setProperty("closeGate", m_back_is_close_gate);
+            m_back_button->style()->unpolish(m_back_button);
+            m_back_button->style()->polish(m_back_button);
+            m_back_button->update();
+        }
+
+        if (state.back_is_close_gate) {
+            if (!state.close_gate_target.isEmpty())
+                m_back_button->setToolTip(tr("Click again to close tab & return to %1").arg(state.close_gate_target));
+            else
+                m_back_button->setToolTip(tr("Click again to close tab"));
+        } else {
+#if defined(AK_OS_MACOS)
+            m_back_button->setToolTip(tr("Back (⌘←)"));
+#else
+            m_back_button->setToolTip(tr("Back (Ctrl+Left)"));
+#endif
+        }
+    }
+
+    void apply_theme(BlujayOverlayColors const& colors)
+    {
+        m_colors = colors;
+#if defined(AK_OS_MACOS)
+        constexpr bool include_shadow_margin = false;
+#else
+        constexpr bool include_shadow_margin = true;
+#endif
+        m_surface_color = resolved_card_surface_color(colors, include_shadow_margin);
+        m_border_color = resolved_card_border_color(colors);
+
+        auto text_color = colors.text.isValid() ? colors.text : QColor(Qt::white);
+        auto muted_color = with_alpha(colors.muted_text.isValid() ? colors.muted_text : text_color, 130);
+        auto hover_color = colors.hover.isValid() ? colors.hover : with_alpha(text_color, 26);
+        auto pressed_color = with_alpha(colors.accent.isValid() ? colors.accent : text_color, colors.is_dark ? 55 : 40);
+        auto close_gate = resolved_close_gate_color(colors);
+        auto close_gate_bg = with_alpha(close_gate, colors.is_dark ? 42 : 30);
+        auto close_gate_hover = with_alpha(close_gate, colors.is_dark ? 72 : 52);
+
+        setStyleSheet(QStringLiteral(R"(
+            #BlujayNavPillButton {
+                font-size: 17px;
+                padding: 0;
+                border-radius: 9px;
+                color: %1;
+                background: transparent;
+                border: none;
+            }
+            #BlujayNavPillButton:hover {
+                background: %2;
+            }
+            #BlujayNavPillButton:pressed {
+                background: %3;
+            }
+            #BlujayNavPillButton:disabled {
+                color: %4;
+            }
+            #BlujayNavPillButton[closeGate="true"] {
+                color: %5;
+                background: %6;
+            }
+            #BlujayNavPillButton[closeGate="true"]:hover {
+                background: %7;
+            }
+        )")
+                .arg(blujay_qss_color(text_color), blujay_qss_color(hover_color), blujay_qss_color(pressed_color),
+                    blujay_qss_color(muted_color), blujay_qss_color(close_gate), blujay_qss_color(close_gate_bg),
+                    blujay_qss_color(close_gate_hover)));
+
+        update();
+#if defined(AK_OS_MACOS)
+        if (isVisible())
+            update_appkit_chrome();
+#endif
+    }
+
+    bool is_point_inside_card(QPoint const& local_pos) const
+    {
+        return m_card_rect.contains(local_pos);
+    }
+
+    void sync_initial_hover()
+    {
+        m_hovered = isVisible() && (underMouse() || rect().contains(mapFromGlobal(QCursor::pos())));
+    }
+
+    bool is_hovered() const
+    {
+        return isVisible() && m_hovered;
+    }
+
+#if defined(AK_OS_MACOS)
+    void update_appkit_chrome()
+    {
+        if (!isVisible()) {
+            m_appkit_shadow.hide();
+            return;
+        }
+        round_appkit_view_corners(*this, PILL_CORNER_RADIUS, m_border_color);
+        static constexpr QMargins shadow_room { 24, 18, 24, 28 };
+        QColor shadow_color(0, 0, 0, m_colors.is_dark ? 125 : 48);
+        m_appkit_shadow.follow(*this, shadow_room, PILL_CORNER_RADIUS, 10, 5, shadow_color, m_surface_color);
+    }
+#endif
+
+protected:
+    virtual void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+#if defined(AK_OS_MACOS)
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.fillRect(rect(), m_surface_color);
+#else
+        QRectF card_rect(m_card_rect);
+        struct ShadowLayer {
+            qreal spread;
+            qreal y_offset;
+            int alpha;
+        };
+        static constexpr ShadowLayer shadow_layers[] = {
+            { 8.0, 4.0, 14 },
+            { 5.0, 2.5, 22 },
+            { 2.5, 1.5, 28 },
+            { 1.0, 0.5, 34 },
+        };
+        painter.setPen(Qt::NoPen);
+        for (auto const& layer : shadow_layers) {
+            int alpha = m_colors.is_dark ? layer.alpha + 14 : layer.alpha;
+            painter.setBrush(QColor(0, 0, 0, alpha));
+            painter.drawRoundedRect(
+                card_rect.adjusted(-layer.spread, -layer.spread + layer.y_offset, layer.spread, layer.spread + layer.y_offset),
+                PILL_CORNER_RADIUS + layer.spread * 0.5,
+                PILL_CORNER_RADIUS + layer.spread * 0.5);
+        }
+
+        painter.setBrush(m_surface_color);
+        painter.setPen(QPen(m_border_color, 1.0));
+        painter.drawRoundedRect(card_rect.adjusted(0.5, 0.5, -0.5, -0.5), PILL_CORNER_RADIUS, PILL_CORNER_RADIUS);
+
+        if (m_colors.is_dark) {
+            painter.setPen(QPen(QColor(255, 255, 255, 18), 1.0));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRoundedRect(card_rect.adjusted(1.5, 1.5, -1.5, -1.5), PILL_CORNER_RADIUS - 1.0, PILL_CORNER_RADIUS - 1.0);
+        }
+#endif
+    }
+
+    virtual void enterEvent(QEnterEvent* event) override
+    {
+        QWidget::enterEvent(event);
+        m_hovered = true;
+        if (on_hover_changed)
+            on_hover_changed(true);
+    }
+
+    virtual void leaveEvent(QEvent* event) override
+    {
+        QWidget::leaveEvent(event);
+        m_hovered = false;
+        if (on_hover_changed)
+            on_hover_changed(false);
+    }
+
+    virtual void hideEvent(QHideEvent* event) override
+    {
+        QWidget::hideEvent(event);
+        m_hovered = false;
+#if defined(AK_OS_MACOS)
+        m_appkit_shadow.hide();
+#endif
+    }
+
+#if defined(AK_OS_MACOS)
+    virtual void moveEvent(QMoveEvent* event) override
+    {
+        QWidget::moveEvent(event);
+        if (isVisible())
+            update_appkit_chrome();
+    }
+
+    virtual void resizeEvent(QResizeEvent* event) override
+    {
+        QWidget::resizeEvent(event);
+        if (isVisible())
+            update_appkit_chrome();
+    }
+#endif
+
+private:
+    QToolButton* m_back_button { nullptr };
+    QToolButton* m_forward_button { nullptr };
+    QRect m_card_rect;
+    BlujayOverlayColors m_colors;
+    QColor m_surface_color;
+    QColor m_border_color;
+    bool m_back_is_close_gate { false };
+    bool m_hovered { false };
+#if defined(AK_OS_MACOS)
+    AppKitViewShadow m_appkit_shadow;
+#endif
+};
+
 BlujayHistoryTrail::BlujayHistoryTrail(BrowserWindow& window)
     : QObject(&window)
     , WebView::SettingsObserver(Application::settings())
     , m_window(window)
 {
     m_surface = new SurfaceWidget(&m_window);
+    m_nav_pill = new NavPillWidget(&m_window);
+    m_nav_pill->on_step = [this](int delta) {
+        trigger_nav_pill_step(delta);
+    };
+    m_nav_pill->on_history_menu = [this](int direction, QWidget& anchor_button) {
+        show_nav_pill_history_menu(direction, anchor_button);
+    };
+    m_nav_pill->on_hover_changed = [this](bool hovered) {
+        if (!m_nav_pill_active || m_active_modifier != Qt::NoModifier)
+            return;
+        if (m_nav_pill_menu && m_nav_pill_menu->isVisible())
+            return;
+        if (hovered)
+            m_transient_hide_timer.stop();
+        else
+            start_transient_hide_timer();
+    };
+
     m_transient_hide_timer.setSingleShot(true);
     connect(&m_transient_hide_timer, &QTimer::timeout, this, [this] {
-        if (m_visible && m_active_modifier == Qt::NoModifier)
+        if ((m_visible || m_nav_pill_active)
+            && m_active_modifier == Qt::NoModifier
+            && !(m_nav_pill_menu && m_nav_pill_menu->isVisible())
+            && !(m_nav_pill_active && m_nav_pill && m_nav_pill->is_hovered())) {
             hide();
+        }
     });
     apply_theme();
 
@@ -355,6 +673,63 @@ BlujayHistoryTrailWindow BlujayHistoryTrail::compute_trail_window(size_t total_n
         .hidden_left = start_index,
         .hidden_right = total_nodes - end_index,
     };
+}
+
+BlujayNavPillGeometry BlujayHistoryTrail::compute_nav_pill_geometry(QRect const& back_button_rect, QRect const& forward_button_rect, QSize const& window_size, bool include_shadow_margin)
+{
+    auto buttons_rect = back_button_rect.united(forward_button_rect);
+    if (!buttons_rect.isValid())
+        return {};
+
+    auto desired_card = buttons_rect.adjusted(-PILL_HORIZONTAL_PADDING, -PILL_VERTICAL_PADDING, PILL_HORIZONTAL_PADDING, PILL_VERTICAL_PADDING);
+    QPoint shift { 0, 0 };
+    if (window_size.width() > 0 && window_size.height() > 0) {
+        int clamped_x = clamp(desired_card.x(), 0, max(0, window_size.width() - desired_card.width()));
+        int clamped_y = clamp(desired_card.y(), 0, max(0, window_size.height() - desired_card.height()));
+        shift = QPoint { clamped_x - desired_card.x(), clamped_y - desired_card.y() };
+    }
+
+    auto window_card_rect = desired_card.translated(shift);
+    auto window_back_rect = back_button_rect.translated(shift);
+    auto window_forward_rect = forward_button_rect.translated(shift);
+
+    int shadow_margin = include_shadow_margin ? PILL_SHADOW_MARGIN : 0;
+    auto widget_rect = window_card_rect.adjusted(-shadow_margin, -shadow_margin, shadow_margin, shadow_margin);
+    auto origin = widget_rect.topLeft();
+
+    return {
+        .widget_rect = widget_rect,
+        .card_rect = window_card_rect.translated(-origin),
+        .back_button_rect = window_back_rect.translated(-origin),
+        .forward_button_rect = window_forward_rect.translated(-origin),
+    };
+}
+
+BlujayNavPillButtonState BlujayHistoryTrail::nav_pill_button_state(BlujayHistoryTrailState const& state)
+{
+    if (state.nodes.is_empty())
+        return {};
+
+    auto current_index = min(state.current_index, state.nodes.size() - 1);
+    auto const& current_node = state.nodes[current_index];
+    bool back_is_close_gate = current_node.kind == BlujayHistoryTrailNodeKind::CloseTabGate;
+
+    return {
+        .can_go_back = current_index > 0,
+        .can_go_forward = current_index + 1 < state.nodes.size(),
+        .back_is_close_gate = back_is_close_gate,
+        .close_gate_target = back_is_close_gate ? current_node.host : QString {},
+    };
+}
+
+Optional<int> BlujayHistoryTrail::transient_hide_timeout_ms(bool nav_pill_active, bool nav_pill_hovered, bool is_close_gate)
+{
+    if (nav_pill_active) {
+        if (nav_pill_hovered)
+            return {};
+        return is_close_gate ? CLOSE_GATE_TRANSIENT_TIMEOUT_MS : NAV_PILL_LEAVE_TIMEOUT_MS;
+    }
+    return is_close_gate ? CLOSE_GATE_TRANSIENT_TIMEOUT_MS : TRANSIENT_HIDE_TIMEOUT_MS;
 }
 
 QString BlujayHistoryTrail::monogram_for_node(BlujayHistoryTrailNode const& node)
@@ -711,6 +1086,8 @@ void BlujayHistoryTrail::apply_theme()
     if (updated == m_colors)
         return;
     m_colors = AK::move(updated);
+    if (m_nav_pill)
+        m_nav_pill->apply_theme(m_colors);
     if (m_visible)
         present_current_state();
 }
@@ -904,8 +1281,9 @@ void BlujayHistoryTrail::did_open_child_tab(Tab& child, Tab& source)
 
 void BlujayHistoryTrail::did_switch_tab(Tab* tab)
 {
-    if (m_visible && m_active_tab != tab)
+    if ((m_visible || m_nav_pill_active) && m_active_tab != tab)
         hide();
+    apply_theme();
     if (tab && tab->is_loaded() && !tab->is_loading())
         note_tab_load_finished(*tab);
 }
@@ -943,6 +1321,16 @@ void BlujayHistoryTrail::did_replace_tab(Tab const& old_tab, Tab& new_tab)
     }
     if (m_active_tab == &old_tab)
         hide();
+}
+
+bool BlujayHistoryTrail::is_nav_pill_visible() const
+{
+    return m_nav_pill_active && m_nav_pill && m_nav_pill->isVisible();
+}
+
+bool BlujayHistoryTrail::has_fork_source(Tab const& tab) const
+{
+    return live_source_tab_for(tab) != nullptr;
 }
 
 Tab* BlujayHistoryTrail::live_source_tab_for(Tab const& tab) const
@@ -1117,13 +1505,47 @@ BlujayHistoryTrailState BlujayHistoryTrail::build_trail_state(Tab const& tab, si
 
 void BlujayHistoryTrail::start_transient_hide_timer()
 {
-    int timeout_ms = TRANSIENT_HIDE_TIMEOUT_MS;
+    bool is_close_gate = false;
     if (!m_state.nodes.is_empty()) {
         auto current_index = min(m_state.current_index, m_state.nodes.size() - 1);
-        if (m_state.nodes[current_index].kind == BlujayHistoryTrailNodeKind::CloseTabGate)
-            timeout_ms = CLOSE_GATE_TRANSIENT_TIMEOUT_MS;
+        is_close_gate = m_state.nodes[current_index].kind == BlujayHistoryTrailNodeKind::CloseTabGate;
     }
-    m_transient_hide_timer.start(timeout_ms);
+
+    bool nav_pill_hovered = m_nav_pill_active && m_nav_pill && m_nav_pill->is_hovered();
+    if (auto timeout_ms = transient_hide_timeout_ms(m_nav_pill_active, nav_pill_hovered, is_close_gate); timeout_ms.has_value())
+        m_transient_hide_timer.start(*timeout_ms);
+    else
+        m_transient_hide_timer.stop();
+}
+
+void BlujayHistoryTrail::begin_button_traversal(Tab& tab, i32 delta, QRect const& back_button_rect, QRect const& forward_button_rect)
+{
+    if (m_window.current_tab() != &tab || !tab.is_loaded())
+        return;
+
+    if (m_active_tab && m_active_tab != &tab)
+        hide();
+
+    apply_theme();
+    m_active_tab = &tab;
+    m_active_modifier = Qt::NoModifier;
+    m_pending_step.clear();
+    m_nav_pill_active = back_button_rect.isValid() && forward_button_rect.isValid();
+    m_nav_pill_back_rect = back_button_rect;
+    m_nav_pill_forward_rect = forward_button_rect;
+
+    if (m_nav_pill_active) {
+        show_nav_pill();
+        m_nav_pill->set_button_state({
+            .can_go_back = tab.view().can_navigate_back() || has_fork_source(tab),
+            .can_go_forward = tab.view().can_navigate_forward(),
+            .back_is_close_gate = false,
+            .close_gate_target = {},
+        });
+        start_transient_hide_timer();
+    }
+
+    tab.view().traverse_the_history_by_delta(delta);
 }
 
 void BlujayHistoryTrail::on_keyboard_history_traversal(Tab& tab, i32 delta, Web::UIEvents::KeyModifier modifiers, size_t target_index, i32 committed_step, bool hit_boundary)
@@ -1135,6 +1557,8 @@ void BlujayHistoryTrail::on_keyboard_history_traversal(Tab& tab, i32 delta, Web:
 
     if (m_window.current_tab() != &tab || !tab.is_loaded())
         return;
+
+    apply_theme();
 
     bool has_keyboard_modifier = modifiers != Web::UIEvents::KeyModifier::Mod_None;
     auto required_modifier = has_keyboard_modifier ? modifier_for_web_event(modifiers) : Qt::NoModifier;
@@ -1163,6 +1587,9 @@ void BlujayHistoryTrail::on_keyboard_history_traversal(Tab& tab, i32 delta, Web:
         return;
     }
 
+    if (has_keyboard_modifier && m_nav_pill_active)
+        clear_nav_pill();
+
     // If the trail HUD is already visible for this tab, pure back/forward stepping only moves the active
     // position along the existing trail. Re-querying back/forward items while Hub is mid-commit can briefly
     // disagree with RemoteView's cached URL, so reuse the already-built node list in place.
@@ -1186,6 +1613,7 @@ void BlujayHistoryTrail::on_keyboard_history_traversal(Tab& tab, i32 delta, Web:
             m_last_dispatched_step = m_state.nodes[child_index].step;
         m_pending_step.clear();
         m_active_modifier = Qt::NoModifier;
+        sync_nav_pill_state();
         start_transient_hide_timer();
         present_current_state();
         return;
@@ -1214,6 +1642,7 @@ void BlujayHistoryTrail::on_keyboard_history_traversal(Tab& tab, i32 delta, Web:
         m_last_dispatched_step = m_state.nodes[child_index].step;
         m_pending_step.clear();
         m_active_modifier = Qt::NoModifier;
+        sync_nav_pill_state();
         start_transient_hide_timer();
     }
     present_current_state();
@@ -1303,14 +1732,20 @@ void BlujayHistoryTrail::present_current_state()
     int y = max(12, view.height() - logical_size.height() - CARD_BOTTOM_OFFSET + shadow_margin);
     QPoint position { x, y };
 
-    if (view.show_image_over_page(image, position)) {
+    // On Wayland, registering a floating QWidget (the nav pill) switches page presentation from the Wayland
+    // subsurface to Qt painting, so the trail card must also render via its Qt SurfaceWidget while the pill is open.
+    bool can_use_page_overlay = !is_nav_pill_visible();
+    if (can_use_page_overlay && view.show_image_over_page(image, position)) {
         if (!m_presented_on_page && m_surface->isVisible()) {
             m_surface->hide();
             view.remove_floating_surface(*m_surface);
         }
         m_presented_on_page = true;
     } else {
-        m_presented_on_page = false;
+        if (m_presented_on_page) {
+            view.hide_image_over_page();
+            m_presented_on_page = false;
+        }
         auto surface_color = resolved_card_surface_color(m_colors, include_shadow_margin);
         auto border_color = resolved_card_border_color(m_colors);
         m_surface->set_presentation(AK::move(image), QRect(view.mapTo(&m_window, position), logical_size), surface_color, border_color, m_colors.is_dark);
@@ -1339,15 +1774,195 @@ void BlujayHistoryTrail::clear_surface()
     m_presented_on_page = false;
 }
 
+void BlujayHistoryTrail::show_nav_pill()
+{
+    if (!m_nav_pill || !m_nav_pill_active || !m_active_tab || !m_active_tab->is_loaded())
+        return;
+
+    auto& view = m_active_tab->view();
+    if (m_presented_on_page) {
+        view.hide_image_over_page();
+        m_presented_on_page = false;
+    }
+
+    m_nav_pill->apply_theme(m_colors);
+    update_nav_pill_geometry();
+    view.add_floating_surface(*m_nav_pill);
+    m_nav_pill->show();
+    m_nav_pill->raise();
+    m_nav_pill->sync_initial_hover();
+#if defined(AK_OS_MACOS)
+    m_nav_pill->update_appkit_chrome();
+#endif
+}
+
+void BlujayHistoryTrail::update_nav_pill_geometry()
+{
+    if (!m_nav_pill || !m_nav_pill_active)
+        return;
+#if defined(AK_OS_MACOS)
+    constexpr bool include_shadow_margin = false;
+#else
+    constexpr bool include_shadow_margin = true;
+#endif
+    auto geometry = compute_nav_pill_geometry(m_nav_pill_back_rect, m_nav_pill_forward_rect, m_window.size(), include_shadow_margin);
+    if (!geometry.widget_rect.isValid())
+        return;
+    m_nav_pill->set_layout_geometry(geometry);
+#if defined(AK_OS_MACOS)
+    if (m_nav_pill->isVisible())
+        m_nav_pill->update_appkit_chrome();
+#endif
+}
+
+void BlujayHistoryTrail::sync_nav_pill_state()
+{
+    if (!m_nav_pill || !m_nav_pill_active)
+        return;
+    m_nav_pill->set_button_state(nav_pill_button_state(m_state));
+    if (m_nav_pill->isVisible())
+        m_nav_pill->raise();
+}
+
+void BlujayHistoryTrail::trigger_nav_pill_step(int delta)
+{
+    if (!m_active_tab || !m_active_tab->is_loaded()) {
+        hide();
+        return;
+    }
+
+    if (m_visible && !m_state.nodes.is_empty()) {
+        auto current_index = min(m_state.current_index, m_state.nodes.size() - 1);
+        if (m_state.nodes[current_index].kind == BlujayHistoryTrailNodeKind::CloseTabGate) {
+            if (delta < 0 && current_index > 0) {
+                close_active_tab_to_source(m_state.nodes[current_index - 1].step);
+                return;
+            }
+            if (delta > 0) {
+                // Stepping right off the CloseTabGate simply returns to the first page of this forked tab without
+                // advancing forward into any later history entry.
+                m_state.current_index = min(m_state.current_tab_start_index, m_state.nodes.size() - 1);
+                m_state.last_direction = 1;
+                m_state.hit_boundary = false;
+                sync_nav_pill_state();
+                start_transient_hide_timer();
+                present_current_state();
+                return;
+            }
+        }
+    }
+
+    start_transient_hide_timer();
+    m_active_tab->view().traverse_the_history_by_delta(delta);
+}
+
+void BlujayHistoryTrail::show_nav_pill_history_menu(int direction, QWidget& anchor_button)
+{
+    if (!m_active_tab || !m_active_tab->is_loaded())
+        return;
+
+    if (m_nav_pill_menu)
+        m_nav_pill_menu->close();
+
+    auto* menu = new QMenu(&m_window);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+
+    auto menu_bg = m_colors.field_background.isValid() ? m_colors.field_background : m_window.palette().color(QPalette::Base);
+    menu_bg.setAlpha(248);
+    auto menu_border = with_alpha(m_colors.field_border.isValid() ? m_colors.field_border : m_window.palette().color(QPalette::Mid), 217);
+    auto item_hover = m_colors.selection.isValid() ? m_colors.selection : m_window.palette().color(QPalette::Highlight);
+    auto item_hover_text = m_colors.selection_text.isValid() ? m_colors.selection_text : m_window.palette().color(QPalette::HighlightedText);
+    auto text_color = m_colors.text.isValid() ? m_colors.text : m_window.palette().color(QPalette::Text);
+    auto muted_color = m_colors.muted_text.isValid() ? m_colors.muted_text : with_alpha(text_color, 160);
+
+    menu->setStyleSheet(QStringLiteral(R"(
+        QMenu {
+            background: %1;
+            color: %2;
+            border: 1px solid %3;
+            border-radius: 10px;
+            padding: 5px;
+            font-size: 13px;
+        }
+        QMenu::item {
+            padding: 6px 14px;
+            border-radius: 6px;
+        }
+        QMenu::item:selected {
+            background: %4;
+            color: %5;
+        }
+        QMenu::item:disabled {
+            color: %6;
+        }
+    )")
+            .arg(blujay_qss_color(menu_bg), blujay_qss_color(text_color), blujay_qss_color(menu_border),
+                blujay_qss_color(item_hover), blujay_qss_color(item_hover_text), blujay_qss_color(muted_color)));
+
+    populate_session_history_traversal_menu(*menu, m_active_tab->view(), direction);
+    if (menu->actions().isEmpty()) {
+        delete menu;
+        return;
+    }
+
+    m_nav_pill_menu = menu;
+    m_transient_hide_timer.stop();
+
+    connect(menu, &QMenu::triggered, this, [this](QAction* action) {
+        if (!action || !m_active_tab || !m_active_tab->is_loaded())
+            return;
+        bool ok = false;
+        int step = action->data().toInt(&ok);
+        if (!ok)
+            return;
+        auto tab = m_active_tab;
+        hide();
+        tab->view().traverse_the_history_to_step(step);
+    });
+    connect(menu, &QMenu::aboutToHide, this, [this] {
+        if (!m_nav_pill_active || m_active_modifier != Qt::NoModifier)
+            return;
+        if (m_nav_pill)
+            m_nav_pill->sync_initial_hover();
+        start_transient_hide_timer();
+    });
+
+    menu->popup(anchor_button.mapToGlobal(QPoint(0, anchor_button.height() + 4)));
+}
+
+void BlujayHistoryTrail::clear_nav_pill()
+{
+    if (m_nav_pill_menu)
+        m_nav_pill_menu->close();
+    m_nav_pill_menu = nullptr;
+
+    auto pill_was_visible = m_nav_pill && m_nav_pill->isVisible();
+    if (m_nav_pill)
+        m_nav_pill->hide();
+
+    if (pill_was_visible && m_active_tab && m_active_tab->is_loaded() && m_nav_pill)
+        m_active_tab->view().remove_floating_surface(*m_nav_pill);
+
+    m_nav_pill_active = false;
+    m_nav_pill_back_rect = {};
+    m_nav_pill_forward_rect = {};
+}
+
+bool BlujayHistoryTrail::is_nav_pill_widget(QWidget const* widget) const
+{
+    return widget && m_nav_pill && (widget == m_nav_pill || m_nav_pill->isAncestorOf(widget));
+}
+
 void BlujayHistoryTrail::hide()
 {
     m_transient_hide_timer.stop();
     m_pending_step.clear();
     m_last_dispatched_step.clear();
     auto tab_to_restore = m_active_tab;
-    auto was_visible = m_visible;
+    auto was_visible = m_visible || m_nav_pill_active;
     m_visible = false;
     m_active_modifier = Qt::NoModifier;
+    clear_nav_pill();
     clear_surface();
     m_active_tab = nullptr;
     m_state = {};
@@ -1359,29 +1974,44 @@ void BlujayHistoryTrail::hide()
 bool BlujayHistoryTrail::eventFilter(QObject* object, QEvent* event)
 {
     if (object == &m_window) {
-        if (event->type() == QEvent::Resize && m_visible)
-            present_current_state();
+        if (event->type() == QEvent::Resize) {
+            if (m_nav_pill_active)
+                update_nav_pill_geometry();
+            if (m_visible)
+                present_current_state();
+        }
         if (event->type() == QEvent::WindowDeactivate) {
             m_held_modifiers = Qt::NoModifier;
-            if (m_visible)
+            if (is_visible() && !(m_nav_pill_menu && m_nav_pill_menu->isVisible()))
                 hide();
         }
         return false;
     }
 
     auto type = event->type();
-    if (type != QEvent::KeyPress && type != QEvent::KeyRelease && type != QEvent::ShortcutOverride && type != QEvent::MouseButtonPress)
+    if (type != QEvent::KeyPress && type != QEvent::KeyRelease && type != QEvent::ShortcutOverride
+        && type != QEvent::MouseButtonPress && type != QEvent::Wheel)
         return false;
 
     auto* widget = as_if<QWidget>(object);
     if (!widget || widget->window() != &m_window)
         return false;
 
+    if (type == QEvent::Wheel) {
+        if (is_nav_pill_visible() && !is_nav_pill_widget(widget) && !(m_nav_pill_menu && m_nav_pill_menu->isVisible()))
+            hide();
+        return false;
+    }
+
     if (type == QEvent::MouseButtonPress) {
         auto const& mouse_event = static_cast<QMouseEvent const&>(*event);
         if (mouse_event.button() == Qt::BackButton || mouse_event.button() == Qt::ForwardButton)
             return false;
-        if (m_visible)
+        if (is_nav_pill_widget(widget)) {
+            if (widget != m_nav_pill || m_nav_pill->is_point_inside_card(mouse_event.position().toPoint()))
+                return false;
+        }
+        if (is_visible())
             hide();
         return false;
     }
@@ -1405,12 +2035,12 @@ bool BlujayHistoryTrail::eventFilter(QObject* object, QEvent* event)
             }
         }
 
-        if (type == QEvent::KeyPress && m_visible && key_event.key() == Qt::Key_Escape) {
+        if (type == QEvent::KeyPress && is_visible() && !(m_nav_pill_menu && m_nav_pill_menu->isVisible()) && key_event.key() == Qt::Key_Escape) {
             hide();
             return true;
         }
 
-        if (type == QEvent::KeyPress && m_visible && m_active_modifier == Qt::NoModifier) {
+        if (type == QEvent::KeyPress && is_visible() && m_active_modifier == Qt::NoModifier && !(m_nav_pill_menu && m_nav_pill_menu->isVisible())) {
             bool is_modifier_key = key_event.key() == Qt::Key_Control
                 || key_event.key() == Qt::Key_Alt
                 || key_event.key() == Qt::Key_Shift

@@ -268,3 +268,104 @@ TEST_CASE(history_trail_renders_forked_source_and_close_gate_states)
     EXPECT(!child_image.isNull());
     EXPECT(qAlpha(child_image.pixel(child_image.width() / 2, child_image.height() / 2)) > 200);
 }
+
+TEST_CASE(history_trail_nav_pill_geometry_preserves_exact_button_alignment)
+{
+    QRect back_rect(28, 14, 36, 36);
+    QRect forward_rect(72, 14, 36, 36);
+    QSize window_size(1280, 800);
+
+    // With painted shadow margin (Linux/Windows): button rects map back to exact overlay coordinates.
+    auto with_shadow = BlujayHistoryTrail::compute_nav_pill_geometry(back_rect, forward_rect, window_size, true);
+    EXPECT(with_shadow.widget_rect.isValid());
+    EXPECT_EQ(with_shadow.widget_rect.topLeft() + with_shadow.back_button_rect.topLeft(), back_rect.topLeft());
+    EXPECT_EQ(with_shadow.back_button_rect.size(), back_rect.size());
+    EXPECT_EQ(with_shadow.widget_rect.topLeft() + with_shadow.forward_button_rect.topLeft(), forward_rect.topLeft());
+    EXPECT_EQ(with_shadow.forward_button_rect.size(), forward_rect.size());
+    EXPECT(with_shadow.card_rect.contains(with_shadow.back_button_rect));
+    EXPECT(with_shadow.card_rect.contains(with_shadow.forward_button_rect));
+    EXPECT(with_shadow.widget_rect.width() > with_shadow.card_rect.width());
+
+    // Without shadow margin (macOS native card + AppKitViewShadow): widget_rect matches card_rect directly.
+    auto native_card = BlujayHistoryTrail::compute_nav_pill_geometry(back_rect, forward_rect, window_size, false);
+    EXPECT_EQ(native_card.card_rect.topLeft(), QPoint(0, 0));
+    EXPECT_EQ(native_card.card_rect.size(), native_card.widget_rect.size());
+    EXPECT_EQ(native_card.widget_rect.topLeft() + native_card.back_button_rect.topLeft(), back_rect.topLeft());
+    EXPECT_EQ(native_card.widget_rect.topLeft() + native_card.forward_button_rect.topLeft(), forward_rect.topLeft());
+
+    // Clamps cleanly inside a narrow window if resized while visible.
+    auto clamped = BlujayHistoryTrail::compute_nav_pill_geometry(QRect(400, 38, 36, 36), QRect(444, 38, 36, 36), QSize(300, 200), false);
+    EXPECT(clamped.widget_rect.right() < 300);
+    EXPECT(clamped.widget_rect.left() >= 0);
+}
+
+TEST_CASE(history_trail_nav_pill_button_state_tracks_boundaries_and_close_gate)
+{
+    // Empty state disables both buttons.
+    BlujayHistoryTrailState empty_state;
+    auto empty_buttons = BlujayHistoryTrail::nav_pill_button_state(empty_state);
+    EXPECT(!empty_buttons.can_go_back);
+    EXPECT(!empty_buttons.can_go_forward);
+    EXPECT(!empty_buttons.back_is_close_gate);
+
+    // Normal tab with 3 entries.
+    BlujayHistoryTrailState normal_state;
+    normal_state.nodes.append({ BlujayHistoryTrailNodeKind::CurrentTab, 0, QStringLiteral("A"), QStringLiteral("https://a.example"), QStringLiteral("a.example"), {} });
+    normal_state.nodes.append({ BlujayHistoryTrailNodeKind::CurrentTab, 1, QStringLiteral("B"), QStringLiteral("https://b.example"), QStringLiteral("b.example"), {} });
+    normal_state.nodes.append({ BlujayHistoryTrailNodeKind::CurrentTab, 2, QStringLiteral("C"), QStringLiteral("https://c.example"), QStringLiteral("c.example"), {} });
+
+    normal_state.current_index = 1;
+    auto middle = BlujayHistoryTrail::nav_pill_button_state(normal_state);
+    EXPECT(middle.can_go_back);
+    EXPECT(middle.can_go_forward);
+    EXPECT(!middle.back_is_close_gate);
+
+    normal_state.current_index = 0;
+    auto at_start = BlujayHistoryTrail::nav_pill_button_state(normal_state);
+    EXPECT(!at_start.can_go_back);
+    EXPECT(at_start.can_go_forward);
+    EXPECT(!at_start.back_is_close_gate);
+
+    normal_state.current_index = 2;
+    auto at_end = BlujayHistoryTrail::nav_pill_button_state(normal_state);
+    EXPECT(at_end.can_go_back);
+    EXPECT(!at_end.can_go_forward);
+    EXPECT(!at_end.back_is_close_gate);
+
+    // Forked tab: Back stays enabled on the first page of the child tab and flags closeGate on CloseTabGate.
+    auto forked = sample_forked_trail_state();
+    forked.current_index = 3; // First page of child tab ("Article")
+    auto forked_first = BlujayHistoryTrail::nav_pill_button_state(forked);
+    EXPECT(forked_first.can_go_back);
+    EXPECT(forked_first.can_go_forward);
+    EXPECT(!forked_first.back_is_close_gate);
+
+    BlujayHistoryTrail::apply_initial_position_for_traversal(forked, 0, -1, true);
+    auto on_gate = BlujayHistoryTrail::nav_pill_button_state(forked);
+    EXPECT(on_gate.can_go_back);
+    EXPECT(on_gate.can_go_forward);
+    EXPECT(on_gate.back_is_close_gate);
+    EXPECT(on_gate.close_gate_target == QStringLiteral("Hacker News"));
+}
+
+TEST_CASE(history_trail_nav_pill_never_auto_hides_while_hovered)
+{
+    // While the mouse hovers over the nav pill, no auto-hide timer runs (normal or CloseTabGate).
+    EXPECT(!BlujayHistoryTrail::transient_hide_timeout_ms(true, true, false).has_value());
+    EXPECT(!BlujayHistoryTrail::transient_hide_timeout_ms(true, true, true).has_value());
+
+    // Once the mouse leaves the nav pill, a finite timeout starts (longer on CloseTabGate).
+    auto leave_normal = BlujayHistoryTrail::transient_hide_timeout_ms(true, false, false);
+    auto leave_gate = BlujayHistoryTrail::transient_hide_timeout_ms(true, false, true);
+    EXPECT(leave_normal.has_value());
+    EXPECT(leave_gate.has_value());
+    EXPECT(*leave_normal > 0);
+    EXPECT(*leave_gate > *leave_normal);
+
+    // Without the nav pill (mouse side button / swipe), normal transient timeouts apply.
+    auto plain_normal = BlujayHistoryTrail::transient_hide_timeout_ms(false, false, false);
+    auto plain_gate = BlujayHistoryTrail::transient_hide_timeout_ms(false, false, true);
+    EXPECT(plain_normal.has_value());
+    EXPECT(plain_gate.has_value());
+    EXPECT(*plain_gate > *plain_normal);
+}

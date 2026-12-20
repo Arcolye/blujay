@@ -18,10 +18,12 @@
 #include <QImage>
 #include <QObject>
 #include <QPointer>
+#include <QRect>
 #include <QString>
 #include <QTimer>
 #include <Qt>
 
+class QMenu;
 class QWidget;
 
 namespace URL {
@@ -73,8 +75,23 @@ struct BlujayHistoryTrailWindow {
     size_t hidden_right { 0 };
 };
 
+struct BlujayNavPillGeometry {
+    QRect widget_rect;
+    QRect card_rect;
+    QRect back_button_rect;
+    QRect forward_button_rect;
+};
+
+struct BlujayNavPillButtonState {
+    bool can_go_back { false };
+    bool can_go_forward { false };
+    bool back_is_close_gate { false };
+    QString close_gate_target;
+};
+
 // Shows a transient visual map of the current tab's back/forward trail while the user holds Ctrl (or Alt / Cmd)
-// after stepping through history with the keyboard.
+// after stepping through history with the keyboard, and optionally keeps a compact floating Back/Forward pill
+// anchored over the overlay's button coordinates during mouse-initiated navigation.
 class BlujayHistoryTrail final
     : public QObject
     , private WebView::SettingsObserver {
@@ -86,9 +103,12 @@ public:
     explicit BlujayHistoryTrail(BrowserWindow&);
     virtual ~BlujayHistoryTrail() override;
 
-    bool is_visible() const { return m_visible; }
+    bool is_visible() const { return m_visible || is_nav_pill_visible(); }
+    bool is_nav_pill_visible() const;
+    bool has_fork_source(Tab const&) const;
     void hide();
 
+    void begin_button_traversal(Tab&, i32 delta, QRect const& back_button_rect, QRect const& forward_button_rect);
     void on_keyboard_history_traversal(Tab&, i32 delta, Web::UIEvents::KeyModifier modifiers, size_t target_index, i32 committed_step, bool hit_boundary);
     void note_tab_url(Tab const&, URL::URL const&);
     void note_tab_title(Tab const&, QString const& title);
@@ -102,6 +122,9 @@ public:
     // Pure layout, state-machine & rendering helpers (also covered by unit tests).
     static size_t max_visible_nodes_for_width(int available_width);
     static BlujayHistoryTrailWindow compute_trail_window(size_t total_nodes, size_t current_index, size_t max_visible_nodes);
+    static BlujayNavPillGeometry compute_nav_pill_geometry(QRect const& back_button_rect, QRect const& forward_button_rect, QSize const& window_size, bool include_shadow_margin = true);
+    static BlujayNavPillButtonState nav_pill_button_state(BlujayHistoryTrailState const&);
+    static Optional<int> transient_hide_timeout_ms(bool nav_pill_active, bool nav_pill_hovered, bool is_close_gate);
     static QString monogram_for_node(BlujayHistoryTrailNode const&);
     static bool apply_metadata_update_to_state(BlujayHistoryTrailState&, QString const& url, Optional<QString> const& title, Optional<QIcon> const& favicon);
     static void apply_initial_position_for_traversal(BlujayHistoryTrailState&, size_t target_index, int direction, bool hit_boundary);
@@ -114,6 +137,7 @@ protected:
 
 private:
     class SurfaceWidget;
+    class NavPillWidget;
 
     struct CachedPageMetadata {
         QString title;
@@ -138,10 +162,19 @@ private:
     void start_transient_hide_timer();
     void present_current_state();
     void clear_surface();
+    void show_nav_pill();
+    void update_nav_pill_geometry();
+    void sync_nav_pill_state();
+    void trigger_nav_pill_step(int delta);
+    void show_nav_pill_history_menu(int direction, QWidget& anchor_button);
+    void clear_nav_pill();
+    bool is_nav_pill_widget(QWidget const*) const;
 
     BrowserWindow& m_window;
     BlujayOverlayColors m_colors;
     SurfaceWidget* m_surface { nullptr };
+    NavPillWidget* m_nav_pill { nullptr };
+    QPointer<QMenu> m_nav_pill_menu;
     QTimer m_transient_hide_timer;
 
     QPointer<Tab> m_active_tab;
@@ -150,6 +183,9 @@ private:
     Optional<i32> m_pending_step;
     bool m_visible { false };
     bool m_presented_on_page { false };
+    bool m_nav_pill_active { false };
+    QRect m_nav_pill_back_rect;
+    QRect m_nav_pill_forward_rect;
 
     Qt::KeyboardModifiers m_held_modifiers { Qt::NoModifier };
     Qt::KeyboardModifier m_active_modifier { Qt::NoModifier };

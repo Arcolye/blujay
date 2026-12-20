@@ -32,6 +32,7 @@
 #if defined(AK_OS_MACOS)
 #    include <UI/Qt/MacWindow.h>
 #endif
+#include <UI/Qt/Menu.h>
 #include <UI/Qt/NativeTextEditingLineEdit.h>
 #include <UI/Qt/Popover.h>
 #include <UI/Qt/RemoteView.h>
@@ -251,6 +252,14 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
         button->setFixedSize(36, 36);
         top_row->addWidget(button);
     }
+    m_back_button->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_forward_button->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_back_button, &QWidget::customContextMenuRequested, this, [this](QPoint const&) {
+        show_history_button_menu(-1, *m_back_button);
+    });
+    connect(m_forward_button, &QWidget::customContextMenuRequested, this, [this](QPoint const&) {
+        show_history_button_menu(1, *m_forward_button);
+    });
 
     auto* location_edit = new BlujayLocationEdit(top_inner);
     location_edit->on_paste = [this](QString const& text) {
@@ -471,14 +480,10 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_in_place_edit->hide();
 
     connect(m_back_button, &QToolButton::clicked, this, [this] {
-        if (auto* tab = m_window.current_tab())
-            tab->view().traverse_the_history_by_delta(-1);
-        close();
+        trigger_history_navigation(-1, true);
     });
     connect(m_forward_button, &QToolButton::clicked, this, [this] {
-        if (auto* tab = m_window.current_tab())
-            tab->view().traverse_the_history_by_delta(1);
-        close();
+        trigger_history_navigation(1, true);
     });
     connect(m_reload_button, &QToolButton::clicked, this, [this] {
         if (auto* tab = m_window.current_tab())
@@ -2232,11 +2237,63 @@ void BlujayOverlay::hide_toast()
     m_toast.hide();
 }
 
+void BlujayOverlay::trigger_history_navigation(int delta, bool from_mouse_click)
+{
+    auto* tab = m_window.current_tab();
+    QRect back_rect;
+    QRect forward_rect;
+    if (from_mouse_click && m_back_button && m_forward_button) {
+        back_rect = QRect(m_back_button->mapTo(&m_window, QPoint {}), m_back_button->size());
+        forward_rect = QRect(m_forward_button->mapTo(&m_window, QPoint {}), m_forward_button->size());
+    }
+    close();
+    if (!tab || !tab->is_loaded())
+        return;
+    if (from_mouse_click) {
+        if (auto* trail = m_window.blujay_history_trail()) {
+            trail->begin_button_traversal(*tab, delta, back_rect, forward_rect);
+            return;
+        }
+    }
+    tab->view().traverse_the_history_by_delta(delta);
+}
+
+void BlujayOverlay::show_history_button_menu(int direction, QToolButton& button)
+{
+    if (m_mode == Mode::Switcher)
+        return;
+    auto* tab = m_tab_under_overlay ? m_tab_under_overlay.data() : m_window.current_tab();
+    if (!tab || !tab->is_loaded())
+        return;
+    auto* menu = create_overlay_menu();
+    populate_session_history_traversal_menu(*menu, tab->view(), direction);
+    if (menu->actions().isEmpty()) {
+        menu->close();
+        return;
+    }
+    connect(menu, &QMenu::triggered, this, [this](QAction* action) {
+        if (!action)
+            return;
+        bool ok = false;
+        int step = action->data().toInt(&ok);
+        if (!ok)
+            return;
+        auto* active_tab = m_window.current_tab();
+        close();
+        if (active_tab && active_tab->is_loaded())
+            active_tab->view().traverse_the_history_to_step(step);
+    });
+    menu->popup(button.mapToGlobal(QPoint(0, button.height() + 4)));
+}
+
 void BlujayOverlay::update_navigation_buttons()
 {
     auto* tab = m_tab_under_overlay.data();
     auto has_page = tab && tab->is_loaded() && m_mode == Mode::CurrentTab;
-    m_back_button->setEnabled(has_page && tab->view().can_navigate_back());
+    bool can_go_back = has_page
+        && (tab->view().can_navigate_back()
+            || (m_window.blujay_history_trail() && m_window.blujay_history_trail()->has_fork_source(*tab)));
+    m_back_button->setEnabled(can_go_back);
     m_forward_button->setEnabled(has_page && tab->view().can_navigate_forward());
     m_reload_button->setEnabled(has_page);
     if (m_new_tab_button)
@@ -4685,11 +4742,11 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
         return;
     case BlujayCommand::Back:
         if (m_back_button->isEnabled())
-            m_back_button->click();
+            trigger_history_navigation(-1, false);
         return;
     case BlujayCommand::Forward:
         if (m_forward_button->isEnabled())
-            m_forward_button->click();
+            trigger_history_navigation(1, false);
         return;
     case BlujayCommand::SelectNext:
         move_selection(1);
@@ -4828,11 +4885,11 @@ bool BlujayOverlay::handle_overlay_key(QKeyEvent& event)
         return true;
     case BlujayCommand::Back:
         if (m_back_button->isEnabled())
-            m_back_button->click();
+            trigger_history_navigation(-1, false);
         return true;
     case BlujayCommand::Forward:
         if (m_forward_button->isEnabled())
-            m_forward_button->click();
+            trigger_history_navigation(1, false);
         return true;
     case BlujayCommand::Reload:
         if (m_reload_button->isEnabled())

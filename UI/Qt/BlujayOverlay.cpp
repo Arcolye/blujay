@@ -614,6 +614,7 @@ void BlujayOverlay::set_active_pane(Pane pane, bool ensure_selection)
     m_desk_rows->viewport()->update();
     m_shelf_rows->viewport()->update();
     update_hint();
+    sync_backdrop_to_selection();
 }
 
 void BlujayOverlay::switch_pane()
@@ -1323,6 +1324,7 @@ void BlujayOverlay::open(Mode mode, Focus focus, BlujayTabTree::FolderMode new_t
     show();
     raise();
     m_backdrop.sync_theme(m_colors.is_dark);
+    sync_backdrop_to_selection();
 #if defined(AK_OS_MACOS)
     ensure_appkit_window_is_exposed(*this);
     set_appkit_window_controls_visible(m_window, true);
@@ -1772,6 +1774,7 @@ void BlujayOverlay::did_reopen_tab(Tab& tab, URL::URL const& url, Optional<Sessi
 
 void BlujayOverlay::did_close_tab(Tab& tab)
 {
+    m_backdrop.forget_tab(&tab);
     bool const is_private_tab = tab.is_private() == WebView::IsPrivate::Yes;
     if (!is_private_tab) {
         if (auto session_tab_id = tab.session_tab_id(); session_tab_id.has_value()) {
@@ -1892,6 +1895,7 @@ void BlujayOverlay::finish_removing_tab_from_desk(Tab& tab)
 
 void BlujayOverlay::did_replace_tab(Tab& old_tab, Tab& new_tab)
 {
+    m_backdrop.forget_tab(&old_tab);
     m_tab_tree.replace(&old_tab, &new_tab);
     for (auto& recent : m_recent_tabs) {
         if (recent == &old_tab)
@@ -2625,8 +2629,19 @@ bool BlujayOverlay::select_shelf_item(QString const& shelf_id)
     return false;
 }
 
+void BlujayOverlay::sync_backdrop_to_selection()
+{
+    if (!isVisible())
+        return;
+    auto* preview_tab = selected_tab();
+    if (!preview_tab || !preview_tab->is_loaded())
+        preview_tab = m_tab_under_overlay.data();
+    m_backdrop.set_preview_tab(preview_tab, m_colors.is_dark);
+}
+
 void BlujayOverlay::sync_location_to_selection()
 {
+    sync_backdrop_to_selection();
     if (m_is_editing || m_mode != Mode::CurrentTab)
         return;
     auto preview = active_list()->currentItem() ? selected_row_url() : address_of(m_tab_under_overlay);

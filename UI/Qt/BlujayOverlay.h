@@ -355,6 +355,7 @@ private:
     bool select_shelf_item(QString const& shelf_id);
     bool move_selection(int delta);
     void sync_location_to_selection();
+    void sync_backdrop_to_selection();
     void activate_selected_row(bool in_new_tab);
     void handle_item_clicked(Pane, QListWidgetItem&, QPoint click_pos);
     void handle_middle_click(Pane, QListWidgetItem&);

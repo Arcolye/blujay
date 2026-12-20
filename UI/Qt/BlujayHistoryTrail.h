@@ -13,6 +13,7 @@
 #include <LibWebView/Settings.h>
 #include <UI/Qt/BlujayTheme.h>
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QIcon>
 #include <QImage>
@@ -108,6 +109,7 @@ public:
     bool is_nav_pill_visible() const;
     bool is_preview_visible() const;
     bool has_fork_source(Tab const&) const;
+    QImage cached_snapshot_for_tab(Tab const&) const;
     void hide();
 
     void begin_button_traversal(Tab&, i32 delta, QRect const& back_button_rect, QRect const& forward_button_rect);
@@ -131,6 +133,7 @@ public:
     static Optional<int> transient_hide_timeout_ms(bool nav_pill_active, bool nav_pill_hovered, bool is_close_gate);
     static QRect compute_preview_source_rect(QSize const& image_size, QSize const& target_size);
     static bool preview_matches_url(QString const& actual_url, QString const& target_url);
+    static bool should_clear_awaiting_preview_on_frame(bool navigation_committed, bool load_finished, bool is_backup_frame, Optional<u64> origin_page_id, u64 presented_page_id, i64 ms_since_commit);
     static QString monogram_for_node(BlujayHistoryTrailNode const&);
     static bool apply_metadata_update_to_state(BlujayHistoryTrailState&, QString const& url, Optional<QString> const& title, Optional<QIcon> const& favicon);
     static void apply_initial_position_for_traversal(BlujayHistoryTrailState&, size_t target_index, int direction, bool hit_boundary);
@@ -224,6 +227,7 @@ private:
     QTimer m_nav_pill_commit_timer;
     QTimer m_preview_timeout_timer;
     QTimer m_preview_same_doc_timer;
+    QTimer m_preview_post_load_timer;
     QTimer m_settle_snapshot_timer;
 
     QPointer<Tab> m_active_tab;
@@ -234,7 +238,10 @@ private:
     QMetaObject::Connection m_preview_frame_connection;
     PreviewPhase m_preview_phase { PreviewPhase::Hidden };
     QString m_preview_target_url;
+    Optional<u64> m_preview_origin_page_id;
+    QElapsedTimer m_preview_commit_elapsed;
     bool m_preview_navigation_committed { false };
+    bool m_preview_load_finished { false };
     bool m_preview_saw_load_start { false };
 
     BlujayHistoryTrailState m_state;

@@ -94,6 +94,8 @@ constexpr int PREVIEW_SPA_SETTLE_CAPTURE_DELAY_MS = 400;
 constexpr int PREVIEW_AWAIT_COMMIT_TIMEOUT_MS = 3500;
 constexpr int PREVIEW_POST_COMMIT_TIMEOUT_MS = 1200;
 constexpr int PREVIEW_SAME_DOCUMENT_CLEAR_DELAY_MS = 120;
+constexpr int PREVIEW_SAME_SITE_COMMIT_SETTLE_MS = 100;
+constexpr int PREVIEW_POST_LOAD_CLEAR_FALLBACK_MS = 80;
 
 QColor with_alpha(QColor color, int alpha)
 {
@@ -715,6 +717,15 @@ BlujayHistoryTrail::BlujayHistoryTrail(BrowserWindow& window)
         }
     });
 
+    m_preview_post_load_timer.setSingleShot(true);
+    connect(&m_preview_post_load_timer, &QTimer::timeout, this, [this] {
+        if (m_preview_phase != PreviewPhase::AwaitingPaint || !m_preview_load_finished || !m_preview_tab || !m_preview_tab->is_loaded())
+            return;
+        auto frame_info = m_preview_tab->view().displayed_frame_info();
+        if (!frame_info.is_backup_frame)
+            clear_preview();
+    });
+
     m_settle_snapshot_timer.setSingleShot(true);
     connect(&m_settle_snapshot_timer, &QTimer::timeout, this, [this] {
         if (!m_settle_snapshot_tab || !m_settle_snapshot_tab->is_loaded() || m_settle_snapshot_tab->is_loading())
@@ -887,6 +898,22 @@ bool BlujayHistoryTrail::preview_matches_url(QString const& actual_url, QString 
         && normalize_path(actual.path()) == normalize_path(target.path())
         && actual.query() == target.query()
         && actual.fragment() == target.fragment();
+}
+
+bool BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(bool navigation_committed, bool load_finished, bool is_backup_frame, Optional<u64> origin_page_id, u64 presented_page_id, i64 ms_since_commit)
+{
+    if (!navigation_committed || is_backup_frame)
+        return false;
+
+    // Cross-process navigation: a real front bitmap from a new page_id is guaranteed to belong to the destination page.
+    if (presented_page_id != 0 && origin_page_id.has_value() && presented_page_id != *origin_page_id)
+        return true;
+
+    // Same-process navigation: ignore trailing frames from the departing page right after commit while the destination
+    // document is still parsing/loading; clear immediately once load has finished or after the settle window passes.
+    if (load_finished)
+        return true;
+    return ms_since_commit >= PREVIEW_SAME_SITE_COMMIT_SETTLE_MS;
 }
 
 QString BlujayHistoryTrail::monogram_for_node(BlujayHistoryTrailNode const& node)
@@ -1367,6 +1394,7 @@ void BlujayHistoryTrail::note_tab_navigation_committed(Tab& tab)
         if (m_preview_target_url.isEmpty() || preview_matches_url(current_url, m_preview_target_url)) {
             m_preview_same_doc_timer.stop();
             m_preview_navigation_committed = true;
+            m_preview_commit_elapsed.restart();
             m_preview_timeout_timer.start(PREVIEW_POST_COMMIT_TIMEOUT_MS);
         }
     }
@@ -1483,7 +1511,17 @@ void BlujayHistoryTrail::note_tab_load_finished(Tab& tab)
 
     if (m_preview_phase == PreviewPhase::AwaitingPaint && m_preview_tab == &tab && m_preview_navigation_committed
         && (m_preview_target_url.isEmpty() || preview_matches_url(url_string, m_preview_target_url))) {
-        clear_preview();
+        m_preview_load_finished = true;
+        auto frame_info = tab.view().displayed_frame_info();
+        bool has_new_page_frame = frame_info.has_frame && !frame_info.is_backup_frame && frame_info.page_id != 0
+            && m_preview_origin_page_id.has_value() && frame_info.page_id != *m_preview_origin_page_id;
+        if (has_new_page_frame) {
+            clear_preview();
+        } else if (!frame_info.is_backup_frame) {
+            // Wait briefly for the post-load frame so we never reveal the origin page's last frame right before
+            // the destination page's first paint arrives.
+            m_preview_post_load_timer.start(PREVIEW_POST_LOAD_CLEAR_FALLBACK_MS);
+        }
     }
 
     if (m_visible && m_active_tab == &tab && apply_metadata_update_to_state(m_state, url_string, updated_title, updated_favicon))
@@ -1584,6 +1622,24 @@ bool BlujayHistoryTrail::is_preview_visible() const
 bool BlujayHistoryTrail::has_fork_source(Tab const& tab) const
 {
     return live_source_tab_for(tab) != nullptr;
+}
+
+QImage BlujayHistoryTrail::cached_snapshot_for_tab(Tab const& tab) const
+{
+    auto tab_it = m_tab_metadata_cache.constFind(&tab);
+    if (tab_it == m_tab_metadata_cache.constEnd())
+        return {};
+
+    auto current_url = qstring_from_ak_string(tab.url().serialize());
+    if (!current_url.isEmpty()) {
+        if (auto snap_it = tab_it->snapshots.constFind(current_url); snap_it != tab_it->snapshots.constEnd())
+            return snap_it->blurred_image;
+    }
+    if (!tab_it->last_settled_url.isEmpty()) {
+        if (auto snap_it = tab_it->snapshots.constFind(tab_it->last_settled_url); snap_it != tab_it->snapshots.constEnd())
+            return snap_it->blurred_image;
+    }
+    return {};
 }
 
 Tab* BlujayHistoryTrail::live_source_tab_for(Tab const& tab) const
@@ -2585,9 +2641,12 @@ void BlujayHistoryTrail::update_scrubbing_preview()
 
     m_preview_timeout_timer.stop();
     m_preview_same_doc_timer.stop();
+    m_preview_post_load_timer.stop();
     QObject::disconnect(m_preview_frame_connection);
     m_preview_frame_connection = {};
+    m_preview_origin_page_id.clear();
     m_preview_navigation_committed = false;
+    m_preview_load_finished = false;
     m_preview_saw_load_start = false;
 
     auto image = preview_image_for_current_node();
@@ -2626,11 +2685,20 @@ void BlujayHistoryTrail::begin_awaiting_paint_preview(Tab& tab, QString const& t
     }
 
     m_preview_same_doc_timer.stop();
+    m_preview_post_load_timer.stop();
     m_preview_navigation_committed = false;
+    m_preview_load_finished = false;
     m_preview_saw_load_start = false;
+    m_preview_origin_page_id.clear();
+    if (auto frame_info = tab.view().displayed_frame_info(); frame_info.has_frame && !frame_info.is_backup_frame && frame_info.page_id != 0)
+        m_preview_origin_page_id = frame_info.page_id;
     QObject::disconnect(m_preview_frame_connection);
     m_preview_frame_connection = connect(&tab.view(), &WebContentView::frame_presented, this, [this] {
-        if (m_preview_phase == PreviewPhase::AwaitingPaint && m_preview_navigation_committed)
+        if (m_preview_phase != PreviewPhase::AwaitingPaint || !m_preview_tab || !m_preview_tab->is_loaded())
+            return;
+        auto frame_info = m_preview_tab->view().displayed_frame_info();
+        i64 ms_since_commit = m_preview_commit_elapsed.isValid() ? m_preview_commit_elapsed.elapsed() : 0;
+        if (should_clear_awaiting_preview_on_frame(m_preview_navigation_committed, m_preview_load_finished, frame_info.is_backup_frame, m_preview_origin_page_id, frame_info.page_id, ms_since_commit))
             clear_preview();
     });
 
@@ -2642,11 +2710,14 @@ void BlujayHistoryTrail::clear_preview()
 {
     m_preview_timeout_timer.stop();
     m_preview_same_doc_timer.stop();
+    m_preview_post_load_timer.stop();
     QObject::disconnect(m_preview_frame_connection);
     m_preview_frame_connection = {};
     m_preview_phase = PreviewPhase::Hidden;
     m_preview_target_url.clear();
+    m_preview_origin_page_id.clear();
     m_preview_navigation_committed = false;
+    m_preview_load_finished = false;
     m_preview_saw_load_start = false;
 
     auto preview_was_visible = m_preview && m_preview->isVisible();

@@ -178,6 +178,12 @@ public:
     void remove_floating_surface(QWidget&);
     // A downscaled copy of the currently displayed page frame, in RGB32 format, fitting within max_target_size.
     QImage scaled_visible_snapshot(QSize max_target_size) const;
+    struct DisplayedFrameInfo {
+        bool has_frame { false };
+        bool is_backup_frame { false };
+        u64 page_id { 0 };
+    };
+    DisplayedFrameInfo displayed_frame_info() const;
     // The address field's suggestions float over the page as such a card does, but outlive the view, as they belong to
     // the window.
     void set_suggestions_over_page(bool);

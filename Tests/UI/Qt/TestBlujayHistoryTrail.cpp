@@ -402,3 +402,20 @@ TEST_CASE(history_trail_preview_matches_url_rejects_stale_intermediate_pages)
     EXPECT(!BlujayHistoryTrail::preview_matches_url(QStringLiteral("https://example.com/page#one"), QStringLiteral("https://example.com/page#two")));
     EXPECT(!BlujayHistoryTrail::preview_matches_url({}, QStringLiteral("https://example.com/target")));
 }
+
+TEST_CASE(history_trail_preview_dismiss_rejects_backup_and_stale_origin_frames)
+{
+    // Never clear before navigation commits or while the outgoing page's backup frame is displayed.
+    EXPECT(!BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(false, false, false, 42u, 43u, 500));
+    EXPECT(!BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(true, true, true, 42u, 0u, 500));
+
+    // Cross-process navigation: a real front bitmap from a new page_id clears immediately after commit.
+    EXPECT(BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(true, false, false, 42u, 43u, 0));
+
+    // Same-process navigation: an immediate trailing frame before load finishes does not flash the origin page.
+    EXPECT(!BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(true, false, false, 42u, 42u, 15));
+
+    // Same-process navigation clears immediately once load finishes or after the post-commit settle window.
+    EXPECT(BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(true, true, false, 42u, 42u, 15));
+    EXPECT(BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(true, false, false, 42u, 42u, 120));
+}

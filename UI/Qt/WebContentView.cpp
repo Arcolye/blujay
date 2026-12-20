@@ -1732,6 +1732,19 @@ QImage WebContentView::scaled_visible_snapshot(QSize max_target_size) const
     return scaled.format() == QImage::Format_RGB32 ? scaled : scaled.convertToFormat(QImage::Format_RGB32);
 }
 
+WebContentView::DisplayedFrameInfo WebContentView::displayed_frame_info() const
+{
+    auto paintable = current_paintable();
+    if (!paintable.has_value())
+        return {};
+    bool is_backup_frame = paintable->shared_image_buffer != nullptr && paintable->bitmap_id < 0;
+    return {
+        .has_frame = true,
+        .is_backup_frame = is_backup_frame,
+        .page_id = is_backup_frame ? 0 : paintable->page_id,
+    };
+}
+
 bool WebContentView::holds_displayed_frame() const
 {
     auto paintable = current_paintable();

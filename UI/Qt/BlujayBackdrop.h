@@ -18,11 +18,12 @@
 #    include <UI/Qt/MacWindow.h>
 #else
 #    include <QElapsedTimer>
-#    include <QImage>
 #    include <QMetaObject>
 #endif
 
 #include <QColor>
+#include <QHash>
+#include <QImage>
 #include <QPointer>
 #include <QRect>
 
@@ -56,6 +57,8 @@ public:
     void attach(Tab*);
     void detach();
     void hide();
+    void set_preview_tab(Tab*, bool is_dark);
+    void forget_tab(Tab const*);
     void sync_theme(bool is_dark);
     void on_appearance_changed(bool is_dark);
     void on_resize(bool is_dark);
@@ -69,6 +72,7 @@ public:
     static bool should_use_live_backdrop(WebView::OverlayBlurMode, bool on_battery);
 
 private:
+    QImage capture_blurred_snapshot(Tab&) const;
 #if !defined(AK_OS_MACOS)
     void refresh();
     void update_live_tracking();
@@ -78,6 +82,9 @@ private:
     QWidget& m_overlay;
     QWidget& m_window;
     QPointer<Tab> m_tab;
+    QPointer<Tab> m_preview_tab;
+    QImage m_preview_image;
+    QHash<Tab const*, QImage> m_preview_cache;
 #if defined(AK_OS_MACOS)
     AppKitViewBackdropBlur m_appkit_blur;
 #else

@@ -369,3 +369,36 @@ TEST_CASE(history_trail_nav_pill_never_auto_hides_while_hovered)
     EXPECT(plain_gate.has_value());
     EXPECT(*plain_gate > *plain_normal);
 }
+
+TEST_CASE(history_trail_preview_source_rect_preserves_aspect_and_anchors_top)
+{
+    // Matching aspect ratio uses the full image without cropping.
+    auto exact = BlujayHistoryTrail::compute_preview_source_rect(QSize(320, 200), QSize(1280, 800));
+    EXPECT_EQ(exact, QRect(0, 0, 320, 200));
+
+    // Wider viewport than snapshot crops from the bottom while keeping top y=0 anchored.
+    auto wider_target = BlujayHistoryTrail::compute_preview_source_rect(QSize(320, 200), QSize(1600, 500));
+    EXPECT_EQ(wider_target.left(), 0);
+    EXPECT_EQ(wider_target.top(), 0);
+    EXPECT_EQ(wider_target.width(), 320);
+    EXPECT_EQ(wider_target.height(), 100);
+
+    // Narrower viewport than snapshot crops symmetrically left/right while keeping full height.
+    auto narrower_target = BlujayHistoryTrail::compute_preview_source_rect(QSize(320, 200), QSize(400, 500));
+    EXPECT_EQ(narrower_target.top(), 0);
+    EXPECT_EQ(narrower_target.height(), 200);
+    EXPECT_EQ(narrower_target.width(), 160);
+    EXPECT_EQ(narrower_target.left(), 80);
+
+    // Invalid image dimensions return an empty rect.
+    EXPECT(!BlujayHistoryTrail::compute_preview_source_rect(QSize(0, 0), QSize(1280, 800)).isValid());
+}
+
+TEST_CASE(history_trail_preview_matches_url_rejects_stale_intermediate_pages)
+{
+    EXPECT(BlujayHistoryTrail::preview_matches_url(QStringLiteral("https://example.com/a"), QStringLiteral("https://example.com/a")));
+    EXPECT(BlujayHistoryTrail::preview_matches_url(QStringLiteral("https://EXAMPLE.com"), QStringLiteral("https://example.com/")));
+    EXPECT(!BlujayHistoryTrail::preview_matches_url(QStringLiteral("https://example.com/intermediate"), QStringLiteral("https://example.com/target")));
+    EXPECT(!BlujayHistoryTrail::preview_matches_url(QStringLiteral("https://example.com/page#one"), QStringLiteral("https://example.com/page#two")));
+    EXPECT(!BlujayHistoryTrail::preview_matches_url({}, QStringLiteral("https://example.com/target")));
+}

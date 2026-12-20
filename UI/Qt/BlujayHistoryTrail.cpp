@@ -4,10 +4,12 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/NumericLimits.h>
 #include <AK/Platform.h>
 #include <AK/StdLibExtras.h>
 #include <LibURL/URL.h>
 #include <UI/Qt/Application.h>
+#include <UI/Qt/BlujayBackdrop.h>
 #include <UI/Qt/BlujayHistoryTrail.h>
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BrowserWindow.h>
@@ -78,6 +80,20 @@ constexpr int PILL_CORNER_RADIUS = 13;
 constexpr int PILL_HORIZONTAL_PADDING = 6;
 constexpr int PILL_VERTICAL_PADDING = 5;
 constexpr int NAV_PILL_LEAVE_TIMEOUT_MS = 550;
+constexpr int NAV_PILL_COMMIT_DEBOUNCE_MS = 260;
+
+constexpr int PREVIEW_DOWNSCALE_DIVISOR = 4;
+constexpr int PREVIEW_MIN_DIMENSION = 48;
+constexpr int PREVIEW_MAX_WIDTH = 480;
+constexpr int PREVIEW_MAX_HEIGHT = 320;
+constexpr qreal PREVIEW_LOGICAL_BLUR_SIGMA = 7.0;
+constexpr int MAX_SNAPSHOTS_PER_TAB = 16;
+constexpr size_t MAX_TOTAL_SNAPSHOT_BYTES = 16 * 1024 * 1024;
+constexpr int PREVIEW_SETTLE_CAPTURE_DELAY_MS = 350;
+constexpr int PREVIEW_SPA_SETTLE_CAPTURE_DELAY_MS = 400;
+constexpr int PREVIEW_AWAIT_COMMIT_TIMEOUT_MS = 3500;
+constexpr int PREVIEW_POST_COMMIT_TIMEOUT_MS = 1200;
+constexpr int PREVIEW_SAME_DOCUMENT_CLEAR_DELAY_MS = 120;
 
 QColor with_alpha(QColor color, int alpha)
 {
@@ -585,11 +601,70 @@ private:
 #endif
 };
 
+class BlujayHistoryTrail::PreviewWidget final : public QWidget {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    explicit PreviewWidget(QWidget* parent)
+        : QWidget(parent)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_OpaquePaintEvent);
+#if defined(AK_OS_MACOS)
+        setAttribute(Qt::WA_DontCreateNativeAncestors);
+        setAttribute(Qt::WA_NativeWindow);
+#endif
+        hide();
+    }
+
+    void set_preview(QImage image, QColor wash_color, bool is_dark)
+    {
+        m_image = AK::move(image);
+        m_wash_color = AK::move(wash_color);
+        m_is_dark = is_dark;
+        update();
+    }
+
+    void clear_image()
+    {
+        m_image = {};
+    }
+
+protected:
+    virtual void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        if (m_image.isNull()) {
+            painter.fillRect(rect(), m_wash_color.isValid() ? m_wash_color : QColor(0x18, 0x1a, 0x20));
+            return;
+        }
+
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+#if defined(AK_OS_MACOS)
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+#endif
+        auto source_rect = BlujayHistoryTrail::compute_preview_source_rect(m_image.size(), size());
+        painter.drawImage(rect(), m_image, source_rect);
+
+#if defined(AK_OS_MACOS)
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+#endif
+        auto wash = m_wash_color.isValid() ? m_wash_color : (m_is_dark ? QColor(0x18, 0x1a, 0x20) : QColor(0xf6, 0xf7, 0xf9));
+        painter.fillRect(rect(), with_alpha(wash, m_is_dark ? 26 : 18));
+    }
+
+private:
+    QImage m_image;
+    QColor m_wash_color;
+    bool m_is_dark { true };
+};
+
 BlujayHistoryTrail::BlujayHistoryTrail(BrowserWindow& window)
     : QObject(&window)
     , WebView::SettingsObserver(Application::settings())
     , m_window(window)
 {
+    m_preview = new PreviewWidget(&m_window);
     m_surface = new SurfaceWidget(&m_window);
     m_nav_pill = new NavPillWidget(&m_window);
     m_nav_pill->on_step = [this](int delta) {
@@ -603,11 +678,18 @@ BlujayHistoryTrail::BlujayHistoryTrail(BrowserWindow& window)
             return;
         if (m_nav_pill_menu && m_nav_pill_menu->isVisible())
             return;
-        if (hovered)
+        if (hovered) {
             m_transient_hide_timer.stop();
-        else
+        } else {
+            commit_nav_pill_pending_navigation();
             start_transient_hide_timer();
+        }
     };
+
+    m_nav_pill_commit_timer.setSingleShot(true);
+    connect(&m_nav_pill_commit_timer, &QTimer::timeout, this, [this] {
+        commit_nav_pill_pending_navigation();
+    });
 
     m_transient_hide_timer.setSingleShot(true);
     connect(&m_transient_hide_timer, &QTimer::timeout, this, [this] {
@@ -615,9 +697,36 @@ BlujayHistoryTrail::BlujayHistoryTrail(BrowserWindow& window)
             && m_active_modifier == Qt::NoModifier
             && !(m_nav_pill_menu && m_nav_pill_menu->isVisible())
             && !(m_nav_pill_active && m_nav_pill && m_nav_pill->is_hovered())) {
-            hide();
+            hide_trail_ui_only();
         }
     });
+
+    m_preview_timeout_timer.setSingleShot(true);
+    connect(&m_preview_timeout_timer, &QTimer::timeout, this, [this] {
+        if (m_preview_phase == PreviewPhase::AwaitingPaint)
+            clear_preview();
+    });
+
+    m_preview_same_doc_timer.setSingleShot(true);
+    connect(&m_preview_same_doc_timer, &QTimer::timeout, this, [this] {
+        if (m_preview_phase == PreviewPhase::AwaitingPaint && !m_preview_saw_load_start
+            && m_preview_tab && m_preview_tab->is_loaded() && !m_preview_tab->is_loading()) {
+            clear_preview();
+        }
+    });
+
+    m_settle_snapshot_timer.setSingleShot(true);
+    connect(&m_settle_snapshot_timer, &QTimer::timeout, this, [this] {
+        if (!m_settle_snapshot_tab || !m_settle_snapshot_tab->is_loaded() || m_settle_snapshot_tab->is_loading())
+            return;
+        if (m_window.current_tab() != m_settle_snapshot_tab)
+            return;
+        auto current_url = qstring_from_ak_string(m_settle_snapshot_tab->view().url().serialize());
+        if (current_url != m_settle_snapshot_url)
+            return;
+        capture_snapshot_for_tab(*m_settle_snapshot_tab, m_settle_snapshot_url);
+    });
+
     apply_theme();
 
     connect(&BlujayOmarchyThemeWatcher::the(), &BlujayOmarchyThemeWatcher::changed, this, [this] {
@@ -730,6 +839,54 @@ Optional<int> BlujayHistoryTrail::transient_hide_timeout_ms(bool nav_pill_active
         return is_close_gate ? CLOSE_GATE_TRANSIENT_TIMEOUT_MS : NAV_PILL_LEAVE_TIMEOUT_MS;
     }
     return is_close_gate ? CLOSE_GATE_TRANSIENT_TIMEOUT_MS : TRANSIENT_HIDE_TIMEOUT_MS;
+}
+
+QRect BlujayHistoryTrail::compute_preview_source_rect(QSize const& image_size, QSize const& target_size)
+{
+    if (image_size.width() <= 0 || image_size.height() <= 0)
+        return {};
+    if (target_size.width() <= 0 || target_size.height() <= 0)
+        return QRect(QPoint(0, 0), image_size);
+
+    qreal image_aspect = static_cast<qreal>(image_size.width()) / static_cast<qreal>(image_size.height());
+    qreal target_aspect = static_cast<qreal>(target_size.width()) / static_cast<qreal>(target_size.height());
+    if (std::abs(image_aspect - target_aspect) < 0.01)
+        return QRect(QPoint(0, 0), image_size);
+
+    // Top-aligned, horizontally centered cover fit so page headers stay anchored to the top across window resizes.
+    if (image_aspect > target_aspect) {
+        int crop_width = clamp(static_cast<int>(qRound(image_size.height() * target_aspect)), 1, image_size.width());
+        int crop_x = (image_size.width() - crop_width) / 2;
+        return QRect(crop_x, 0, crop_width, image_size.height());
+    }
+
+    int crop_height = clamp(static_cast<int>(qRound(image_size.width() / target_aspect)), 1, image_size.height());
+    return QRect(0, 0, image_size.width(), crop_height);
+}
+
+bool BlujayHistoryTrail::preview_matches_url(QString const& actual_url, QString const& target_url)
+{
+    if (actual_url.isEmpty() || target_url.isEmpty())
+        return false;
+    if (actual_url == target_url)
+        return true;
+
+    QUrl actual(actual_url);
+    QUrl target(target_url);
+    if (!actual.isValid() || !target.isValid())
+        return false;
+
+    auto normalize_path = [](QString path) {
+        if (path.isEmpty())
+            return QStringLiteral("/");
+        return path;
+    };
+    return actual.scheme().compare(target.scheme(), Qt::CaseInsensitive) == 0
+        && actual.host().compare(target.host(), Qt::CaseInsensitive) == 0
+        && actual.port() == target.port()
+        && normalize_path(actual.path()) == normalize_path(target.path())
+        && actual.query() == target.query()
+        && actual.fragment() == target.fragment();
 }
 
 QString BlujayHistoryTrail::monogram_for_node(BlujayHistoryTrailNode const& node)
@@ -1179,11 +1336,56 @@ bool BlujayHistoryTrail::step_state_by_delta(BlujayHistoryTrailState& state, int
     return !hit_boundary;
 }
 
-void BlujayHistoryTrail::note_tab_url(Tab const& tab, URL::URL const& url)
+void BlujayHistoryTrail::note_tab_load_started(Tab& tab)
+{
+    if (!tab.is_loaded())
+        return;
+
+    auto& tab_cache = m_tab_metadata_cache[&tab];
+    if (!tab_cache.awaiting_load_commit && !tab_cache.last_settled_url.isEmpty())
+        capture_snapshot_for_tab(tab, tab_cache.last_settled_url, SnapshotCapturePolicy::OnlyIfMissing);
+
+    tab_cache.awaiting_load_commit = true;
+    if (m_preview_phase == PreviewPhase::AwaitingPaint && m_preview_tab == &tab) {
+        m_preview_saw_load_start = true;
+        m_preview_same_doc_timer.stop();
+    }
+    if (m_settle_snapshot_tab == &tab) {
+        m_settle_snapshot_timer.stop();
+        m_settle_snapshot_tab = nullptr;
+        m_settle_snapshot_url.clear();
+    }
+}
+
+void BlujayHistoryTrail::note_tab_navigation_committed(Tab& tab)
+{
+    if (auto it = m_tab_metadata_cache.find(&tab); it != m_tab_metadata_cache.end())
+        it->awaiting_load_commit = false;
+
+    if (m_preview_phase == PreviewPhase::AwaitingPaint && m_preview_tab == &tab && tab.is_loaded()) {
+        auto current_url = qstring_from_ak_string(tab.view().url().serialize());
+        if (m_preview_target_url.isEmpty() || preview_matches_url(current_url, m_preview_target_url)) {
+            m_preview_same_doc_timer.stop();
+            m_preview_navigation_committed = true;
+            m_preview_timeout_timer.start(PREVIEW_POST_COMMIT_TIMEOUT_MS);
+        }
+    }
+}
+
+void BlujayHistoryTrail::note_tab_url(Tab& tab, URL::URL const& url)
 {
     auto url_string = qstring_from_ak_string(url.serialize());
     if (url_string.isEmpty())
         return;
+
+    // NB: On cross-document history traversals, on_url_change fires immediately for the pending URL while the
+    //     old document is still active and painting. Never mark the preview committed here; only schedule a
+    //     short same-document check in case this is a hash/SPA popstate that never triggers on_load_start.
+    if (m_preview_phase == PreviewPhase::AwaitingPaint && m_preview_tab == &tab
+        && !m_preview_saw_load_start && !m_preview_navigation_committed && !tab.is_loading()
+        && !m_preview_target_url.isEmpty() && preview_matches_url(url_string, m_preview_target_url)) {
+        m_preview_same_doc_timer.start(PREVIEW_SAME_DOCUMENT_CLEAR_DELAY_MS);
+    }
 
     // A URL change arrives before the new document reports its own title and favicon; keep any previously
     // recorded live_title_url / live_favicon_url as-is so stale title/icon from the prior page cannot be
@@ -1195,6 +1397,14 @@ void BlujayHistoryTrail::note_tab_url(Tab const& tab, URL::URL const& url)
         it->live_title_url.clear();
     if (it->live_favicon_url != url_string)
         it->live_favicon_url.clear();
+
+    // SPA / same-document URL changes (pushState/replaceState/hash) skip on_load_start, so backfill a
+    // snapshot of the departing view only if none was captured on load, then schedule a settled capture.
+    if (!it->awaiting_load_commit && !it->last_settled_url.isEmpty() && it->last_settled_url != url_string) {
+        capture_snapshot_for_tab(tab, it->last_settled_url, SnapshotCapturePolicy::OnlyIfMissing);
+        it->last_settled_url = url_string;
+        schedule_settle_snapshot(tab, url_string, PREVIEW_SPA_SETTLE_CAPTURE_DELAY_MS);
+    }
 }
 
 void BlujayHistoryTrail::note_tab_title(Tab const& tab, QString const& title)
@@ -1239,7 +1449,7 @@ void BlujayHistoryTrail::note_tab_favicon(Tab const& tab, QIcon const& favicon)
         present_current_state();
 }
 
-void BlujayHistoryTrail::note_tab_load_finished(Tab const& tab)
+void BlujayHistoryTrail::note_tab_load_finished(Tab& tab)
 {
     if (!tab.is_loaded())
         return;
@@ -1249,6 +1459,9 @@ void BlujayHistoryTrail::note_tab_load_finished(Tab const& tab)
         return;
 
     auto& tab_cache = m_tab_metadata_cache[&tab];
+    tab_cache.awaiting_load_commit = false;
+    tab_cache.last_settled_url = url_string;
+
     if (tab_cache.pages.size() >= MAX_CACHED_ENTRIES_PER_TAB && !tab_cache.pages.contains(url_string))
         tab_cache.pages.clear();
 
@@ -1268,8 +1481,16 @@ void BlujayHistoryTrail::note_tab_load_finished(Tab const& tab)
         updated_favicon = tab.favicon();
     }
 
+    if (m_preview_phase == PreviewPhase::AwaitingPaint && m_preview_tab == &tab && m_preview_navigation_committed
+        && (m_preview_target_url.isEmpty() || preview_matches_url(url_string, m_preview_target_url))) {
+        clear_preview();
+    }
+
     if (m_visible && m_active_tab == &tab && apply_metadata_update_to_state(m_state, url_string, updated_title, updated_favicon))
         present_current_state();
+
+    if (m_window.current_tab() == &tab)
+        schedule_settle_snapshot(tab, url_string, PREVIEW_SETTLE_CAPTURE_DELAY_MS);
 }
 
 void BlujayHistoryTrail::did_open_child_tab(Tab& child, Tab& source)
@@ -1281,8 +1502,17 @@ void BlujayHistoryTrail::did_open_child_tab(Tab& child, Tab& source)
 
 void BlujayHistoryTrail::did_switch_tab(Tab* tab)
 {
-    if ((m_visible || m_nav_pill_active) && m_active_tab != tab)
+    if (m_current_window_tab && m_current_window_tab != tab && m_current_window_tab->is_loaded() && !m_current_window_tab->is_loading()) {
+        auto it = m_tab_metadata_cache.find(m_current_window_tab.data());
+        if (it == m_tab_metadata_cache.end() || !it->awaiting_load_commit)
+            capture_snapshot_for_tab(*m_current_window_tab, {}, SnapshotCapturePolicy::OnlyIfMissing);
+    }
+    m_current_window_tab = tab;
+
+    if ((m_visible || m_nav_pill_active || m_preview_phase != PreviewPhase::Hidden)
+        && (m_active_tab != tab || m_preview_tab != tab)) {
         hide();
+    }
     apply_theme();
     if (tab && tab->is_loaded() && !tab->is_loading())
         note_tab_load_finished(*tab);
@@ -1290,7 +1520,18 @@ void BlujayHistoryTrail::did_switch_tab(Tab* tab)
 
 void BlujayHistoryTrail::did_close_tab(Tab const& tab)
 {
-    m_tab_metadata_cache.remove(&tab);
+    if (auto it = m_tab_metadata_cache.find(&tab); it != m_tab_metadata_cache.end()) {
+        for (auto const& snapshot : it->snapshots)
+            m_total_snapshot_bytes = m_total_snapshot_bytes >= snapshot.bytes ? m_total_snapshot_bytes - snapshot.bytes : 0;
+        m_tab_metadata_cache.erase(it);
+    }
+    if (m_settle_snapshot_tab == &tab) {
+        m_settle_snapshot_timer.stop();
+        m_settle_snapshot_tab = nullptr;
+        m_settle_snapshot_url.clear();
+    }
+    if (m_current_window_tab == &tab)
+        m_current_window_tab = nullptr;
     m_fork_source_tabs.remove(&tab);
     for (auto it = m_fork_source_tabs.begin(); it != m_fork_source_tabs.end();) {
         if (!it.value() || it.value() == &tab)
@@ -1298,7 +1539,7 @@ void BlujayHistoryTrail::did_close_tab(Tab const& tab)
         else
             ++it;
     }
-    if (m_active_tab == &tab)
+    if (m_active_tab == &tab || m_preview_tab == &tab)
         hide();
 }
 
@@ -1309,6 +1550,13 @@ void BlujayHistoryTrail::did_replace_tab(Tab const& old_tab, Tab& new_tab)
         m_tab_metadata_cache.erase(it);
         m_tab_metadata_cache.insert(&new_tab, AK::move(cached));
     }
+    if (m_settle_snapshot_tab == &old_tab) {
+        m_settle_snapshot_timer.stop();
+        m_settle_snapshot_tab = nullptr;
+        m_settle_snapshot_url.clear();
+    }
+    if (m_current_window_tab == &old_tab)
+        m_current_window_tab = &new_tab;
     if (auto it = m_fork_source_tabs.find(&old_tab); it != m_fork_source_tabs.end()) {
         auto source = it.value();
         m_fork_source_tabs.erase(it);
@@ -1319,13 +1567,18 @@ void BlujayHistoryTrail::did_replace_tab(Tab const& old_tab, Tab& new_tab)
         if (it.value() == &old_tab)
             it.value() = &new_tab;
     }
-    if (m_active_tab == &old_tab)
+    if (m_active_tab == &old_tab || m_preview_tab == &old_tab)
         hide();
 }
 
 bool BlujayHistoryTrail::is_nav_pill_visible() const
 {
     return m_nav_pill_active && m_nav_pill && m_nav_pill->isVisible();
+}
+
+bool BlujayHistoryTrail::is_preview_visible() const
+{
+    return m_preview_phase != PreviewPhase::Hidden && m_preview && m_preview->isVisible();
 }
 
 bool BlujayHistoryTrail::has_fork_source(Tab const& tab) const
@@ -1478,7 +1731,7 @@ void BlujayHistoryTrail::append_tab_history_nodes(BlujayHistoryTrailState& state
         state.nodes.append(make_node_from_menu_item(item));
 }
 
-BlujayHistoryTrailState BlujayHistoryTrail::build_trail_state(Tab const& tab, size_t target_index, i32 committed_step, int direction, bool hit_boundary) const
+BlujayHistoryTrailState BlujayHistoryTrail::build_trail_state(Tab const& tab, size_t target_index, Optional<i32> committed_step, int direction, bool hit_boundary) const
 {
     BlujayHistoryTrailState state;
 
@@ -1527,25 +1780,51 @@ void BlujayHistoryTrail::begin_button_traversal(Tab& tab, i32 delta, QRect const
         hide();
 
     apply_theme();
+    if (!tab.is_loading() && m_preview_phase == PreviewPhase::Hidden)
+        capture_snapshot_for_tab(tab, {}, SnapshotCapturePolicy::OnlyIfMissing);
+
     m_active_tab = &tab;
     m_active_modifier = Qt::NoModifier;
     m_pending_step.clear();
+    m_nav_pill_commit_timer.stop();
+    m_nav_pill_pending_node_index.clear();
     m_nav_pill_active = back_button_rect.isValid() && forward_button_rect.isValid();
     m_nav_pill_back_rect = back_button_rect;
     m_nav_pill_forward_rect = forward_button_rect;
 
-    if (m_nav_pill_active) {
-        show_nav_pill();
-        m_nav_pill->set_button_state({
-            .can_go_back = tab.view().can_navigate_back() || has_fork_source(tab),
-            .can_go_forward = tab.view().can_navigate_forward(),
-            .back_is_close_gate = false,
-            .close_gate_target = {},
-        });
-        start_transient_hide_timer();
+    if (!m_nav_pill_active) {
+        auto items = tab.view().session_history_traversal_menu_items(delta < 0 ? -1 : 1);
+        if (!items.is_empty())
+            begin_awaiting_paint_preview(tab, qstring_from_ak_string(items.first().url));
+        tab.view().traverse_the_history_by_delta(delta);
+        return;
     }
 
-    tab.view().traverse_the_history_by_delta(delta);
+    auto back_items = tab.view().session_history_traversal_menu_items(-1);
+    auto forward_items = tab.view().session_history_traversal_menu_items(1);
+    size_t current_tab_index = back_items.size();
+    size_t total_current_tab_entries = back_items.size() + 1 + forward_items.size();
+    int direction = delta < 0 ? -1 : 1;
+    auto desired = static_cast<i64>(current_tab_index) + direction;
+    bool hit_boundary = desired < 0 || static_cast<u64>(desired) >= total_current_tab_entries;
+    size_t target_index = hit_boundary ? current_tab_index : static_cast<size_t>(desired);
+
+    m_state = build_trail_state(tab, target_index, {}, direction, hit_boundary);
+    if (m_state.nodes.is_empty()) {
+        hide();
+        return;
+    }
+
+    m_visible = true;
+    m_committed_node_index = min(m_state.current_tab_start_index + current_tab_index, m_state.nodes.size() - 1);
+    m_last_dispatched_step.clear();
+
+    show_nav_pill();
+    sync_nav_pill_state();
+    update_scrubbing_preview();
+    present_current_state();
+    schedule_nav_pill_commit();
+    start_transient_hide_timer();
 }
 
 void BlujayHistoryTrail::on_keyboard_history_traversal(Tab& tab, i32 delta, Web::UIEvents::KeyModifier modifiers, size_t target_index, i32 committed_step, bool hit_boundary)
@@ -1578,12 +1857,18 @@ void BlujayHistoryTrail::on_keyboard_history_traversal(Tab& tab, i32 delta, Web:
                 return;
             }
         }
-        hide();
+        if (!tab.is_loading())
+            capture_snapshot_for_tab(tab, {}, SnapshotCapturePolicy::OnlyIfMissing);
         if (!hit_boundary) {
             auto items = tab.view().session_history_traversal_menu_items(direction);
-            if (!items.is_empty())
+            if (!items.is_empty()) {
+                begin_awaiting_paint_preview(tab, qstring_from_ak_string(items.first().url));
+                hide_trail_ui_only();
                 tab.view().traverse_the_history_to_step(items.first().step);
+                return;
+            }
         }
+        hide();
         return;
     }
 
@@ -1609,18 +1894,26 @@ void BlujayHistoryTrail::on_keyboard_history_traversal(Tab& tab, i32 delta, Web:
             return;
         }
         auto child_index = min(m_state.current_tab_start_index + target_index, m_state.nodes.size() - 1);
+        m_committed_node_index = child_index;
         if (m_state.nodes[child_index].kind == BlujayHistoryTrailNodeKind::CurrentTab)
             m_last_dispatched_step = m_state.nodes[child_index].step;
         m_pending_step.clear();
         m_active_modifier = Qt::NoModifier;
+        auto const& current_node = m_state.nodes[min(m_state.current_index, m_state.nodes.size() - 1)];
+        if (current_node.kind == BlujayHistoryTrailNodeKind::CurrentTab && !hit_boundary)
+            begin_awaiting_paint_preview(tab, current_node.url);
+        else if (current_node.kind == BlujayHistoryTrailNodeKind::CloseTabGate)
+            clear_preview();
         sync_nav_pill_state();
         start_transient_hide_timer();
         present_current_state();
         return;
     }
 
-    if (!tab.is_loading())
+    if (!tab.is_loading() && m_preview_phase == PreviewPhase::Hidden) {
+        capture_snapshot_for_tab(tab, {}, SnapshotCapturePolicy::OnlyIfMissing);
         note_tab_load_finished(tab);
+    }
 
     m_active_tab = &tab;
     m_state = build_trail_state(tab, target_index, committed_step, direction, hit_boundary);
@@ -1633,15 +1926,29 @@ void BlujayHistoryTrail::on_keyboard_history_traversal(Tab& tab, i32 delta, Web:
     if (has_keyboard_modifier) {
         // Defer actual navigation until the modifier key is released.
         m_last_dispatched_step = committed_step;
+        m_committed_node_index.clear();
+        for (size_t i = m_state.current_tab_start_index; i < m_state.nodes.size(); ++i) {
+            if (m_state.nodes[i].step.has_value() && *m_state.nodes[i].step == committed_step) {
+                m_committed_node_index = i;
+                break;
+            }
+        }
         auto const& selected_node = m_state.nodes[m_state.current_index];
         m_pending_step = selected_node.kind == BlujayHistoryTrailNodeKind::CurrentTab ? selected_node.step : OptionalNone {};
         m_active_modifier = required_modifier;
         m_transient_hide_timer.stop();
+        update_scrubbing_preview();
     } else {
         auto child_index = min(m_state.current_tab_start_index + target_index, m_state.nodes.size() - 1);
+        m_committed_node_index = child_index;
         m_last_dispatched_step = m_state.nodes[child_index].step;
         m_pending_step.clear();
         m_active_modifier = Qt::NoModifier;
+        auto const& selected_node = m_state.nodes[m_state.current_index];
+        if (selected_node.kind == BlujayHistoryTrailNodeKind::CurrentTab && !hit_boundary)
+            begin_awaiting_paint_preview(tab, selected_node.url);
+        else if (selected_node.kind == BlujayHistoryTrailNodeKind::CloseTabGate)
+            clear_preview();
         sync_nav_pill_state();
         start_transient_hide_timer();
     }
@@ -1659,6 +1966,7 @@ void BlujayHistoryTrail::step_while_visible(int delta)
         m_pending_step = node.step;
     else
         m_pending_step.clear();
+    update_scrubbing_preview();
     present_current_state();
 }
 
@@ -1674,6 +1982,13 @@ void BlujayHistoryTrail::commit_pending_navigation()
     if (m_last_dispatched_step.has_value() && *m_last_dispatched_step == target_step)
         return;
 
+    if (!m_state.nodes.is_empty()) {
+        auto current_index = min(m_state.current_index, m_state.nodes.size() - 1);
+        auto const& node = m_state.nodes[current_index];
+        if (node.kind == BlujayHistoryTrailNodeKind::CurrentTab)
+            begin_awaiting_paint_preview(*m_active_tab, node.url);
+    }
+
     m_last_dispatched_step = target_step;
     m_active_tab->view().traverse_the_history_to_step(target_step);
 }
@@ -1682,6 +1997,12 @@ void BlujayHistoryTrail::close_active_tab_to_source(Optional<i32> source_step)
 {
     QPointer<Tab> child_tab = m_active_tab;
     QPointer<Tab> source_tab = child_tab ? live_source_tab_for(*child_tab) : nullptr;
+    QString source_target_url;
+    if (source_step.has_value() && !m_state.nodes.is_empty()) {
+        auto current_index = min(m_state.current_index, m_state.nodes.size() - 1);
+        if (m_state.nodes[current_index].kind == BlujayHistoryTrailNodeKind::SourceTab)
+            source_target_url = m_state.nodes[current_index].url;
+    }
     hide();
 
     if (!child_tab || !source_tab || child_tab == source_tab)
@@ -1695,8 +2016,11 @@ void BlujayHistoryTrail::close_active_tab_to_source(Optional<i32> source_step)
     bool needs_beforeunload = child_tab->is_loaded() && child_tab->view().needs_beforeunload_check();
     if (!needs_beforeunload) {
         m_window.activate_tab(source_index);
-        if (source_step.has_value() && source_tab && source_tab->is_loaded())
+        if (source_step.has_value() && source_tab && source_tab->is_loaded()) {
+            if (!source_target_url.isEmpty())
+                begin_awaiting_paint_preview(*source_tab, source_target_url);
             source_tab->view().traverse_the_history_to_step(*source_step);
+        }
         if (child_tab) {
             if (int updated_child_index = m_window.tab_index(child_tab); updated_child_index >= 0)
                 m_window.request_to_close_tab(updated_child_index);
@@ -1732,9 +2056,9 @@ void BlujayHistoryTrail::present_current_state()
     int y = max(12, view.height() - logical_size.height() - CARD_BOTTOM_OFFSET + shadow_margin);
     QPoint position { x, y };
 
-    // On Wayland, registering a floating QWidget (the nav pill) switches page presentation from the Wayland
-    // subsurface to Qt painting, so the trail card must also render via its Qt SurfaceWidget while the pill is open.
-    bool can_use_page_overlay = !is_nav_pill_visible();
+    // On Wayland, registering a floating QWidget (the nav pill or full-viewport preview) switches page
+    // presentation from the Wayland subsurface to Qt painting, so render the trail card via SurfaceWidget then.
+    bool can_use_page_overlay = !is_nav_pill_visible() && !is_preview_visible();
     if (can_use_page_overlay && view.show_image_over_page(image, position)) {
         if (!m_presented_on_page && m_surface->isVisible()) {
             m_surface->hide();
@@ -1752,6 +2076,8 @@ void BlujayHistoryTrail::present_current_state()
         view.add_floating_surface(*m_surface);
         m_surface->show();
         m_surface->raise();
+        if (m_nav_pill && m_nav_pill->isVisible())
+            m_nav_pill->raise();
 #if defined(AK_OS_MACOS)
         m_surface->update_appkit_chrome();
 #endif
@@ -1831,29 +2157,110 @@ void BlujayHistoryTrail::trigger_nav_pill_step(int delta)
         return;
     }
 
-    if (m_visible && !m_state.nodes.is_empty()) {
-        auto current_index = min(m_state.current_index, m_state.nodes.size() - 1);
-        if (m_state.nodes[current_index].kind == BlujayHistoryTrailNodeKind::CloseTabGate) {
-            if (delta < 0 && current_index > 0) {
-                close_active_tab_to_source(m_state.nodes[current_index - 1].step);
-                return;
-            }
-            if (delta > 0) {
-                // Stepping right off the CloseTabGate simply returns to the first page of this forked tab without
-                // advancing forward into any later history entry.
-                m_state.current_index = min(m_state.current_tab_start_index, m_state.nodes.size() - 1);
-                m_state.last_direction = 1;
-                m_state.hit_boundary = false;
-                sync_nav_pill_state();
-                start_transient_hide_timer();
-                present_current_state();
-                return;
+    if (!m_visible || m_state.nodes.is_empty()) {
+        m_active_tab->view().traverse_the_history_by_delta(delta);
+        start_transient_hide_timer();
+        return;
+    }
+
+    auto current_index = min(m_state.current_index, m_state.nodes.size() - 1);
+    if (m_state.nodes[current_index].kind == BlujayHistoryTrailNodeKind::CloseTabGate) {
+        if (delta < 0 && current_index > 0) {
+            close_active_tab_to_source(m_state.nodes[current_index - 1].step);
+            return;
+        }
+        if (delta > 0) {
+            m_state.current_index = min(m_state.current_tab_start_index, m_state.nodes.size() - 1);
+            m_state.last_direction = 1;
+            m_state.hit_boundary = false;
+            sync_nav_pill_state();
+            update_scrubbing_preview();
+            present_current_state();
+            schedule_nav_pill_commit();
+            start_transient_hide_timer();
+            return;
+        }
+    }
+
+    if (!m_active_tab->is_loading() && m_preview_phase == PreviewPhase::Hidden)
+        capture_snapshot_for_tab(*m_active_tab, {}, SnapshotCapturePolicy::OnlyIfMissing);
+
+    step_state_by_delta(m_state, delta < 0 ? -1 : 1);
+    sync_nav_pill_state();
+    update_scrubbing_preview();
+    present_current_state();
+    schedule_nav_pill_commit();
+    start_transient_hide_timer();
+}
+
+void BlujayHistoryTrail::schedule_nav_pill_commit()
+{
+    if (!m_active_tab || !m_active_tab->is_loaded() || m_state.nodes.is_empty()) {
+        m_nav_pill_commit_timer.stop();
+        m_nav_pill_pending_node_index.clear();
+        return;
+    }
+
+    auto current_index = min(m_state.current_index, m_state.nodes.size() - 1);
+    auto const& node = m_state.nodes[current_index];
+    if (node.kind != BlujayHistoryTrailNodeKind::CurrentTab
+        || (m_committed_node_index.has_value() && *m_committed_node_index == current_index)) {
+        m_nav_pill_commit_timer.stop();
+        m_nav_pill_pending_node_index.clear();
+        return;
+    }
+
+    m_nav_pill_pending_node_index = current_index;
+    if (m_nav_pill && m_nav_pill->is_hovered())
+        m_nav_pill_commit_timer.start(NAV_PILL_COMMIT_DEBOUNCE_MS);
+    else
+        commit_nav_pill_pending_navigation();
+}
+
+void BlujayHistoryTrail::commit_nav_pill_pending_navigation()
+{
+    m_nav_pill_commit_timer.stop();
+    if (!m_nav_pill_pending_node_index.has_value() || !m_active_tab || !m_active_tab->is_loaded() || m_state.nodes.is_empty()) {
+        m_nav_pill_pending_node_index.clear();
+        return;
+    }
+
+    auto target_index = min(*m_nav_pill_pending_node_index, m_state.nodes.size() - 1);
+    m_nav_pill_pending_node_index.clear();
+
+    if (m_committed_node_index.has_value() && *m_committed_node_index == target_index) {
+        clear_preview();
+        return;
+    }
+
+    auto& node = m_state.nodes[target_index];
+    if (node.kind != BlujayHistoryTrailNodeKind::CurrentTab)
+        return;
+
+    auto previous_committed = m_committed_node_index;
+    Optional<i32> target_step = node.step;
+    if (!target_step.has_value() && previous_committed.has_value()) {
+        i64 delta = static_cast<i64>(target_index) - static_cast<i64>(*previous_committed);
+        if (delta != 0) {
+            auto items = m_active_tab->view().session_history_traversal_menu_items(delta < 0 ? -1 : 1);
+            size_t offset = static_cast<size_t>(delta < 0 ? -delta : delta);
+            if (offset >= 1 && offset <= items.size()) {
+                target_step = items[offset - 1].step;
+                node.step = target_step;
             }
         }
     }
 
-    start_transient_hide_timer();
-    m_active_tab->view().traverse_the_history_by_delta(delta);
+    begin_awaiting_paint_preview(*m_active_tab, node.url);
+    m_committed_node_index = target_index;
+    if (target_step.has_value()) {
+        m_last_dispatched_step = *target_step;
+        m_active_tab->view().traverse_the_history_to_step(*target_step);
+    } else if (previous_committed.has_value()) {
+        i32 fallback_delta = static_cast<i32>(static_cast<i64>(target_index) - static_cast<i64>(*previous_committed));
+        if (fallback_delta != 0)
+            m_active_tab->view().traverse_the_history_by_delta(fallback_delta);
+    }
 }
 
 void BlujayHistoryTrail::show_nav_pill_history_menu(int direction, QWidget& anchor_button)
@@ -1908,7 +2315,7 @@ void BlujayHistoryTrail::show_nav_pill_history_menu(int direction, QWidget& anch
     m_nav_pill_menu = menu;
     m_transient_hide_timer.stop();
 
-    connect(menu, &QMenu::triggered, this, [this](QAction* action) {
+    connect(menu, &QMenu::triggered, this, [this, direction](QAction* action) {
         if (!action || !m_active_tab || !m_active_tab->is_loaded())
             return;
         bool ok = false;
@@ -1916,7 +2323,23 @@ void BlujayHistoryTrail::show_nav_pill_history_menu(int direction, QWidget& anch
         if (!ok)
             return;
         auto tab = m_active_tab;
-        hide();
+        QString target_url;
+        for (auto const& item : tab->view().session_history_traversal_menu_items(direction)) {
+            if (item.step == step) {
+                target_url = qstring_from_ak_string(item.url);
+                break;
+            }
+        }
+        if (!tab->is_loading() && m_preview_phase == PreviewPhase::Hidden)
+            capture_snapshot_for_tab(*tab, {}, SnapshotCapturePolicy::OnlyIfMissing);
+        m_nav_pill_commit_timer.stop();
+        m_nav_pill_pending_node_index.clear();
+        if (!target_url.isEmpty()) {
+            begin_awaiting_paint_preview(*tab, target_url);
+            hide_trail_ui_only();
+        } else {
+            hide();
+        }
         tab->view().traverse_the_history_to_step(step);
     });
     connect(menu, &QMenu::aboutToHide, this, [this] {
@@ -1932,6 +2355,9 @@ void BlujayHistoryTrail::show_nav_pill_history_menu(int direction, QWidget& anch
 
 void BlujayHistoryTrail::clear_nav_pill()
 {
+    m_nav_pill_commit_timer.stop();
+    m_nav_pill_pending_node_index.clear();
+
     if (m_nav_pill_menu)
         m_nav_pill_menu->close();
     m_nav_pill_menu = nullptr;
@@ -1953,15 +2379,308 @@ bool BlujayHistoryTrail::is_nav_pill_widget(QWidget const* widget) const
     return widget && m_nav_pill && (widget == m_nav_pill || m_nav_pill->isAncestorOf(widget));
 }
 
-void BlujayHistoryTrail::hide()
+bool BlujayHistoryTrail::has_snapshot(Tab const& tab, QString const& url) const
+{
+    if (url.isEmpty())
+        return false;
+    auto tab_it = m_tab_metadata_cache.constFind(&tab);
+    if (tab_it == m_tab_metadata_cache.constEnd())
+        return false;
+    return tab_it->snapshots.contains(url);
+}
+
+void BlujayHistoryTrail::capture_snapshot_for_tab(Tab& tab, QString const& url_override, SnapshotCapturePolicy policy)
+{
+    if (!tab.is_loaded())
+        return;
+    if (m_preview_phase != PreviewPhase::Hidden && m_preview_tab == &tab)
+        return;
+
+    auto& view = tab.view();
+    auto url = !url_override.isEmpty() ? url_override : qstring_from_ak_string(view.url().serialize());
+    if (url.isEmpty() || url == QStringLiteral("about:blank"))
+        return;
+    if (policy == SnapshotCapturePolicy::OnlyIfMissing && has_snapshot(tab, url))
+        return;
+
+    auto logical_size = view.size();
+    if (logical_size.width() < PREVIEW_MIN_DIMENSION || logical_size.height() < PREVIEW_MIN_DIMENSION)
+        return;
+
+    QSize max_target {
+        clamp(logical_size.width() / PREVIEW_DOWNSCALE_DIVISOR, PREVIEW_MIN_DIMENSION, PREVIEW_MAX_WIDTH),
+        clamp(logical_size.height() / PREVIEW_DOWNSCALE_DIVISOR, PREVIEW_MIN_DIMENSION, PREVIEW_MAX_HEIGHT),
+    };
+    auto snapshot = view.scaled_visible_snapshot(max_target);
+    if (snapshot.isNull())
+        return;
+
+    auto scaled_sigma = PREVIEW_LOGICAL_BLUR_SIGMA * static_cast<qreal>(snapshot.width()) / static_cast<qreal>(logical_size.width());
+    int radius = max(1, static_cast<int>(qRound(scaled_sigma - 0.5)));
+    BlujayBackdrop::blur_image(snapshot, radius);
+    store_snapshot(tab, url, AK::move(snapshot));
+}
+
+void BlujayHistoryTrail::schedule_settle_snapshot(Tab& tab, QString const& expected_url, int delay_ms)
+{
+    if (expected_url.isEmpty() || expected_url == QStringLiteral("about:blank"))
+        return;
+    m_settle_snapshot_tab = &tab;
+    m_settle_snapshot_url = expected_url;
+    m_settle_snapshot_timer.start(delay_ms);
+}
+
+void BlujayHistoryTrail::store_snapshot(Tab const& tab, QString const& url, QImage blurred_image)
+{
+    if (url.isEmpty() || blurred_image.isNull())
+        return;
+
+    auto& tab_cache = m_tab_metadata_cache[&tab];
+    auto new_bytes = static_cast<size_t>(blurred_image.sizeInBytes());
+    if (auto existing = tab_cache.snapshots.find(url); existing != tab_cache.snapshots.end()) {
+        m_total_snapshot_bytes = m_total_snapshot_bytes >= existing->bytes ? m_total_snapshot_bytes - existing->bytes : 0;
+        existing->blurred_image = AK::move(blurred_image);
+        existing->access_order = m_next_snapshot_access_order++;
+        existing->bytes = new_bytes;
+    } else {
+        tab_cache.snapshots.insert(url, {
+                                            .blurred_image = AK::move(blurred_image),
+                                            .access_order = m_next_snapshot_access_order++,
+                                            .bytes = new_bytes,
+                                        });
+    }
+    m_total_snapshot_bytes += new_bytes;
+    evict_snapshots_if_needed();
+}
+
+void BlujayHistoryTrail::evict_snapshots_if_needed()
+{
+    for (auto tab_it = m_tab_metadata_cache.begin(); tab_it != m_tab_metadata_cache.end(); ++tab_it) {
+        auto& snapshots = tab_it->snapshots;
+        while (snapshots.size() > MAX_SNAPSHOTS_PER_TAB) {
+            auto oldest = snapshots.end();
+            for (auto it = snapshots.begin(); it != snapshots.end(); ++it) {
+                if (oldest == snapshots.end() || it->access_order < oldest->access_order)
+                    oldest = it;
+            }
+            if (oldest == snapshots.end())
+                break;
+            m_total_snapshot_bytes = m_total_snapshot_bytes >= oldest->bytes ? m_total_snapshot_bytes - oldest->bytes : 0;
+            snapshots.erase(oldest);
+        }
+    }
+
+    while (m_total_snapshot_bytes > MAX_TOTAL_SNAPSHOT_BYTES) {
+        Tab const* oldest_tab = nullptr;
+        QString oldest_url;
+        u64 oldest_order = NumericLimits<u64>::max();
+
+        for (auto tab_it = m_tab_metadata_cache.constBegin(); tab_it != m_tab_metadata_cache.constEnd(); ++tab_it) {
+            for (auto snap_it = tab_it->snapshots.constBegin(); snap_it != tab_it->snapshots.constEnd(); ++snap_it) {
+                if (snap_it->access_order < oldest_order) {
+                    oldest_order = snap_it->access_order;
+                    oldest_tab = tab_it.key();
+                    oldest_url = snap_it.key();
+                }
+            }
+        }
+        if (!oldest_tab)
+            break;
+        auto& snapshots = m_tab_metadata_cache[oldest_tab].snapshots;
+        if (auto it = snapshots.find(oldest_url); it != snapshots.end()) {
+            m_total_snapshot_bytes = m_total_snapshot_bytes >= it->bytes ? m_total_snapshot_bytes - it->bytes : 0;
+            snapshots.erase(it);
+        } else {
+            break;
+        }
+    }
+}
+
+QImage BlujayHistoryTrail::lookup_snapshot(Tab const& tab, QString const& url) const
+{
+    if (url.isEmpty())
+        return {};
+    auto tab_it = m_tab_metadata_cache.constFind(&tab);
+    if (tab_it == m_tab_metadata_cache.constEnd())
+        return {};
+    auto snap_it = tab_it->snapshots.constFind(url);
+    if (snap_it == tab_it->snapshots.constEnd())
+        return {};
+    return snap_it->blurred_image;
+}
+
+QImage BlujayHistoryTrail::preview_image_for_current_node() const
+{
+    if (!m_active_tab || m_state.nodes.is_empty())
+        return {};
+
+    auto current_index = min(m_state.current_index, m_state.nodes.size() - 1);
+    auto const& node = m_state.nodes[current_index];
+
+    if (node.kind == BlujayHistoryTrailNodeKind::CurrentTab) {
+        // When scrubbing back onto the already-displayed page, reveal the live page cleanly.
+        if (m_committed_node_index.has_value() && *m_committed_node_index == current_index)
+            return {};
+        if (m_last_dispatched_step.has_value() && node.step.has_value() && *m_last_dispatched_step == *node.step)
+            return {};
+        return lookup_snapshot(*m_active_tab, node.url);
+    }
+
+    auto* source_tab = live_source_tab_for(*m_active_tab);
+    if (!source_tab)
+        return {};
+
+    if (node.kind == BlujayHistoryTrailNodeKind::SourceTab)
+        return lookup_snapshot(*source_tab, node.url);
+
+    // On CloseTabGate, peek at the source tab's current page behind the close-tab prompt when available.
+    if (current_index > 0 && m_state.nodes[current_index - 1].kind == BlujayHistoryTrailNodeKind::SourceTab)
+        return lookup_snapshot(*source_tab, m_state.nodes[current_index - 1].url);
+
+    return {};
+}
+
+void BlujayHistoryTrail::show_preview_image(Tab& tab, QImage const& image, PreviewPhase phase, QString const& target_url)
+{
+    if (!m_preview || image.isNull() || !tab.is_loaded()) {
+        clear_preview();
+        return;
+    }
+
+    auto& view = tab.view();
+    if (view.width() <= 0 || view.height() <= 0) {
+        clear_preview();
+        return;
+    }
+
+    if (m_preview_tab && m_preview_tab != &tab)
+        clear_preview();
+
+    bool had_page_overlay = m_presented_on_page;
+    if (had_page_overlay) {
+        view.hide_image_over_page();
+        m_presented_on_page = false;
+    }
+
+    m_preview_tab = &tab;
+    m_preview_phase = phase;
+    m_preview_target_url = target_url;
+    m_preview->set_preview(image, m_colors.backdrop, m_colors.is_dark);
+    update_preview_geometry();
+    view.add_floating_surface(*m_preview, WebContentView::FloatingSurfaceCoverage::OpaqueFullView);
+    m_preview->show();
+    m_preview->raise();
+    raise_chrome_above_preview();
+
+    if (had_page_overlay && m_visible)
+        present_current_state();
+}
+
+void BlujayHistoryTrail::update_scrubbing_preview()
+{
+    if (!m_active_tab || !m_active_tab->is_loaded()) {
+        clear_preview();
+        return;
+    }
+
+    m_preview_timeout_timer.stop();
+    m_preview_same_doc_timer.stop();
+    QObject::disconnect(m_preview_frame_connection);
+    m_preview_frame_connection = {};
+    m_preview_navigation_committed = false;
+    m_preview_saw_load_start = false;
+
+    auto image = preview_image_for_current_node();
+    if (image.isNull()) {
+        clear_preview();
+        return;
+    }
+
+    show_preview_image(*m_active_tab, image, PreviewPhase::Scrubbing);
+}
+
+void BlujayHistoryTrail::update_preview_geometry()
+{
+    if (!m_preview || m_preview_phase == PreviewPhase::Hidden || !m_preview_tab || !m_preview_tab->is_loaded())
+        return;
+    auto& view = m_preview_tab->view();
+    if (view.width() <= 0 || view.height() <= 0)
+        return;
+    m_preview->setGeometry(QRect(view.mapTo(&m_window, QPoint {}), view.size()));
+}
+
+void BlujayHistoryTrail::begin_awaiting_paint_preview(Tab& tab, QString const& target_url)
+{
+    if (!tab.is_loaded() || target_url.isEmpty()) {
+        clear_preview();
+        return;
+    }
+
+    if (m_preview_phase == PreviewPhase::AwaitingPaint && m_preview_tab == &tab && m_preview_target_url == target_url)
+        return;
+
+    auto image = lookup_snapshot(tab, target_url);
+    if (image.isNull()) {
+        clear_preview();
+        return;
+    }
+
+    m_preview_same_doc_timer.stop();
+    m_preview_navigation_committed = false;
+    m_preview_saw_load_start = false;
+    QObject::disconnect(m_preview_frame_connection);
+    m_preview_frame_connection = connect(&tab.view(), &WebContentView::frame_presented, this, [this] {
+        if (m_preview_phase == PreviewPhase::AwaitingPaint && m_preview_navigation_committed)
+            clear_preview();
+    });
+
+    show_preview_image(tab, image, PreviewPhase::AwaitingPaint, target_url);
+    m_preview_timeout_timer.start(PREVIEW_AWAIT_COMMIT_TIMEOUT_MS);
+}
+
+void BlujayHistoryTrail::clear_preview()
+{
+    m_preview_timeout_timer.stop();
+    m_preview_same_doc_timer.stop();
+    QObject::disconnect(m_preview_frame_connection);
+    m_preview_frame_connection = {};
+    m_preview_phase = PreviewPhase::Hidden;
+    m_preview_target_url.clear();
+    m_preview_navigation_committed = false;
+    m_preview_saw_load_start = false;
+
+    auto preview_was_visible = m_preview && m_preview->isVisible();
+    if (m_preview) {
+        m_preview->hide();
+        m_preview->clear_image();
+    }
+    if (preview_was_visible && m_preview_tab && m_preview_tab->is_loaded() && m_preview)
+        m_preview_tab->view().remove_floating_surface(*m_preview);
+    m_preview_tab = nullptr;
+}
+
+void BlujayHistoryTrail::raise_chrome_above_preview()
+{
+    if (m_surface && m_surface->isVisible())
+        m_surface->raise();
+    if (m_nav_pill && m_nav_pill->isVisible())
+        m_nav_pill->raise();
+}
+
+void BlujayHistoryTrail::hide_trail_ui_only()
 {
     m_transient_hide_timer.stop();
+    m_nav_pill_commit_timer.stop();
     m_pending_step.clear();
     m_last_dispatched_step.clear();
+    m_committed_node_index.clear();
+    m_nav_pill_pending_node_index.clear();
     auto tab_to_restore = m_active_tab;
     auto was_visible = m_visible || m_nav_pill_active;
     m_visible = false;
     m_active_modifier = Qt::NoModifier;
+    if (m_preview_phase == PreviewPhase::Scrubbing)
+        clear_preview();
     clear_nav_pill();
     clear_surface();
     m_active_tab = nullptr;
@@ -1971,10 +2690,18 @@ void BlujayHistoryTrail::hide()
         tab_to_restore->update_hover_label();
 }
 
+void BlujayHistoryTrail::hide()
+{
+    clear_preview();
+    hide_trail_ui_only();
+}
+
 bool BlujayHistoryTrail::eventFilter(QObject* object, QEvent* event)
 {
     if (object == &m_window) {
         if (event->type() == QEvent::Resize) {
+            if (is_preview_visible())
+                update_preview_geometry();
             if (m_nav_pill_active)
                 update_nav_pill_geometry();
             if (m_visible)
@@ -1982,7 +2709,7 @@ bool BlujayHistoryTrail::eventFilter(QObject* object, QEvent* event)
         }
         if (event->type() == QEvent::WindowDeactivate) {
             m_held_modifiers = Qt::NoModifier;
-            if (is_visible() && !(m_nav_pill_menu && m_nav_pill_menu->isVisible()))
+            if ((is_visible() || is_preview_visible()) && !(m_nav_pill_menu && m_nav_pill_menu->isVisible()))
                 hide();
         }
         return false;
@@ -1998,8 +2725,11 @@ bool BlujayHistoryTrail::eventFilter(QObject* object, QEvent* event)
         return false;
 
     if (type == QEvent::Wheel) {
-        if (is_nav_pill_visible() && !is_nav_pill_widget(widget) && !(m_nav_pill_menu && m_nav_pill_menu->isVisible()))
-            hide();
+        if (is_nav_pill_visible() && !is_nav_pill_widget(widget) && !(m_nav_pill_menu && m_nav_pill_menu->isVisible())) {
+            if (m_nav_pill_pending_node_index.has_value())
+                commit_nav_pill_pending_navigation();
+            hide_trail_ui_only();
+        }
         return false;
     }
 
@@ -2011,8 +2741,11 @@ bool BlujayHistoryTrail::eventFilter(QObject* object, QEvent* event)
             if (widget != m_nav_pill || m_nav_pill->is_point_inside_card(mouse_event.position().toPoint()))
                 return false;
         }
-        if (is_visible())
-            hide();
+        if (is_visible()) {
+            if (m_nav_pill_pending_node_index.has_value())
+                commit_nav_pill_pending_navigation();
+            hide_trail_ui_only();
+        }
         return false;
     }
 
@@ -2035,7 +2768,7 @@ bool BlujayHistoryTrail::eventFilter(QObject* object, QEvent* event)
             }
         }
 
-        if (type == QEvent::KeyPress && is_visible() && !(m_nav_pill_menu && m_nav_pill_menu->isVisible()) && key_event.key() == Qt::Key_Escape) {
+        if (type == QEvent::KeyPress && (is_visible() || is_preview_visible()) && !(m_nav_pill_menu && m_nav_pill_menu->isVisible()) && key_event.key() == Qt::Key_Escape) {
             hide();
             return true;
         }
@@ -2071,7 +2804,10 @@ bool BlujayHistoryTrail::eventFilter(QObject* object, QEvent* event)
                 return;
             }
             commit_pending_navigation();
-            hide();
+            if (m_preview_phase == PreviewPhase::AwaitingPaint)
+                hide_trail_ui_only();
+            else
+                hide();
         };
 
         if (key_event.key() == Qt::Key_Control) {

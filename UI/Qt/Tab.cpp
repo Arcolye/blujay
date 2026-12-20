@@ -353,6 +353,8 @@ void Tab::initialize(Optional<u64> hub_view_id)
         set_loading(is_loading);
     };
     view().on_load_start = [this] {
+        if (auto* trail = m_window->blujay_history_trail())
+            trail->note_tab_load_started(*this);
         m_window->on_tab_load_start(*this);
     };
     view().on_load_from_user_input = [this] {
@@ -368,6 +370,8 @@ void Tab::initialize(Optional<u64> hub_view_id)
     view().on_top_level_navigation_commit = [this] {
         m_is_waiting_for_response = false;
         m_page_dialogs->did_commit_navigation();
+        if (auto* trail = m_window->blujay_history_trail())
+            trail->note_tab_navigation_committed(*this);
     };
 
     view().on_keyboard_history_traversal = [this](i32 delta, Web::UIEvents::KeyModifier modifiers, size_t target_index, i32 committed_step, bool hit_boundary) {

@@ -20,6 +20,7 @@
 #include <LibWebView/SessionHistory.h>
 #include <LibWebView/Settings.h>
 #include <UI/Qt/BlujayBackdrop.h>
+#include <UI/Qt/BlujayClosedTabUndo.h>
 #include <UI/Qt/BlujayOverlayWidgets.h>
 #include <UI/Qt/BlujayTabTree.h>
 #include <UI/Qt/BlujayTheme.h>
@@ -113,7 +114,7 @@ public:
     void did_open_foreground_child_tab(Tab&, Tab& parent);
     void did_open_child_tab(Tab& child, Tab& parent);
     void did_duplicate_tab(Tab& duplicate, Tab& source);
-    void did_reopen_tab(Tab&, URL::URL const&);
+    void did_reopen_tab(Tab&, URL::URL const&, Optional<SessionTabId> closed_tab_id = {});
     void did_close_tab(Tab&);
     void did_detach_tab(Tab&);
     void did_replace_tab(Tab& old_tab, Tab& new_tab);
@@ -125,6 +126,9 @@ public:
     void open_extension_popup(RemoteView const& owner_view, u64 view_id, String const& extension_id, QString const& extension_name, Gfx::IntSize page_size);
     void restore_tab_tree();
     static Optional<String> saved_session_key_for_tab(i64 session_tab_id);
+    static void record_closed_tab_session(SessionTabId, String session_key);
+    static void forget_closed_tab_session(SessionTabId);
+    static Optional<String> session_key_for_closed_tab(SessionTabId, bool fallback_to_persisted = true);
     BlujayTabTree const& tab_tree() const { return m_tab_tree; }
     bool is_open() const { return isVisible(); }
 
@@ -195,11 +199,13 @@ private:
 
     struct ClosedTabParent {
         URL::URL url;
+        Optional<SessionTabId> session_tab_id;
         QPointer<Tab> parent;
     };
 
     struct ClosedTabSnapshot {
         URL::URL url;
+        Optional<SessionTabId> session_tab_id;
         Optional<WebView::SessionHistorySnapshot> history;
         Optional<String> custom_title;
         bool is_collapsed { false };
@@ -275,6 +281,7 @@ private:
         Vector<QPointer<Tab>> recent_tabs;
         Vector<QPointer<Tab>> activation_history;
         Vector<ClosedTabParent> closed_tab_parents;
+        HashMap<SessionTabId, String> closed_tab_sessions;
         Vector<UndoEntry> undo_stack;
         HashTable<String> collapsed_shelf_folders;
         HashMap<String, ShelfItemSession> shelf_item_sessions;
@@ -472,7 +479,9 @@ private:
     void close_tab(Tab*);
     void close_desk_folder(BlujayTabTree::DeskFolderId);
     void push_undo_entry(UndoEntry);
-    void consume_session_closed_tabs(ReadonlySpan<URL::URL>);
+    void consume_session_closed_tabs(ReadonlySpan<BlujayClosedTabRef>);
+    Optional<BlujayTabTree::DeskFolderId> restore_dissolved_folders_for_undo(UndoClosedTabs const&, Vector<Tab*> const& restored_tabs, HashMap<BlujayTabTree::DeskFolderId, BlujayTabTree::DeskFolderId>& remapped_folder_ids);
+    void remap_undo_stack_folder_ids(HashMap<BlujayTabTree::DeskFolderId, BlujayTabTree::DeskFolderId> const& remapped_folder_ids);
     Tab* selected_tab() const;
     QString selected_shelf_id() const;
     QString selected_row_url() const;

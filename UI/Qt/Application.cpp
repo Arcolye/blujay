@@ -1955,7 +1955,11 @@ Tab* Application::reopen_recently_closed_tab(BrowserWindow* target_window, Optio
         Optional<SessionStore::ReopenedTab> reopened;
         if (closed_tab.tab_id.has_value())
             reopened = SessionStore::ReopenedTab { .unit_id = unit.id, .tab_id = *closed_tab.tab_id, .active_url = closed_tab.active_url, .current_used_step_index = closed_tab.current_used_step_index };
-        auto& tab = window->create_new_tab(Web::HTML::ActivateTab::No, location, move(reopened));
+        auto closed_tab_id = closed_tab.source_tab_id.has_value() ? closed_tab.source_tab_id : closed_tab.tab_id;
+        Optional<String> restored_session_key;
+        if (is_private == WebView::IsPrivate::No && closed_tab_id.has_value())
+            restored_session_key = BlujayOverlay::session_key_for_closed_tab(*closed_tab_id);
+        auto& tab = window->create_new_tab(Web::HTML::ActivateTab::No, location, move(reopened), {}, restored_session_key);
         if (next_insertion_index.has_value())
             ++*next_insertion_index;
 
@@ -1966,7 +1970,7 @@ Tab* Application::reopen_recently_closed_tab(BrowserWindow* target_window, Optio
             tab.navigate(closed_tab.active_url);
 
         if (auto* overlay = window->blujay_overlay())
-            overlay->did_reopen_tab(tab, closed_tab.active_url);
+            overlay->did_reopen_tab(tab, closed_tab.active_url, closed_tab_id);
 
         if (closed_tab.pinned) {
             // Back in its own window, a pinned tab goes back to its place in the pinned group.

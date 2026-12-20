@@ -32,6 +32,7 @@ set(TEST_SOURCES
     TestBackingStoreRelease.cpp
     TestBlujayAutocomplete.cpp
     TestBlujayBookmarksHtml.cpp
+    TestBlujayClosedTabUndo.cpp
     TestBlujayHistoryTrail.cpp
     TestBlujayMarkdown.cpp
     TestBlujayOverlayBlur.cpp

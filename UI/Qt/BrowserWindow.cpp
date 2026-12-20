@@ -3001,8 +3001,6 @@ void BrowserWindow::closeEvent(QCloseEvent* event)
                     transfer_tab_to_viewport(*tab, *survivor, Web::HTML::ActivateTab::No);
             }
             m_window_close_approved = true;
-            if (auto* overlay = survivor->blujay_overlay())
-                overlay->notify_desk_changed();
         }
     }
 
@@ -3023,6 +3021,14 @@ void BrowserWindow::closeEvent(QCloseEvent* event)
     }
 
     m_is_closing = true;
+    // Notify surviving Desk viewports after marking this window as closing so no stale
+    // "open in another window" dotted indicator lingers for tabs hosted here.
+    if (m_is_private == WebView::IsPrivate::No && m_is_popup_window == IsPopupWindow::No) {
+        if (auto* survivor = find_surviving_desk_window(*this)) {
+            if (auto* overlay = survivor->blujay_overlay())
+                overlay->notify_desk_changed();
+        }
+    }
     // NB: The Hub hears that the window closes before its tabs do, so that it tells extensions why they closed.
     m_closing_for_hub = true;
     report_window_to_hub();

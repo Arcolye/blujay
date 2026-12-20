@@ -42,6 +42,9 @@ struct ClosedSessionTab {
     bool pinned { false };
     // The tab's saved row, which stays in the database until a tab opened from it takes it over.
     Optional<SessionTabId> tab_id;
+    // The closed tab's original SessionTabId in both persisted and transient modes, used to reconcile
+    // closed-tab session metadata (e.g. Isolated containers) before the reopened tab loads.
+    Optional<SessionTabId> source_tab_id;
     size_t current_used_step_index { 0 };
 };
 
@@ -65,6 +68,7 @@ struct ClosedSessionUnit {
 struct RecentlyClosedSessionUnit {
     SessionWindowId id { 0 };
     URL::URL active_url;
+    Optional<SessionTabId> active_tab_id;
     size_t tab_count { 0 };
     bool was_window { false };
     // Left open by the last run, which ended without closing it, rather than closed by the user.

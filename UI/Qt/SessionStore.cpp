@@ -1444,6 +1444,7 @@ ErrorOr<Vector<ClosedSessionTab>> SessionStore::PersistedStorage::take_closed_un
                 .history = history.is_error() ? Optional<WebView::SessionHistorySnapshot> {} : Optional<WebView::SessionHistorySnapshot> { history.release_value() },
                 .pinned = tab_row.pinned,
                 .tab_id = tab_row.tab_id,
+                .source_tab_id = tab_row.tab_id,
                 .current_used_step_index = tab_row.current_used_step_index,
             });
         }
@@ -2464,15 +2465,17 @@ Vector<RecentlyClosedSessionUnit> SessionStore::recently_closed_units(size_t lim
         if (unit.tabs.is_empty())
             continue;
         auto active_tab_index = clamp(unit.active_tab_index, 0, index_as_i64(unit.tabs.size() - 1));
+        auto const& active_tab = unit.tabs[active_tab_index];
         units.append({
             .id = unit.session_id,
-            .active_url = unit.tabs[active_tab_index].active_url,
+            .active_url = active_tab.active_url,
+            .active_tab_id = active_tab.tab_id != 0 ? Optional<SessionTabId> { active_tab.tab_id } : Optional<SessionTabId> {},
             .tab_count = unit.tabs.size(),
             .was_window = unit.kind == UnitKind::ClosedWindow,
             .from_startup_recovery = unit.origin == ClosedSessionUnit::Origin::StartupRecovery,
             .closed_at = unit.closed_time,
             .source_tab_index = unit.source_tab_index,
-            .pinned = unit.tabs[active_tab_index].pinned,
+            .pinned = active_tab.pinned,
         });
     }
     return units;
@@ -2502,8 +2505,10 @@ ErrorOr<Optional<ClosedSessionUnit>> SessionStore::take_closed_unit(SessionWindo
         (void)m_transient_storage.take_closed_unit(unit_id);
     } else {
         auto taken = m_transient_storage.take_closed_unit(unit_id).release_value();
-        for (auto& tab : taken.tabs)
-            result.tabs.append({ .active_url = move(tab.active_url), .history = move(tab.history), .pinned = tab.pinned, .tab_id = {}, .current_used_step_index = 0 });
+        for (auto& tab : taken.tabs) {
+            auto source_tab_id = tab.tab_id != 0 ? Optional<SessionTabId> { tab.tab_id } : Optional<SessionTabId> {};
+            result.tabs.append({ .active_url = move(tab.active_url), .history = move(tab.history), .pinned = tab.pinned, .tab_id = {}, .source_tab_id = source_tab_id, .current_used_step_index = 0 });
+        }
     }
 
     if (result.tabs.is_empty())

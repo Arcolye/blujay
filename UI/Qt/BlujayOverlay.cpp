@@ -1677,25 +1677,62 @@ void BlujayOverlay::did_duplicate_tab(Tab& duplicate, Tab& source)
     notify_desk_changed();
 }
 
-void BlujayOverlay::did_reopen_tab(Tab& tab, URL::URL const& url)
+void BlujayOverlay::did_reopen_tab(Tab& tab, URL::URL const& url, Optional<SessionTabId> closed_tab_id)
 {
-    for (size_t i = m_undo_stack.size(); i > 0; --i) {
-        auto* closed = m_undo_stack[i - 1].get_pointer<UndoClosedTabs>();
-        if (!closed || closed->tabs.size() != 1 || closed->tabs[0].url != url)
-            continue;
-        auto entry = AK::move(*closed);
-        m_undo_stack.remove(i - 1);
+    if (closed_tab_id.has_value())
+        forget_closed_tab_session(*closed_tab_id);
+
+    BlujayClosedTabRef target { .url = url, .session_tab_id = closed_tab_id };
+
+    auto remove_matching_closed_parent = [&]() {
+        Vector<Optional<BlujayClosedTabRef>> parent_candidates;
+        parent_candidates.ensure_capacity(m_closed_tab_parents.size());
+        for (auto const& parent_entry : m_closed_tab_parents)
+            parent_candidates.append(BlujayClosedTabRef { .url = parent_entry.url, .session_tab_id = parent_entry.session_tab_id });
+        if (auto match = match_closed_tab_ref_newest_first(parent_candidates.span(), target); match.has_value())
+            m_closed_tab_parents.remove(*match);
+    };
+
+    Vector<Optional<BlujayClosedTabRef>> undo_candidates;
+    undo_candidates.ensure_capacity(m_undo_stack.size());
+    for (auto const& undo_item : m_undo_stack) {
+        auto const* closed = undo_item.get_pointer<UndoClosedTabs>();
+        if (closed && closed->tabs.size() == 1)
+            undo_candidates.append(BlujayClosedTabRef { .url = closed->tabs[0].url, .session_tab_id = closed->tabs[0].session_tab_id });
+        else
+            undo_candidates.append({});
+    }
+
+    if (auto match = match_closed_tab_ref_newest_first(undo_candidates.span(), target); match.has_value()) {
+        auto entry = AK::move(m_undo_stack[*match].get<UndoClosedTabs>());
+        m_undo_stack.remove(*match);
         auto const& snapshot = entry.tabs[0];
+        if (snapshot.session_tab_id.has_value())
+            forget_closed_tab_session(*snapshot.session_tab_id);
+
+        Optional<BlujayTabTree::DeskFolderId> restored_folder_id;
+        HashMap<BlujayTabTree::DeskFolderId, BlujayTabTree::DeskFolderId> remapped_folder_ids;
         if (entry.external_parent_tab && is_live_desk_tab(entry.external_parent_tab)) {
             did_open_child_tab(tab, *entry.external_parent_tab);
         } else if (entry.existing_folder_id.has_value() && m_tab_tree.has_folder(*entry.existing_folder_id)) {
             m_tab_tree.add_to_folder(&tab, *entry.existing_folder_id, BlujayTabTree::InsertPosition::First);
+        } else if (!entry.folders.is_empty()) {
+            Vector<Tab*> restored_tabs;
+            restored_tabs.append(&tab);
+            restored_folder_id = restore_dissolved_folders_for_undo(entry, restored_tabs, remapped_folder_ids);
         } else if (entry.folder_title.has_value()) {
             void* root_ptr = &tab;
-            auto new_folder_id = m_tab_tree.create_folder(*entry.folder_title, { &root_ptr, 1 }, entry.folder_collapsed);
-            if (entry.was_scoped)
-                set_desk_scope_folder(new_folder_id);
+            restored_folder_id = m_tab_tree.create_folder(*entry.folder_title, { &root_ptr, 1 }, entry.folder_collapsed, entry.folder_mode, entry.session_key);
         }
+
+        if (restored_folder_id.has_value()) {
+            if (entry.was_scoped)
+                set_desk_scope_folder(*restored_folder_id);
+            if (entry.original_folder_id.has_value() && !remapped_folder_ids.contains(*entry.original_folder_id))
+                remapped_folder_ids.set(*entry.original_folder_id, *restored_folder_id);
+            remap_undo_stack_folder_ids(remapped_folder_ids);
+        }
+
         for (auto const& child : entry.adopted_children) {
             if (child && child != &tab && is_live_desk_tab(child))
                 m_tab_tree.attach_child(child, &tab, BlujayTabTree::InsertPosition::Last);
@@ -1706,24 +1743,19 @@ void BlujayOverlay::did_reopen_tab(Tab& tab, URL::URL const& url)
             m_tab_tree.set_collapsed(&tab, true);
         schedule_persist_tab_tree();
         notify_desk_changed();
-        for (size_t j = m_closed_tab_parents.size(); j > 0; --j) {
-            if (m_closed_tab_parents[j - 1].url == url) {
-                m_closed_tab_parents.remove(j - 1);
-                break;
-            }
-        }
+        remove_matching_closed_parent();
         return;
     }
 
-    for (size_t i = m_closed_tab_parents.size(); i > 0; --i) {
-        auto const& entry = m_closed_tab_parents[i - 1];
-        if (entry.url != url)
-            continue;
-        auto parent = entry.parent;
-        m_closed_tab_parents.remove(i - 1);
+    Vector<Optional<BlujayClosedTabRef>> parent_candidates;
+    parent_candidates.ensure_capacity(m_closed_tab_parents.size());
+    for (auto const& parent_entry : m_closed_tab_parents)
+        parent_candidates.append(BlujayClosedTabRef { .url = parent_entry.url, .session_tab_id = parent_entry.session_tab_id });
+    if (auto match = match_closed_tab_ref_newest_first(parent_candidates.span(), target); match.has_value()) {
+        auto parent = m_closed_tab_parents[*match].parent;
+        m_closed_tab_parents.remove(*match);
         if (parent && is_live_desk_tab(parent))
             did_open_child_tab(tab, *parent);
-        return;
     }
 }
 
@@ -1731,8 +1763,12 @@ void BlujayOverlay::did_close_tab(Tab& tab)
 {
     bool const is_private_tab = tab.is_private() == WebView::IsPrivate::Yes;
     if (!is_private_tab) {
+        if (auto session_tab_id = tab.session_tab_id(); session_tab_id.has_value()) {
+            if (auto const& key = tab.session_key(); key.has_value() && !key->is_empty())
+                record_closed_tab_session(*session_tab_id, *key);
+        }
         if (auto* parent = parent_tab_of(&tab); parent && !is_blank_url(tab.url())) {
-            m_closed_tab_parents.append({ .url = tab.url(), .parent = parent });
+            m_closed_tab_parents.append({ .url = tab.url(), .session_tab_id = tab.session_tab_id(), .parent = parent });
             if (m_closed_tab_parents.size() > MAX_CLOSED_TAB_PARENTS)
                 m_closed_tab_parents.remove(0);
         }
@@ -1790,6 +1826,7 @@ void BlujayOverlay::did_close_tab(Tab& tab)
 
             undo_entry.tabs.append({
                 .url = tab.url(),
+                .session_tab_id = tab.session_tab_id(),
                 .history = AK::move(history),
                 .custom_title = AK::move(custom_title),
                 .is_collapsed = m_tab_tree.is_collapsed(&tab),
@@ -1973,6 +2010,27 @@ Optional<String> BlujayOverlay::saved_session_key_for_tab(i64 session_tab_id)
         return {};
     auto state = BlujayTabTree::deserialize_session_state(json.value());
     return state.isolated_session_keys.get(session_tab_id).copy();
+}
+
+void BlujayOverlay::record_closed_tab_session(SessionTabId session_tab_id, String session_key)
+{
+    if (session_key.is_empty())
+        return;
+    shared_desk_state().closed_tab_sessions.set(session_tab_id, AK::move(session_key));
+}
+
+void BlujayOverlay::forget_closed_tab_session(SessionTabId session_tab_id)
+{
+    shared_desk_state().closed_tab_sessions.remove(session_tab_id);
+}
+
+Optional<String> BlujayOverlay::session_key_for_closed_tab(SessionTabId session_tab_id, bool fallback_to_persisted)
+{
+    if (auto key = shared_desk_state().closed_tab_sessions.get(session_tab_id); key.has_value())
+        return *key;
+    if (!fallback_to_persisted)
+        return {};
+    return saved_session_key_for_tab(session_tab_id);
 }
 
 void BlujayOverlay::persist_tab_tree()
@@ -2810,14 +2868,14 @@ void BlujayOverlay::clear_session_site_data(WebView::IsPrivate is_private, Strin
 
 void BlujayOverlay::erase_urls_from_history(ReadonlySpan<URL::URL> urls)
 {
-    Vector<URL::URL> non_blank;
+    Vector<BlujayClosedTabRef> non_blank;
     for (auto const& url : urls) {
         if (is_blank_url(url))
             continue;
         Application::history_store().remove_entry_for_url(url, WebView::RemoveHistoryEntryEngagements::Yes);
-        non_blank.append(url);
+        non_blank.append({ .url = url, .session_tab_id = {} });
     }
-    consume_session_closed_tabs(non_blank);
+    consume_session_closed_tabs(non_blank.span());
 }
 
 void BlujayOverlay::close_tabs_without_undo(ReadonlySpan<void*> raw_tabs)

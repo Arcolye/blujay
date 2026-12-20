@@ -31,6 +31,7 @@ ladybird_test("TestKeyEventModifiers.cpp" UI/Qt LIBS ladybird_impl)
 set(TEST_SOURCES
     TestBackingStoreRelease.cpp
     TestBlujayAutocomplete.cpp
+    TestBlujayBookmarksHtml.cpp
     TestBlujayHistoryTrail.cpp
     TestBlujayMarkdown.cpp
     TestBlujayOverlayBlur.cpp

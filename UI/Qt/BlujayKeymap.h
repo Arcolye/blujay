@@ -61,6 +61,7 @@ enum class BlujayCommand : u8 {
     SaveBranchToShelf,
     NewFolder,
     RenameItem,
+    EditShelfAddress,
     ShowShortcuts,
     Close,
 };

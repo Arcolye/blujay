@@ -235,10 +235,21 @@ public:
 
     explicit OverlayRowDelegate(int left_gutter, QObject* parent = nullptr);
 
+    enum class EditingMode : u8 {
+        None,
+        Rename,
+        Address,
+    };
+
     void set_colors(BlujayOverlayColors const& colors) { m_colors = colors; }
     void set_active_pane(bool active) { m_is_active_pane = active; }
     void set_filtering(bool filtering) { m_is_filtering = filtering; }
-    void set_editing_row(int row) { m_editing_row = row; }
+    void set_editing_row(int row, EditingMode mode = EditingMode::Rename)
+    {
+        m_editing_row = row;
+        m_editing_mode = row >= 0 ? mode : EditingMode::None;
+    }
+    EditingMode editing_mode() const { return m_editing_mode; }
     void set_show_hover_close(bool show) { m_show_hover_close = show; }
     void set_hovered_pos(QPoint pos) { m_hovered_pos = pos; }
     int left_gutter() const { return m_left_gutter; }
@@ -248,6 +259,7 @@ public:
     static bool row_has_chevron(QModelIndex const& index);
     QRect chevron_rect_for(QRect const& item_rect, int depth) const;
     QRect title_rect_for(QRect const& item_rect, QModelIndex const& index) const;
+    QRect address_edit_rect_for(QRect const& item_rect, QModelIndex const& index) const;
 
     virtual QSize sizeHint(QStyleOptionViewItem const&, QModelIndex const& index) const override;
     virtual void paint(QPainter*, QStyleOptionViewItem const&, QModelIndex const&) const override;
@@ -259,6 +271,7 @@ private:
 
     int m_left_gutter { 0 };
     int m_editing_row { -1 };
+    EditingMode m_editing_mode { EditingMode::None };
     bool m_is_active_pane { true };
     bool m_is_filtering { false };
     bool m_show_hover_close { false };

@@ -679,21 +679,19 @@ void BlujayOverlay::undo()
                 show_toast(tr("Undid folder rename"));
                 return true;
             },
-            [&](UndoRenamedShelfItem& renamed) -> bool {
+            [&](UndoEditedShelfItem& edited) -> bool {
                 auto& store = Application::bookmark_store();
-                auto item = store.find_item_by_id(renamed.id);
+                auto item = store.find_item_by_id(edited.id);
                 if (!item.has_value())
                     return false;
-                if (renamed.is_folder && item->is_folder())
-                    store.edit_folder(renamed.id, renamed.previous_title);
-                else if (!renamed.is_folder && item->is_bookmark()) {
-                    auto const& bookmark = item->bookmark();
-                    store.edit_bookmark(renamed.id, renamed.url, renamed.previous_title, bookmark.favicon_hash, bookmark.favicon_is_site_fallback);
-                }
-                else
+                if (edited.is_folder && item->is_folder())
+                    store.edit_folder(edited.id, edited.previous_title);
+                else if (!edited.is_folder && item->is_bookmark()) {
+                    store.edit_bookmark(edited.id, edited.previous_url, edited.previous_title, edited.previous_favicon_hash, edited.previous_favicon_is_site_fallback);
+                } else
                     return false;
                 rebuild_rows_keeping_current_item();
-                show_toast(tr("Undid Shelf rename"));
+                show_toast(edited.edited_address ? tr("Undid Shelf address edit") : tr("Undid Shelf rename"));
                 return true;
             });
 

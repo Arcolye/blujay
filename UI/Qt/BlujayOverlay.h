@@ -51,6 +51,7 @@ namespace Ladybird {
 class BrowserWindow;
 class ExtensionPopover;
 struct BlujayBinding;
+struct BlujayBookmarkHtmlNode;
 struct BlujayMarkdownNode;
 struct BlujayMarkdownSection;
 class NativeTextEditingLineEdit;
@@ -171,6 +172,7 @@ private:
         NewDeskFolder,
         NewShelfFolder,
         RenameShelfItem,
+        EditShelfItemAddress,
         RenameDeskTab,
         RenameDeskFolder,
     };
@@ -255,14 +257,17 @@ private:
         String previous_title;
     };
 
-    struct UndoRenamedShelfItem {
+    struct UndoEditedShelfItem {
         String id;
         bool is_folder { false };
-        URL::URL url;
+        bool edited_address { false };
+        URL::URL previous_url;
         Optional<String> previous_title;
+        Optional<String> previous_favicon_hash;
+        bool previous_favicon_is_site_fallback { false };
     };
 
-    using UndoEntry = Variant<UndoClosedTabs, UndoRemovedShelfItem, UndoRenamedDeskTab, UndoRenamedDeskFolder, UndoRenamedShelfItem>;
+    using UndoEntry = Variant<UndoClosedTabs, UndoRemovedShelfItem, UndoRenamedDeskTab, UndoRenamedDeskFolder, UndoEditedShelfItem>;
 
     struct SharedState {
         AK_ALLOC_WITH_KMALLOC;
@@ -359,6 +364,7 @@ private:
     void position_extension_popover();
     Tab* extension_target_tab() const;
     void rename_selected_item();
+    void edit_selected_shelf_item_address();
     void reload_selected_tab(bool bypass_cache);
     void toggle_mute_selected_tab();
     bool is_dead_space_for_right_click(QPoint const& overlay_pos) const;
@@ -431,9 +437,10 @@ private:
     Optional<String> current_shelf_target_folder_id() const;
 
     void start_inline_edit(InlineEditKind, QString const& prompt, QString const& initial_text);
-    void start_in_place_edit(InlineEditKind, QRect const& target_rect, QString const& initial_text, BlujayOverlayList* list = nullptr, int row = -1);
+    void start_in_place_edit(InlineEditKind, QRect const& target_rect, QString const& initial_text, BlujayOverlayList* list = nullptr, int row = -1, OverlayRowDelegate::EditingMode editing_mode = OverlayRowDelegate::EditingMode::Rename);
     void start_in_place_rename_for_current_row(InlineEditKind, QString const& initial_text);
-    void commit_inline_edit();
+    void start_in_place_address_edit_for_current_row(InlineEditKind, QString const& initial_text, QString const& placeholder);
+    void commit_inline_edit(bool from_focus_out = false);
     void cancel_inline_edit();
 
     ShelfDropTarget resolve_shelf_drop_target(QListWidgetItem* target_item, DropPlacement) const;
@@ -449,7 +456,13 @@ private:
     void copy_selected_as_markdown();
     void export_markdown_to_clipboard();
     void save_markdown_to_file();
+    void copy_shelf_as_markdown();
+    void save_shelf_markdown_to_file(Optional<String> folder_id = {});
+    void export_shelf_as_bookmarks_html(Optional<String> folder_id = {});
+    void import_shelf_from_file(Optional<String> target_folder_id = {});
+    void import_shelf_from_clipboard_markdown(Optional<String> target_folder_id = {});
     Vector<BlujayMarkdownNode> collect_desk_markdown_nodes(Optional<BlujayTabTree::DeskFolderId> scope_folder_id = {});
+    Vector<BlujayMarkdownNode> collect_shelf_markdown_nodes(Optional<String> folder_id = {});
     Vector<BlujayMarkdownSection> build_markdown_export_sections();
     void finish_removing_tab_from_desk(Tab&);
     Optional<WebView::SessionHistorySnapshot> capture_tab_history_for_undo(Tab const&) const;
@@ -572,7 +585,6 @@ private:
     QWidget* m_footer_divider { nullptr };
     QToolButton* m_history_button { nullptr };
     QToolButton* m_downloads_button { nullptr };
-    QToolButton* m_bookmarks_button { nullptr };
     QToolButton* m_settings_button { nullptr };
     QPointer<ExtensionPopover> m_extension_popover;
     Optional<String> m_extension_popover_extension_id;

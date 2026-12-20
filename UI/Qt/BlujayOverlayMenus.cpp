@@ -250,7 +250,7 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
     if (m_mode == Mode::Switcher)
         return;
     if (m_inline_edit_kind != InlineEditKind::None)
-        commit_inline_edit();
+        commit_inline_edit(true);
 
     set_active_pane(pane, false);
     auto* list = list_for_pane(pane);
@@ -391,6 +391,7 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
         if (bookmark_url.has_value())
             add_open_in_mode_actions(*menu, *bookmark_url);
         connect(menu->addAction(tr("Rename…")), &QAction::triggered, this, [this] { rename_selected_item(); });
+        connect(menu->addAction(tr("Edit Address…")), &QAction::triggered, this, [this] { edit_selected_shelf_item_address(); });
         menu->addSeparator();
         add_mode_menu(parent_effective_mode, own_mode, [this, bookmark_id](BlujayTabTree::FolderMode target_mode) {
             set_shelf_item_mode(bookmark_id, target_mode, false);
@@ -435,7 +436,17 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
             });
         }
         menu->addSeparator();
-        connect(menu->addAction(tr("Copy as Markdown")), &QAction::triggered, this, [this] { copy_selected_as_markdown(); });
+        connect(menu->addAction(tr("Import into Folder…")), &QAction::triggered, this, [this, folder_id] {
+            import_shelf_from_file(folder_id);
+        });
+        auto* export_menu = menu->addMenu(tr("Export"));
+        connect(export_menu->addAction(tr("Copy as Markdown")), &QAction::triggered, this, [this] { copy_selected_as_markdown(); });
+        connect(export_menu->addAction(tr("Save as Markdown…")), &QAction::triggered, this, [this, folder_id] {
+            save_shelf_markdown_to_file(folder_id);
+        });
+        connect(export_menu->addAction(tr("Save as Bookmarks HTML…")), &QAction::triggered, this, [this, folder_id] {
+            export_shelf_as_bookmarks_html(folder_id);
+        });
         menu->addSeparator();
         connect(menu->addAction(tr("Remove")), &QAction::triggered, this, [this] { close_selected_tab(); });
         break;
@@ -467,7 +478,7 @@ void BlujayOverlay::show_header_context_menu(Pane pane, QPoint global_pos)
     if (m_mode == Mode::Switcher)
         return;
     if (m_inline_edit_kind != InlineEditKind::None)
-        commit_inline_edit();
+        commit_inline_edit(true);
 
     set_active_pane(pane, false);
     auto* menu = create_overlay_menu();
@@ -514,10 +525,30 @@ void BlujayOverlay::show_header_context_menu(Pane pane, QPoint global_pos)
             start_new_folder_edit(Pane::Shelf);
         });
         menu->addSeparator();
-        connect(menu->addAction(tr("Export All as Markdown")), &QAction::triggered, this, [this] { export_markdown_to_clipboard(); });
-        connect(menu->addAction(tr("Save Markdown to File…")), &QAction::triggered, this, [this] { save_markdown_to_file(); });
-        menu->addSeparator();
-        connect(menu->addAction(tr("Manage Shelf")), &QAction::triggered, this, [this] { open_page("about:bookmarks"sv); });
+        auto* import_menu = menu->addMenu(tr("Import"));
+        connect(import_menu->addAction(tr("From File (HTML / Markdown)…")), &QAction::triggered, this, [this] {
+            import_shelf_from_file();
+        });
+        connect(import_menu->addAction(tr("From Clipboard (Markdown)")), &QAction::triggered, this, [this] {
+            import_shelf_from_clipboard_markdown();
+        });
+        auto* export_menu = menu->addMenu(tr("Export"));
+        connect(export_menu->addAction(tr("Shelf as Bookmarks HTML…")), &QAction::triggered, this, [this] {
+            export_shelf_as_bookmarks_html();
+        });
+        connect(export_menu->addAction(tr("Shelf as Markdown…")), &QAction::triggered, this, [this] {
+            save_shelf_markdown_to_file();
+        });
+        connect(export_menu->addAction(tr("Copy Shelf as Markdown")), &QAction::triggered, this, [this] {
+            copy_shelf_as_markdown();
+        });
+        export_menu->addSeparator();
+        connect(export_menu->addAction(tr("Desk & Shelf as Markdown")), &QAction::triggered, this, [this] {
+            export_markdown_to_clipboard();
+        });
+        connect(export_menu->addAction(tr("Save Desk & Shelf to File…")), &QAction::triggered, this, [this] {
+            save_markdown_to_file();
+        });
     }
 
     menu->popup(global_pos);

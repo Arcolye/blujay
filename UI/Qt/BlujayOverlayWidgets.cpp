@@ -884,12 +884,27 @@ QRect OverlayRowDelegate::title_rect_for(QRect const& item_rect, QModelIndex con
     return QRect(text_left, top, width, height);
 }
 
+QRect OverlayRowDelegate::address_edit_rect_for(QRect const& item_rect, QModelIndex const& index) const
+{
+    int visual_depth = qMin(index.data(ROW_DEPTH_ROLE).toInt(), MAX_VISUAL_TREE_DEPTH);
+    int indent = visual_depth * TREE_INDENT_PX;
+    int pill_left = item_rect.left() + m_left_gutter + indent;
+    int pill_right = item_rect.right() - 4;
+    int edit_left = pill_left + 10 + (row_has_chevron(index) ? 16 : 0) + 24 + 6;
+    int edit_top = item_rect.top() + 40;
+    int edit_height = 30;
+    int edit_width = max(80, pill_right - edit_left - 10);
+    return QRect(edit_left, edit_top, edit_width, edit_height);
+}
+
 QSize OverlayRowDelegate::sizeHint(QStyleOptionViewItem const&, QModelIndex const& index) const
 {
     if (index.data(ROW_IS_HEADER_ROLE).toBool())
         return { 0, index.row() == 0 ? 28 : 34 };
     if (index.data(ROW_IS_EMPTY_STATE_ROLE).toBool())
         return { 0, 84 };
+    if (index.row() == m_editing_row && m_editing_mode == EditingMode::Address)
+        return { 0, 80 };
     return { 0, 42 };
 }
 
@@ -991,11 +1006,15 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     bool const has_chevron = row_has_chevron(index);
 
     int const row_left = option.rect.left() + m_left_gutter;
+    bool const is_editing_address = index.row() == m_editing_row && m_editing_mode == EditingMode::Address;
+    qreal const header_top = option.rect.top() + 2.0;
+    qreal const header_height = is_editing_address ? 38.0 : (option.rect.height() - 4.0);
+    qreal const header_center_y = header_top + header_height / 2.0;
 
     // 1-9 shortcut keycap sits in the dedicated left gutter on the Shelf.
     if (m_left_gutter >= LEFT_NUMBER_GUTTER_PX && shortcut_number >= 1 && shortcut_number <= 9) {
         constexpr qreal cap_size = 21.0;
-        QRectF cap_rect(option.rect.left() + 4.0, option.rect.center().y() - cap_size / 2.0 + 0.5, cap_size, cap_size);
+        QRectF cap_rect(option.rect.left() + 4.0, header_center_y - cap_size / 2.0 + 0.5, cap_size, cap_size);
         auto cap_bg = is_selected
             ? blujay_with_alpha(m_colors.accent, 0.22)
             : blujay_with_alpha(m_colors.text, m_colors.is_dark ? 0.07 : 0.05);
@@ -1062,7 +1081,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     // Crisp vertical accent bar flush inside the left edge for displayed pages:
     // solid for the page active in this window, dotted for a page displayed in another window.
     if (is_current) {
-        QRectF bar(pill.left() + 4.0, pill.center().y() - 8.5, 3.0, 17.0);
+        QRectF bar(pill.left() + 4.0, header_center_y - 8.5, 3.0, 17.0);
         painter.setPen(Qt::NoPen);
         painter.setBrush(has_solid_selection ? m_colors.selection_text : m_colors.accent);
         painter.drawRoundedRect(bar, 1.5, 1.5);
@@ -1070,7 +1089,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         painter.setPen(Qt::NoPen);
         painter.setBrush(has_solid_selection ? blujay_with_alpha(m_colors.selection_text, 0.85) : blujay_with_alpha(m_colors.accent, 0.85));
         qreal const cx = pill.left() + 5.5;
-        qreal const cy = pill.center().y();
+        qreal const cy = header_center_y;
         constexpr qreal r = 1.5;
         painter.drawEllipse(QPointF(cx, cy - 6.5), r, r);
         painter.drawEllipse(QPointF(cx, cy), r, r);
@@ -1086,7 +1105,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
 
     // Optional chevron for Shelf folders and Desk parent tabs with nested children.
     if (has_chevron) {
-        QPointF chevron_center(cursor_x + 5.0, pill.center().y());
+        QPointF chevron_center(cursor_x + 5.0, header_center_y);
         auto chevron_color = has_solid_selection ? m_colors.selection_text : (is_selected ? secondary_color : m_colors.muted_text);
         draw_chevron(painter, chevron_center, is_collapsed, chevron_color);
         cursor_x += 16.0;
@@ -1095,7 +1114,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     // Icon badge container.
     constexpr qreal badge_size = 24.0;
     constexpr qreal badge_radius = 6.5;
-    QRectF badge_rect(cursor_x, pill.center().y() - badge_size / 2.0, badge_size, badge_size);
+    QRectF badge_rect(cursor_x, header_center_y - badge_size / 2.0, badge_size, badge_size);
     bool is_folder_row = row_kind == BlujayOverlayRowKind::ShelfFolder || row_kind == BlujayOverlayRowKind::DeskFolder;
     auto badge_bg = has_solid_selection
         ? blujay_with_alpha(m_colors.selection_text, 0.16)
@@ -1144,7 +1163,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     painter.restore();
 
     // While this row is being renamed in place, let the floating QLineEdit own the label area cleanly.
-    if (index.row() == m_editing_row)
+    if (index.row() == m_editing_row && m_editing_mode == EditingMode::Rename)
         return;
 
     // Right-aligned accessories (laid out right-to-left so text elides cleanly before touching them).
@@ -1178,7 +1197,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         QFontMetrics fm(pill_font);
         qreal w = max(min_w, static_cast<qreal>(fm.horizontalAdvance(text) + 12));
         qreal h = 19.0;
-        QRectF r(right_edge - w, pill.center().y() - h / 2.0, w, h);
+        QRectF r(right_edge - w, header_center_y - h / 2.0, w, h);
 
         if (border.alpha() > 0)
             painter.setPen(QPen(border, 1.0));
@@ -1232,7 +1251,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     // Subtle live accent dot on Shelf items that are already active on the Desk.
     if (row_kind == BlujayOverlayRowKind::Bookmark && is_live_on_desk) {
         qreal dot_r = 3.2;
-        QPointF dot_center(right_edge - dot_r, pill.center().y());
+        QPointF dot_center(right_edge - dot_r, header_center_y);
         painter.setPen(Qt::NoPen);
         painter.setBrush(has_solid_selection ? m_colors.selection_text : m_colors.accent);
         painter.drawEllipse(dot_center, dot_r, dot_r);
@@ -1292,7 +1311,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         int pw = prefix_metrics.horizontalAdvance(elided_prefix);
         painter.setFont(prefix_font);
         painter.setPen(secondary_color);
-        painter.drawText(QRectF(text_left, pill.top(), pw + 2.0, pill.height()), Qt::AlignVCenter | Qt::AlignLeft, elided_prefix);
+        painter.drawText(QRectF(text_left, header_top, pw + 2.0, header_height), Qt::AlignVCenter | Qt::AlignLeft, elided_prefix);
         text_left += pw;
         available_w -= pw;
     }
@@ -1306,7 +1325,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     auto elided_title = title_metrics.elidedText(title, Qt::ElideRight, qRound(available_w));
     painter.setFont(title_font);
     painter.setPen(primary_color);
-    painter.drawText(QRectF(text_left, pill.top(), available_w, pill.height()), Qt::AlignVCenter | Qt::AlignLeft, elided_title);
+    painter.drawText(QRectF(text_left, header_top, available_w, header_height), Qt::AlignVCenter | Qt::AlignLeft, elided_title);
 }
 
 BlujayOverlayList::BlujayOverlayList(BlujayOverlayPane pane, QWidget* parent)

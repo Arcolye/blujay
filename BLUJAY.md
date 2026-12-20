@@ -45,8 +45,8 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
 - **Core Overlay Command Bindings:**
   - **Navigation & Focus:** `↑`/`↓` (`PgUp`/`PgDn`) select rows; `Tab`/`Shift+Tab` switch between Desk and Shelf; `Enter` activates row (`Ctrl+Enter`/`⌘+Enter` opens in new tab); `1`–`9` open that numbered Shelf item; `→` expands a collapsed row first, or steps into a Desk folder / promotes a tab; `←` / `Backspace` steps out, collapses, or jumps to parent; `Space` expands/collapses (visual only); `Esc` closes.
   - **Opening & Address:** `L` edits the selected tab's address; `T` or `/` opens unified jump/search/new-tab mode; `P` opens a new Private tab; `I` opens a new Isolated tab; `V` pastes an address into a new tab or imports pasted Markdown/URLs.
-  - **Organizing & Shelf:** `G` creates a new folder on the active pane (Desk or Shelf) with inline `Normal | Isolated | Private` mode chips (`Tab` cycles modes); `E` / `F2` renames the selected Desk tab, Desk folder, or Shelf item in place; `S` saves the selected Desk tab or folder to the Shelf root; `Shift+S` saves a tab and its children as a Shelf folder.
-  - **Closing & Undo:** `W` closes the selected Desk tab or entire Desk folder, or removes the selected Shelf item/folder; `Shift+W` closes a tab and its children; `U` undoes the last close, Shelf removal, or rename; `Shift+T` reopens the last closed tab.
+  - **Organizing & Shelf:** `G` creates a new folder on the active pane (Desk or Shelf) with inline `Normal | Isolated | Private` mode chips (`Tab` cycles modes); `E` / `F2` renames the selected Desk tab, Desk folder, or Shelf item in place; `Shift+E` expands an in-place address editor directly beneath the selected Shelf item's title; `S` saves the selected Desk tab or folder to the Shelf root; `Shift+S` saves a tab and its children as a Shelf folder.
+  - **Closing & Undo:** `W` closes the selected Desk tab or entire Desk folder, or removes the selected Shelf item/folder; `Shift+W` closes a tab and its children; `U` undoes the last close, Shelf removal, Shelf address edit, or rename; `Shift+T` reopens the last closed tab.
   - **Page & Utility:** `R`/`F5` reloads; `Shift+R` hard reloads; `M` toggles mute on the selected tab; `C` copies address; `Shift+C` copies selected item/branch/folder as Markdown; `X` copies Desk & Shelf as Markdown; `Shift+X` saves Desk & Shelf to a `.md` file; `F` find in page; `H` history; `J` downloads; `,` settings; `N` new window; `Shift+N` new Private folder; `+`/`-`/`0` zoom; `?` opens `about:shortcuts`.
 - **Page-Level Shortcuts:** `Ctrl+←`/`→` (Linux) or `⌘+←`/`→` (macOS) navigate back/forward with the History Trail HUD (ignored while editing text in a page); `Ctrl+1–9` / `⌘+1–9` (and `Alt+1–9` on Linux) jump to or open Shelf items in overlay order; `Ctrl+Tab` / `Ctrl+Shift+Tab` open the MRU Switcher (hold `Ctrl`, release to commit); `Ctrl+Shift+C` / `⌘+Shift+C` copies the current page URL with a toast; `Ctrl+Shift+N` / `⌘+Shift+N` opens a new Private folder.
 - **`about:shortcuts`:** Registered as an internal WebUI page (`UI/Qt/BlujayShortcutsPage.{h,cpp}`, `Base/res/ladybird/about-pages/shortcuts.html`), populated dynamically from `blujay_shortcuts_as_json()`.
@@ -56,7 +56,7 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
 ---
 
 ### 2.3 Two-Pane Overlay: Desk & Shelf
-- **Layout:** Full-width top command band (Back, Forward, Reload, unified Address/Search bar, `+` New Tab button), centered two-column body (**Desk** on the left, **Shelf** on the right, separated by a vertical divider), and full-width bottom bar with contextual keycap hints (Command Mode, Editing Mode, inline folder creation, Undo availability), an Extensions bar (pinned action icons + puzzle overflow button), and compact icon buttons (`History`, `Downloads`, `Manage Shelf`, `Settings`) (footer tools hidden in `Mode::Switcher`).
+- **Layout:** Full-width top command band (Back, Forward, Reload, unified Address/Search bar, `+` New Tab button), centered two-column body (**Desk** on the left, **Shelf** on the right, separated by a vertical divider), and full-width bottom bar with contextual keycap hints (Command Mode, Editing Mode, inline folder creation, Undo availability), an Extensions bar (pinned action icons + puzzle overflow button), and compact icon buttons (`History`, `Downloads`, `Settings`) (footer tools hidden in `Mode::Switcher`).
 - **Streamlined Pane Headers:**
   - Top bar `+` button is the single New Tab trigger (updating its tooltip to reflect the active Desk folder scope, with right-click access—shared with the Desk header menu via `add_new_tab_actions()`—to `New Tab`, `New Private Tab`, and, outside Private folders, `New Isolated Tab`).
   - Desk header displays `"Desk"` (or a multi-segment clickable breadcrumb `"‹ DESK › Parent › 📁 Current"` with mode pill when stepped into a Desk folder) and a right-aligned `+ Folder` ghost action (creating a top-level folder or subfolder in the active scope).
@@ -71,7 +71,7 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
   - **Unloaded/deferred tabs** render slightly faded (`0.54` opacity) until loaded.
   - **Tree indentation** draws crisp 1px vertical guide lines up to `MAX_VISUAL_TREE_DEPTH = 4`.
 - **Full Mouse & Drag-and-Drop Support:**
-  - Single-click activates (toggles collapse on chevrons, closes on hover `×`, steps into a Desk folder, or switches to a Desk tab); middle-click closes a Desk tab or opens a Shelf/history item in a new tab; right-click opens themed context menus (with concise unified labels such as `Rename…`, `Expand`/`Collapse`, `Copy Address`, `Close`/`Remove`, and `Manage Shelf`) for Desk tabs, Desk folders, Shelf items, Shelf folders, history rows, and pane headers.
+  - Single-click activates (toggles collapse on chevrons, closes on hover `×`, steps into a Desk folder, or switches to a Desk tab); middle-click closes a Desk tab or opens a Shelf/history item in a new tab; right-click opens themed context menus (with concise unified labels such as `Rename…`, `Edit Address…`, `Expand`/`Collapse`, `Copy Address`, `Close`/`Remove`, and Shelf `Import` / `Export` submenus) for Desk tabs, Desk folders, Shelf items, Shelf folders, history rows, and pane headers.
   - Drag-and-drop supports: reordering/nesting Desk tabs and folders (dropping into a folder or under a parent tab tightens sessions monotonically; dropping beside a standalone Isolated/Private tab preserves the dragged tab's own session), dragging Desk tabs or folders onto the Shelf, and reordering/moving Shelf items and folders.
 
 **Key files:** `UI/Qt/BlujayOverlay.{h,cpp}`, `UI/Qt/BlujayOverlayWidgets.{h,cpp}`, `UI/Qt/BlujayOverlayRows.cpp`, `UI/Qt/BlujayOverlayMenus.cpp`.
@@ -168,7 +168,7 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 ---
 
 ### 2.7 Unified Undo Stack (`U`) & `Shift+T` Deduplication
-- **What `U` Undoes:** Closed single Desk tabs, closed tab branches (`Shift+W`), closed whole Desk folders (`W` on a folder), removed Shelf bookmarks and Shelf folders (including their `Isolated` / `Private` session metadata & `container_id`), and renames (Desk tabs, Desk folders, Shelf items).
+- **What `U` Undoes:** Closed single Desk tabs, closed tab branches (`Shift+W`), closed whole Desk folders (`W` on a folder), removed Shelf bookmarks and Shelf folders (including their `Isolated` / `Private` session metadata & `container_id`), Shelf item address edits (`Edit Address…` / `Shift+E`), and renames (Desk tabs, Desk folders, Shelf items).
 - **Fidelity:**
   - Restores full `SessionHistorySnapshot`, custom titles, collapsed flags, parent/child tree relationships, folder membership/mode/`session_key`, and **original recency position** on the Desk (rather than dropping restored tabs at the bottom).
   - Private tabs, Private folders, and any Private descendant tabs inside a closed non-Private branch (`Shift+W`) are intentionally **not** pushed onto the Undo stack.
@@ -193,17 +193,18 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 
 ---
 
-### 2.9 Markdown Export & Import
-- **Pure Serializer & Parser (`UI/Qt/BlujayMarkdown.{h,cpp}`):**
-  - **Export:** Top-level folders render as Markdown subheadings; nested folders render as bold list items; tabs with forked children render as indented Markdown lists (`- [Title](url)`).
-  - **Actions:** `Shift+C` copies the selected tab, branch, or folder as Markdown; `X` copies the entire Desk & Shelf as Markdown to clipboard; `Shift+X` saves the Desk & Shelf to a `.md` file (defaulting to `blujay.md`, or `<folder>.md` when stepped into a Desk folder) via save dialog.
+### 2.9 Markdown & Netscape Bookmarks HTML Import / Export
+- **Pure Serializers & Parsers (`UI/Qt/BlujayMarkdown.{h,cpp}`, `UI/Qt/BlujayBookmarksHtml.{h,cpp}`):**
+  - **Markdown Export:** Top-level folders render as Markdown subheadings; nested folders render as bold list items; tabs with forked children render as indented Markdown lists (`- [Title](url)`).
+  - **Netscape `bookmarks.html` Import & Export:** Standard `<!DOCTYPE NETSCAPE-Bookmark-file-1>` parser and serializer supporting nested `<DL>`/`<DT>`/`<H3>`/`<A>` trees, HTML entity decoding (including semicolon-free numeric entities), timestamps (`ADD_DATE`, `LAST_MODIFIED`), and inline PNG favicons (`ICON="data:image/png;base64,..."`) for migrating to/from Chrome, Firefox, Safari, and Edge.
+  - **Actions:** `Shift+C` copies the selected tab, branch, or folder as Markdown; `X` copies the entire Desk & Shelf as Markdown to clipboard; `Shift+X` saves the Desk & Shelf to a `.md` file (defaulting to `blujay.md`, or `<folder>.md` when stepped into a Desk folder) via save dialog. The Shelf header and Shelf folder context menus provide self-contained Shelf **Import** (HTML / Markdown file or Markdown clipboard, grouping multi-root HTML imports under an `"Imported"` folder to keep top-level `1`–`9` items undisturbed) and **Export** (Netscape `bookmarks.html`, Shelf Markdown file, or clipboard), replacing the legacy `Manage Shelf` / `about:bookmarks` escape hatch.
 - **Import on Paste (`V` or pasting into URL bar):**
   - `parse_blujay_markdown_import()` classifies pasted text into three actions:
     - `None` (plain text or single bare URL) → normal paste (`V` in Command Mode opens a new tab with the pasted URL instead of replacing the current page).
     - `FillSingleUrl` (a single `[Title](url)` link) → fills the clean URL into the address bar and remembers the title so navigating applies it as the tab's custom title.
     - `ImportToDesk` (multiple URLs, nested Markdown lists, or headed sections/folders) → creates deferred tabs (`new_deferred_tab_from_url`) and Desk folders/branches directly on the Desk (scoped to the active Desk folder and session) without closing the overlay.
 
-**Key files:** `UI/Qt/BlujayMarkdown.{h,cpp}`, `UI/Qt/BlujayOverlayMarkdown.cpp`, `Tests/UI/Qt/TestBlujayMarkdown.cpp`.
+**Key files:** `UI/Qt/BlujayMarkdown.{h,cpp}`, `UI/Qt/BlujayBookmarksHtml.{h,cpp}`, `UI/Qt/BlujayOverlayMarkdown.cpp`, `Tests/UI/Qt/TestBlujayMarkdown.cpp`, `Tests/UI/Qt/TestBlujayBookmarksHtml.cpp`.
 
 ---
 
@@ -280,7 +281,7 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 
 ### 2.15 Web Extensions in the Chromeless Overlay & Multi-Session Isolation
 - **Overlay Footer Extensions Bar (`UI/Qt/BlujayOverlay.{h,cpp}`, `UI/Qt/BlujayOverlayMenus.cpp`):**
-  - Pinned extension action icons (with badge overlays and per-tab enabled/Private state, showing `"… (off in Private tabs)"` when blocked) and a puzzle overflow button sit in the overlay footer alongside compact `30×30` icon buttons (`History`, `Downloads`, `Manage Shelf`, `Settings`), keeping the top address bar full-width.
+  - Pinned extension action icons (with badge overlays and per-tab enabled/Private state, showing `"… (off in Private tabs)"` when blocked) and a puzzle overflow button sit in the overlay footer alongside compact `30×30` icon buttons (`History`, `Downloads`, `Settings`), keeping the top address bar full-width.
   - Clicking the puzzle button opens `about:extensions` directly when no extensions are loaded, or opens an upward-anchored menu (`show_extensions_menu()`) with unpinned actions, sidebar toggles (`Toggle <Name> Sidebar`), a `Pin to Overlay` submenu, and `Manage Extensions`.
   - Right-clicking a pinned extension icon (`show_extension_button_menu()`) provides `Unpin`, `Options`, extension-registered action menu items (closing the overlay on trigger), and `Manage Extensions`.
 - **Upward-Anchored Popups & Overlay Coordination:**

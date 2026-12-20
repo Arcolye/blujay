@@ -14,6 +14,7 @@
 #include <LibURL/Parser.h>
 #include <LibWebView/Autocomplete.h>
 #include <LibWebView/ContextMenuRequest.h>
+#include <LibWebView/FaviconStore.h>
 #include <LibWebView/HistoryStore.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/Utilities.h>
@@ -53,6 +54,7 @@
 #include <QPainter>
 #include <QScreen>
 #include <QScrollBar>
+#include <QStyle>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -449,11 +451,9 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_history_button->setAccessibleName(tr("History"));
     m_downloads_button = make_button(bottom_inner, {}, tr("Downloads (J)"));
     m_downloads_button->setAccessibleName(tr("Downloads"));
-    m_bookmarks_button = make_button(bottom_inner, {}, tr("Manage Shelf"));
-    m_bookmarks_button->setAccessibleName(tr("Manage Shelf"));
     m_settings_button = make_button(bottom_inner, {}, tr("Settings (,)"));
     m_settings_button->setAccessibleName(tr("Settings"));
-    for (auto* button : { m_history_button, m_downloads_button, m_bookmarks_button, m_settings_button }) {
+    for (auto* button : { m_history_button, m_downloads_button, m_settings_button }) {
         button->setObjectName("BlujayFooterButton");
         button->setFixedSize(30, 30);
         button->setIconSize({ CHROME_ICON_CANVAS_SIZE, CHROME_ICON_CANVAS_SIZE });
@@ -491,7 +491,6 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     });
     connect(m_history_button, &QToolButton::clicked, this, [this] { open_page("about:history"sv); });
     connect(m_downloads_button, &QToolButton::clicked, this, [this] { open_page("about:downloads"sv); });
-    connect(m_bookmarks_button, &QToolButton::clicked, this, [this] { open_page("about:bookmarks"sv); });
     connect(m_settings_button, &QToolButton::clicked, this, [this] { open_page("about:settings"sv); });
 
     connect(m_location, &QLineEdit::textEdited, this, [this] {
@@ -513,7 +512,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     // Wire Desk list callbacks.
     m_desk_rows->on_empty_clicked = [this] {
         if (m_inline_edit_kind != InlineEditKind::None)
-            commit_inline_edit();
+            commit_inline_edit(true);
         set_active_pane(Pane::Desk, false);
     };
     m_desk_rows->on_item_clicked = [this](QListWidgetItem& item, QPoint pos) { handle_item_clicked(Pane::Desk, item, pos); };
@@ -533,7 +532,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     // Wire Shelf list callbacks.
     m_shelf_rows->on_empty_clicked = [this] {
         if (m_inline_edit_kind != InlineEditKind::None)
-            commit_inline_edit();
+            commit_inline_edit(true);
         set_active_pane(Pane::Shelf, false);
     };
     m_shelf_rows->on_item_clicked = [this](QListWidgetItem& item, QPoint pos) { handle_item_clicked(Pane::Shelf, item, pos); };
@@ -1181,8 +1180,6 @@ void BlujayOverlay::apply_theme()
         m_history_button->setIcon(create_history_chrome_icon(footer_icon_color));
     if (m_downloads_button)
         m_downloads_button->setIcon(create_chrome_icon(ChromeIcon::Download, footer_icon_color));
-    if (m_bookmarks_button)
-        m_bookmarks_button->setIcon(create_chrome_icon(ChromeIcon::Bookmarks, footer_icon_color));
     if (m_settings_button)
         m_settings_button->setIcon(create_chrome_icon(ChromeIcon::SiteSettings, footer_icon_color));
 
@@ -1213,6 +1210,7 @@ void BlujayOverlay::apply_theme()
         #BlujayInPlaceEdit { font-size: 13.5px; font-weight: 600; padding: 0 8px; border-radius: 6px;
                              border: 1.5px solid %6; background: %2; color: %3;
                              selection-background-color: %4; selection-color: %5; }
+        #BlujayInPlaceEdit[addressEdit="true"] { font-size: 12.5px; font-weight: 400; }
     )")
                              .arg(blujay_qss_color(subtle_border), blujay_qss_color(colors.field_background), blujay_qss_color(colors.text),
                                  blujay_qss_color(colors.selection), blujay_qss_color(colors.selection_text), blujay_qss_color(colors.accent),
@@ -2184,7 +2182,7 @@ void BlujayOverlay::update_navigation_buttons()
         m_extensions_bar->setVisible(show_footer_tools);
     if (m_footer_divider)
         m_footer_divider->setVisible(show_footer_tools);
-    for (auto* button : { m_history_button, m_downloads_button, m_bookmarks_button, m_settings_button }) {
+    for (auto* button : { m_history_button, m_downloads_button, m_settings_button }) {
         if (button)
             button->setVisible(show_footer_tools);
     }
@@ -2655,7 +2653,7 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
 void BlujayOverlay::handle_item_clicked(Pane pane, QListWidgetItem& item, QPoint click_pos)
 {
     if (m_inline_edit_kind != InlineEditKind::None) {
-        commit_inline_edit();
+        commit_inline_edit(true);
         return;
     }
 
@@ -2714,6 +2712,30 @@ void BlujayOverlay::rename_selected_item()
         m_inline_edit_tab = target;
         start_in_place_rename_for_current_row(InlineEditKind::RenameDeskTab, display_title_for_tab(target));
     }
+}
+
+void BlujayOverlay::edit_selected_shelf_item_address()
+{
+    if (m_active_pane != Pane::Shelf)
+        return;
+    auto* item = m_shelf_rows->currentItem();
+    if (!item || !(item->flags() & Qt::ItemIsSelectable))
+        return;
+    if (static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt()) != RowKind::Bookmark)
+        return;
+    auto id = item->data(ROW_SHELF_ID_ROLE).toString();
+    if (id.isEmpty())
+        return;
+    auto stored = Application::bookmark_store().find_item_by_id(ak_string_from_qstring(id));
+    if (!stored.has_value() || !stored->is_bookmark())
+        return;
+
+    cancel_inline_edit();
+    m_inline_edit_shelf_id = id;
+    start_in_place_address_edit_for_current_row(
+        InlineEditKind::EditShelfItemAddress,
+        qstring_from_ak_string(stored->bookmark().url.serialize()),
+        tr("https://example.com"));
 }
 
 void BlujayOverlay::reload_selected_tab(bool bypass_cache)
@@ -3840,14 +3862,21 @@ void BlujayOverlay::start_inline_edit(InlineEditKind kind, QString const& prompt
     update_hint();
 }
 
-void BlujayOverlay::start_in_place_edit(InlineEditKind kind, QRect const& target_rect, QString const& initial_text, BlujayOverlayList* list, int row)
+void BlujayOverlay::start_in_place_edit(InlineEditKind kind, QRect const& target_rect, QString const& initial_text, BlujayOverlayList* list, int row, OverlayRowDelegate::EditingMode editing_mode)
 {
     m_inline_edit_kind = kind;
     m_inline_edit_is_in_place = true;
-    m_desk_delegate->set_editing_row(list == m_desk_rows ? row : -1);
-    m_shelf_delegate->set_editing_row(list == m_shelf_rows ? row : -1);
+    m_desk_delegate->set_editing_row(list == m_desk_rows ? row : -1, editing_mode);
+    m_shelf_delegate->set_editing_row(list == m_shelf_rows ? row : -1, editing_mode);
     if (list)
         list->viewport()->update();
+
+    bool is_address_edit = editing_mode == OverlayRowDelegate::EditingMode::Address;
+    if (!is_address_edit)
+        m_in_place_edit->setPlaceholderText({});
+    m_in_place_edit->setProperty("addressEdit", is_address_edit);
+    m_in_place_edit->style()->unpolish(m_in_place_edit);
+    m_in_place_edit->style()->polish(m_in_place_edit);
 
     m_in_place_edit->setGeometry(target_rect);
     m_in_place_edit->setText(initial_text);
@@ -3871,10 +3900,32 @@ void BlujayOverlay::start_in_place_rename_for_current_row(InlineEditKind kind, Q
     auto item_rect = list->visualItemRect(item);
     auto title_rect = delegate->title_rect_for(item_rect, index);
     auto top_left = list->viewport()->mapTo(this, title_rect.topLeft());
-    start_in_place_edit(kind, QRect(top_left, title_rect.size()), initial_text, list, list->row(item));
+    start_in_place_edit(kind, QRect(top_left, title_rect.size()), initial_text, list, list->row(item), OverlayRowDelegate::EditingMode::Rename);
 }
 
-void BlujayOverlay::commit_inline_edit()
+void BlujayOverlay::start_in_place_address_edit_for_current_row(InlineEditKind kind, QString const& initial_text, QString const& placeholder)
+{
+    auto* list = active_list();
+    auto* item = list->currentItem();
+    if (!item || !(item->flags() & Qt::ItemIsSelectable))
+        return;
+
+    auto row = list->row(item);
+    auto* delegate = list == m_desk_rows ? m_desk_delegate : m_shelf_delegate;
+    m_desk_delegate->set_editing_row(list == m_desk_rows ? row : -1, OverlayRowDelegate::EditingMode::Address);
+    m_shelf_delegate->set_editing_row(list == m_shelf_rows ? row : -1, OverlayRowDelegate::EditingMode::Address);
+    list->doItemsLayout();
+    list->scrollToItem(item);
+
+    auto index = list->indexFromItem(item);
+    auto item_rect = list->visualItemRect(item);
+    auto edit_rect = delegate->address_edit_rect_for(item_rect, index);
+    auto top_left = list->viewport()->mapTo(this, edit_rect.topLeft());
+    m_in_place_edit->setPlaceholderText(placeholder);
+    start_in_place_edit(kind, QRect(top_left, edit_rect.size()), initial_text, list, row, OverlayRowDelegate::EditingMode::Address);
+}
+
+void BlujayOverlay::commit_inline_edit(bool from_focus_out)
 {
     auto kind = m_inline_edit_kind;
     auto mode = m_inline_edit_mode;
@@ -3884,6 +3935,22 @@ void BlujayOverlay::commit_inline_edit()
     auto desk_parent_folder_id = m_inline_edit_desk_parent_folder_id;
     auto desk_folder_id = m_inline_edit_desk_folder_id;
     auto target_tab = m_inline_edit_tab;
+
+    Optional<URL::URL> edited_shelf_url;
+    if (kind == InlineEditKind::EditShelfItemAddress && !text.isEmpty()) {
+        edited_shelf_url = WebView::sanitize_url(ak_string_from_qstring(text));
+        if (!edited_shelf_url.has_value()) {
+            if (!from_focus_out) {
+                show_toast(tr("Enter a valid address"));
+                auto* editor = m_inline_edit_is_in_place ? m_in_place_edit : m_inline_edit;
+                editor->setFocus(Qt::ShortcutFocusReason);
+                editor->selectAll();
+                return;
+            }
+            show_toast(tr("Invalid address"));
+        }
+    }
+
     cancel_inline_edit();
 
     if (kind == InlineEditKind::NewDeskFolder) {
@@ -3947,27 +4014,73 @@ void BlujayOverlay::commit_inline_edit()
         auto new_title = ak_string_from_qstring(text);
         if (item->is_folder()) {
             if (item->folder().title != new_title) {
-                push_undo_entry(UndoRenamedShelfItem {
+                push_undo_entry(UndoEditedShelfItem {
                     .id = id,
                     .is_folder = true,
-                    .url = {},
+                    .edited_address = false,
+                    .previous_url = {},
                     .previous_title = item->folder().title,
+                    .previous_favicon_hash = {},
+                    .previous_favicon_is_site_fallback = false,
                 });
                 store.edit_folder(id, new_title);
             }
         } else {
             if (item->bookmark().title != new_title) {
                 auto const& bookmark = item->bookmark();
-                push_undo_entry(UndoRenamedShelfItem {
+                push_undo_entry(UndoEditedShelfItem {
                     .id = id,
                     .is_folder = false,
-                    .url = bookmark.url,
+                    .edited_address = false,
+                    .previous_url = bookmark.url,
                     .previous_title = bookmark.title,
+                    .previous_favicon_hash = bookmark.favicon_hash,
+                    .previous_favicon_is_site_fallback = bookmark.favicon_is_site_fallback,
                 });
                 store.edit_bookmark(id, bookmark.url, new_title, bookmark.favicon_hash, bookmark.favicon_is_site_fallback);
             }
         }
         show_toast(tr("Renamed to “%1”").arg(text));
+    } else if (kind == InlineEditKind::EditShelfItemAddress) {
+        if (!edited_shelf_url.has_value() || shelf_id.isEmpty())
+            return;
+        auto& store = Application::bookmark_store();
+        auto id = ak_string_from_qstring(shelf_id);
+        auto item = store.find_item_by_id(id);
+        if (!item.has_value() || !item->is_bookmark())
+            return;
+        auto const& bookmark = item->bookmark();
+        if (bookmark.url == *edited_shelf_url)
+            return;
+
+        push_undo_entry(UndoEditedShelfItem {
+            .id = id,
+            .is_folder = false,
+            .edited_address = true,
+            .previous_url = bookmark.url,
+            .previous_title = bookmark.title,
+            .previous_favicon_hash = bookmark.favicon_hash,
+            .previous_favicon_is_site_fallback = bookmark.favicon_is_site_fallback,
+        });
+
+        Optional<String> next_favicon_hash = bookmark.favicon_hash;
+        bool next_favicon_is_site_fallback = bookmark.favicon_is_site_fallback;
+        if (!bookmark.url.equals(*edited_shelf_url, URL::ExcludeFragment::Yes)) {
+            next_favicon_hash.clear();
+            next_favicon_is_site_fallback = false;
+            auto& history = Application::history_store();
+            auto& favicon_store = Application::favicon_store(WebView::IsPrivate::No);
+            if (auto entry = history.entry_for_url(*edited_shelf_url); entry.has_value() && entry->favicon_png.has_value() && !entry->favicon_root_site.has_value()) {
+                next_favicon_hash = favicon_store.add_favicon(*entry->favicon_png);
+            } else if (auto root_icon = history.root_favicon_for_url(*edited_shelf_url); root_icon.has_value()) {
+                next_favicon_hash = favicon_store.add_favicon(*root_icon);
+                next_favicon_is_site_fallback = next_favicon_hash.has_value();
+            }
+        }
+
+        store.edit_bookmark(id, *edited_shelf_url, bookmark.title, AK::move(next_favicon_hash), next_favicon_is_site_fallback);
+        select_shelf_item(shelf_id);
+        show_toast(tr("Updated address — press U to undo"));
     } else if (kind == InlineEditKind::RenameDeskTab) {
         if (!target_tab)
             return;
@@ -4018,10 +4131,17 @@ void BlujayOverlay::cancel_inline_edit()
     m_inline_edit_desk_parent_folder_id.clear();
     m_inline_edit_desk_folder_id.clear();
     m_inline_edit_tab = nullptr;
+    bool had_expanded_desk = m_desk_delegate->editing_mode() == OverlayRowDelegate::EditingMode::Address;
+    bool had_expanded_shelf = m_shelf_delegate->editing_mode() == OverlayRowDelegate::EditingMode::Address;
     m_inline_edit_bar->hide();
     m_in_place_edit->hide();
+    m_in_place_edit->setPlaceholderText({});
     m_desk_delegate->set_editing_row(-1);
     m_shelf_delegate->set_editing_row(-1);
+    if (had_expanded_desk)
+        m_desk_rows->doItemsLayout();
+    if (had_expanded_shelf)
+        m_shelf_rows->doItemsLayout();
     m_desk_header->set_editing_scope(false);
     m_desk_rows->viewport()->update();
     m_shelf_rows->viewport()->update();
@@ -4431,6 +4551,9 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
     case BlujayCommand::RenameItem:
         rename_selected_item();
         return;
+    case BlujayCommand::EditShelfAddress:
+        edit_selected_shelf_item_address();
+        return;
     case BlujayCommand::CloseTab:
         close_selected_tab();
         return;
@@ -4803,7 +4926,7 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         if (type == QEvent::FocusOut && object == m_in_place_edit) {
             QTimer::singleShot(0, this, [this] {
                 if (m_inline_edit_kind != InlineEditKind::None && m_inline_edit_is_in_place && !m_in_place_edit->hasFocus())
-                    commit_inline_edit();
+                    commit_inline_edit(true);
             });
             return false;
         }

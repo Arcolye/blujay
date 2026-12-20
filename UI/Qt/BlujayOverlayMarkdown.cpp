@@ -4,8 +4,11 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/Base64.h>
 #include <LibURL/Parser.h>
+#include <LibWebView/FaviconStore.h>
 #include <UI/Qt/Application.h>
+#include <UI/Qt/BlujayBookmarksHtml.h>
 #include <UI/Qt/BlujayMarkdown.h>
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BookmarkStore.h>
@@ -19,6 +22,7 @@
 #include <QFileDialog>
 #include <QGuiApplication>
 #include <QListWidgetItem>
+#include <QStandardPaths>
 
 namespace Ladybird {
 
@@ -51,6 +55,46 @@ static BlujayMarkdownNode shelf_item_to_markdown_node(BookmarkItem const& item)
     for (auto const& child : folder.children)
         node.children.append(shelf_item_to_markdown_node(child));
     return node;
+}
+
+static BlujayBookmarkHtmlNode shelf_item_to_html_node(BookmarkStore const& store, BookmarkItem const& item)
+{
+    BlujayBookmarkHtmlNode node;
+    node.date_added = item.date_added;
+    node.last_modified = item.last_modified;
+
+    if (item.is_bookmark()) {
+        auto const& bookmark = item.bookmark();
+        node.is_folder = false;
+        node.title = bookmark.title;
+        node.url = bookmark.url.serialize();
+        if (bookmark.favicon_hash.has_value()) {
+            if (auto png = store.favicon_png(*bookmark.favicon_hash); png.has_value()) {
+                if (auto encoded = encode_base64(png->bytes()); !encoded.is_error())
+                    node.favicon_base64_png = encoded.release_value();
+            }
+        }
+        return node;
+    }
+
+    auto const& folder = item.folder();
+    node.is_folder = true;
+    node.title = folder.title;
+    node.children.ensure_capacity(folder.children.size());
+    for (auto const& child : folder.children)
+        node.children.append(shelf_item_to_html_node(store, child));
+    return node;
+}
+
+static QString sanitize_export_filename(QString raw, QString const& extension, QString const& fallback)
+{
+    auto slug = raw.trimmed();
+    slug.replace('/', '-');
+    slug.replace('\\', '-');
+    slug.replace(':', '-');
+    if (slug.isEmpty())
+        return fallback;
+    return slug + extension;
 }
 
 bool BlujayOverlay::try_import_pasted_markdown(QString const& raw_text, bool from_command_mode)
@@ -266,16 +310,32 @@ Vector<BlujayMarkdownSection> BlujayOverlay::build_markdown_export_sections()
         .items = collect_desk_markdown_nodes(),
     });
 
-    Vector<BlujayMarkdownNode> shelf_nodes;
-    auto const& root_items = Application::bookmark_store().root_items();
-    shelf_nodes.ensure_capacity(root_items.size());
-    for (auto const& item : root_items)
-        shelf_nodes.append(shelf_item_to_markdown_node(item));
     sections.append({
         .heading = MUST(String::from_utf8("Shelf"sv)),
-        .items = AK::move(shelf_nodes),
+        .items = collect_shelf_markdown_nodes(),
     });
     return sections;
+}
+
+Vector<BlujayMarkdownNode> BlujayOverlay::collect_shelf_markdown_nodes(Optional<String> folder_id)
+{
+    auto const& store = Application::bookmark_store();
+    Vector<BlujayMarkdownNode> nodes;
+    if (folder_id.has_value()) {
+        auto folder = store.find_item_by_id(*folder_id);
+        if (!folder.has_value() || !folder->is_folder())
+            return nodes;
+        nodes.ensure_capacity(folder->folder().children.size());
+        for (auto const& child : folder->folder().children)
+            nodes.append(shelf_item_to_markdown_node(child));
+        return nodes;
+    }
+
+    auto const& root_items = store.root_items();
+    nodes.ensure_capacity(root_items.size());
+    for (auto const& item : root_items)
+        nodes.append(shelf_item_to_markdown_node(item));
+    return nodes;
 }
 
 void BlujayOverlay::copy_selected_as_markdown()
@@ -385,6 +445,332 @@ void BlujayOverlay::save_markdown_to_file()
     }
     file.close();
     show_toast(count == 1 ? tr("Saved 1 link to Markdown") : tr("Saved %1 links to Markdown").arg(count));
+}
+
+void BlujayOverlay::copy_shelf_as_markdown()
+{
+    auto nodes = collect_shelf_markdown_nodes();
+    auto markdown = export_blujay_markdown_nodes(nodes, "Shelf"sv);
+    auto count = count_blujay_markdown_links(nodes);
+    if (markdown.is_empty() || count == 0) {
+        show_toast(tr("Nothing to export"));
+        return;
+    }
+
+    QGuiApplication::clipboard()->setText(qstring_from_ak_string(markdown));
+    show_toast(count == 1 ? tr("Copied 1 Shelf link as Markdown") : tr("Copied %1 Shelf links as Markdown").arg(count));
+}
+
+void BlujayOverlay::save_shelf_markdown_to_file(Optional<String> folder_id)
+{
+    auto const& store = Application::bookmark_store();
+    String heading = "Shelf"_string;
+    QString default_name = QStringLiteral("shelf.md");
+    if (folder_id.has_value()) {
+        auto folder = store.find_item_by_id(*folder_id);
+        if (!folder.has_value() || !folder->is_folder())
+            return;
+        if (folder->folder().title.has_value() && !folder->folder().title->is_empty()) {
+            heading = *folder->folder().title;
+            default_name = sanitize_export_filename(qstring_from_ak_string(heading), QStringLiteral(".md"), default_name);
+        }
+    }
+
+    auto nodes = collect_shelf_markdown_nodes(folder_id);
+    auto markdown = export_blujay_markdown_nodes(nodes, heading);
+    auto count = count_blujay_markdown_links(nodes);
+    if (markdown.is_empty() || count == 0) {
+        show_toast(tr("Nothing to export"));
+        return;
+    }
+
+    close();
+    auto default_dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    auto initial_path = default_dir.isEmpty() ? default_name : (default_dir + QStringLiteral("/") + default_name);
+    auto file_path = QFileDialog::getSaveFileName(&m_window, tr("Export Shelf as Markdown"), initial_path, tr("Markdown files (*.md);;All files (*)"));
+    if (file_path.isEmpty())
+        return;
+
+    QFile file(file_path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        show_toast(tr("Could not save Markdown file"));
+        return;
+    }
+    auto utf8 = qstring_from_ak_string(markdown).toUtf8();
+    if (file.write(utf8) != utf8.size()) {
+        show_toast(tr("Could not save Markdown file"));
+        return;
+    }
+    file.close();
+    show_toast(count == 1 ? tr("Saved 1 Shelf link to Markdown") : tr("Saved %1 Shelf links to Markdown").arg(count));
+}
+
+void BlujayOverlay::export_shelf_as_bookmarks_html(Optional<String> folder_id)
+{
+    auto const& store = Application::bookmark_store();
+    Vector<BlujayBookmarkHtmlNode> nodes;
+    QString default_name = QStringLiteral("bookmarks.html");
+
+    if (folder_id.has_value()) {
+        auto folder = store.find_item_by_id(*folder_id);
+        if (!folder.has_value() || !folder->is_folder())
+            return;
+        if (folder->folder().title.has_value() && !folder->folder().title->is_empty())
+            default_name = sanitize_export_filename(qstring_from_ak_string(*folder->folder().title), QStringLiteral(".html"), default_name);
+        nodes.ensure_capacity(folder->folder().children.size());
+        for (auto const& child : folder->folder().children)
+            nodes.append(shelf_item_to_html_node(store, child));
+    } else {
+        auto const& root_items = store.root_items();
+        nodes.ensure_capacity(root_items.size());
+        for (auto const& item : root_items)
+            nodes.append(shelf_item_to_html_node(store, item));
+    }
+
+    auto count = count_blujay_bookmarks_html_links(nodes);
+    if (count == 0) {
+        show_toast(tr("Nothing to export"));
+        return;
+    }
+
+    auto html = export_blujay_bookmarks_html(nodes);
+    close();
+    auto default_dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    auto initial_path = default_dir.isEmpty() ? default_name : (default_dir + QStringLiteral("/") + default_name);
+    auto file_path = QFileDialog::getSaveFileName(&m_window, tr("Export Shelf as Bookmarks HTML"), initial_path, tr("Bookmarks HTML (*.html);;All files (*)"));
+    if (file_path.isEmpty())
+        return;
+
+    QFile file(file_path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        show_toast(tr("Could not save HTML file"));
+        return;
+    }
+    auto utf8 = qstring_from_ak_string(html).toUtf8();
+    if (file.write(utf8) != utf8.size()) {
+        show_toast(tr("Could not save HTML file"));
+        return;
+    }
+    file.close();
+    show_toast(count == 1 ? tr("Exported 1 Shelf item to HTML") : tr("Exported %1 Shelf items to HTML").arg(count));
+}
+
+template<typename AppendBookmark>
+static void import_markdown_nodes_to_shelf_store(
+    BookmarkStore& store,
+    ReadonlySpan<BlujayMarkdownNode> nodes,
+    Optional<String> const& target_folder_id,
+    AppendBookmark const& append_bookmark,
+    size_t& imported_links,
+    Optional<String>& first_imported_id)
+{
+    for (auto const& node : nodes) {
+        if (node.is_folder()) {
+            if (count_blujay_markdown_links(node.children) == 0)
+                continue;
+            auto title = node.title.is_empty() ? "Imported"_string : node.title;
+            Optional<String const&> parent_ref;
+            if (target_folder_id.has_value())
+                parent_ref = *target_folder_id;
+            auto folder_id = store.add_folder(title, parent_ref);
+            if (!first_imported_id.has_value())
+                first_imported_id = folder_id;
+            Optional<String> folder_opt = folder_id;
+            import_markdown_nodes_to_shelf_store(store, node.children, folder_opt, append_bookmark, imported_links, first_imported_id);
+            continue;
+        }
+
+        if (!node.url.has_value())
+            continue;
+        auto parsed_url = URL::Parser::basic_parse(*node.url);
+        if (!parsed_url.has_value())
+            continue;
+
+        Optional<String> title;
+        if (!node.title.is_empty() && node.title != *node.url)
+            title = node.title;
+
+        auto item_id = append_bookmark(*parsed_url, title, {}, false, target_folder_id, true);
+        if (item_id.has_value() && !first_imported_id.has_value())
+            first_imported_id = item_id;
+        ++imported_links;
+
+        if (!node.children.is_empty())
+            import_markdown_nodes_to_shelf_store(store, node.children, target_folder_id, append_bookmark, imported_links, first_imported_id);
+    }
+}
+
+template<typename AppendBookmark>
+static void import_html_nodes_to_shelf_store(
+    BookmarkStore& store,
+    ReadonlySpan<BlujayBookmarkHtmlNode> nodes,
+    Optional<String> const& target_folder_id,
+    AppendBookmark const& append_bookmark,
+    size_t& imported_links,
+    Optional<String>& first_imported_id)
+{
+    auto& favicon_store = Application::favicon_store(WebView::IsPrivate::No);
+
+    for (auto const& node : nodes) {
+        if (node.is_folder) {
+            if (count_blujay_bookmarks_html_links(node.children) == 0)
+                continue;
+            auto title = (node.title.has_value() && !node.title->is_empty()) ? *node.title : "Imported"_string;
+            Optional<String const&> parent_ref;
+            if (target_folder_id.has_value())
+                parent_ref = *target_folder_id;
+            auto folder_id = store.add_folder(title, parent_ref);
+            if (!first_imported_id.has_value())
+                first_imported_id = folder_id;
+            Optional<String> folder_opt = folder_id;
+            import_html_nodes_to_shelf_store(store, node.children, folder_opt, append_bookmark, imported_links, first_imported_id);
+            continue;
+        }
+
+        if (!node.url.has_value())
+            continue;
+        auto parsed_url = URL::Parser::basic_parse(*node.url);
+        if (!parsed_url.has_value())
+            continue;
+
+        Optional<String> favicon_hash;
+        bool load_cached_favicon = true;
+        if (node.favicon_base64_png.has_value()) {
+            if (auto decoded = decode_base64(*node.favicon_base64_png); !decoded.is_error() && !decoded.value().is_empty()) {
+                if (auto hash = favicon_store.add_favicon(decoded.release_value()); hash.has_value()) {
+                    favicon_hash = hash.release_value();
+                    load_cached_favicon = false;
+                }
+            }
+        }
+
+        auto item_id = append_bookmark(*parsed_url, node.title, favicon_hash, false, target_folder_id, load_cached_favicon);
+        if (item_id.has_value() && !first_imported_id.has_value())
+            first_imported_id = item_id;
+        ++imported_links;
+    }
+}
+
+template<typename AppendBookmark>
+static void import_shelf_content(
+    BookmarkStore& store,
+    StringView content,
+    bool prefer_html,
+    Optional<String> target_folder_id,
+    AppendBookmark const& append_bookmark,
+    size_t& imported_links,
+    Optional<String>& first_imported_id)
+{
+    if (prefer_html || looks_like_blujay_bookmarks_html(content)) {
+        auto nodes = parse_blujay_bookmarks_html(content);
+        if (count_blujay_bookmarks_html_links(nodes) > 0) {
+            Optional<String> destination = target_folder_id;
+            // When importing HTML at the Shelf root with multiple top-level items, group them in an "Imported" folder
+            // so existing top-level Shelf items and 1-9 shortcuts stay undisturbed.
+            if (!destination.has_value() && !(nodes.size() == 1 && nodes[0].is_folder)) {
+                auto wrapper_id = store.add_folder("Imported"_string);
+                first_imported_id = wrapper_id;
+                destination = wrapper_id;
+            }
+            import_html_nodes_to_shelf_store(store, nodes, destination, append_bookmark, imported_links, first_imported_id);
+        }
+        return;
+    }
+
+    auto parsed = parse_blujay_markdown_import(content);
+    if (!parsed.items.is_empty())
+        import_markdown_nodes_to_shelf_store(store, parsed.items, target_folder_id, append_bookmark, imported_links, first_imported_id);
+}
+
+void BlujayOverlay::import_shelf_from_file(Optional<String> target_folder_id)
+{
+    close();
+    auto file_path = QFileDialog::getOpenFileName(
+        &m_window,
+        tr("Import to Shelf"),
+        QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
+        tr("Bookmarks & Markdown (*.html *.htm *.md *.markdown *.txt);;Bookmarks HTML (*.html *.htm);;Markdown (*.md *.markdown *.txt);;All files (*)"));
+    if (file_path.isEmpty())
+        return;
+
+    QFile file(file_path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        show_toast(tr("Could not read file"));
+        return;
+    }
+    auto content = ak_string_from_qstring(QString::fromUtf8(file.readAll()));
+    file.close();
+
+    auto& store = Application::bookmark_store();
+    if (target_folder_id.has_value()) {
+        auto folder = store.find_item_by_id(*target_folder_id);
+        if (!folder.has_value() || !folder->is_folder())
+            target_folder_id.clear();
+    }
+
+    auto append_bookmark = [&](URL::URL const& url, Optional<String> const& title, Optional<String> const& favicon_hash, bool favicon_is_site_fallback, Optional<String> const& parent_id, bool load_cached_favicon) {
+        return append_bookmark_to_shelf_store(store, url, title, favicon_hash, favicon_is_site_fallback, parent_id, {}, load_cached_favicon);
+    };
+
+    size_t imported_links = 0;
+    Optional<String> first_imported_id;
+    bool prefer_html = file_path.endsWith(QStringLiteral(".html"), Qt::CaseInsensitive)
+        || file_path.endsWith(QStringLiteral(".htm"), Qt::CaseInsensitive);
+    import_shelf_content(store, content, prefer_html, target_folder_id, append_bookmark, imported_links, first_imported_id);
+
+    if (imported_links == 0) {
+        show_toast(tr("No importable links found"));
+        return;
+    }
+
+    if (target_folder_id.has_value())
+        m_collapsed_shelf_folders.remove(*target_folder_id);
+
+    open(Mode::CurrentTab, Focus::Commands);
+    set_active_pane(Pane::Shelf, false);
+    rebuild_rows();
+    if (first_imported_id.has_value())
+        select_shelf_item(qstring_from_ak_string(*first_imported_id));
+    show_toast(imported_links == 1 ? tr("Imported 1 item to Shelf") : tr("Imported %1 items to Shelf").arg(imported_links));
+}
+
+void BlujayOverlay::import_shelf_from_clipboard_markdown(Optional<String> target_folder_id)
+{
+    auto raw_text = QGuiApplication::clipboard()->text();
+    if (raw_text.trimmed().isEmpty()) {
+        show_toast(tr("Clipboard is empty"));
+        return;
+    }
+
+    auto content = ak_string_from_qstring(raw_text);
+    auto& store = Application::bookmark_store();
+    if (target_folder_id.has_value()) {
+        auto folder = store.find_item_by_id(*target_folder_id);
+        if (!folder.has_value() || !folder->is_folder())
+            target_folder_id.clear();
+    }
+
+    auto append_bookmark = [&](URL::URL const& url, Optional<String> const& title, Optional<String> const& favicon_hash, bool favicon_is_site_fallback, Optional<String> const& parent_id, bool load_cached_favicon) {
+        return append_bookmark_to_shelf_store(store, url, title, favicon_hash, favicon_is_site_fallback, parent_id, {}, load_cached_favicon);
+    };
+
+    size_t imported_links = 0;
+    Optional<String> first_imported_id;
+    import_shelf_content(store, content, false, target_folder_id, append_bookmark, imported_links, first_imported_id);
+
+    if (imported_links == 0) {
+        show_toast(tr("No importable links found"));
+        return;
+    }
+
+    if (target_folder_id.has_value())
+        m_collapsed_shelf_folders.remove(*target_folder_id);
+
+    set_active_pane(Pane::Shelf, false);
+    rebuild_rows();
+    if (first_imported_id.has_value())
+        select_shelf_item(qstring_from_ak_string(*first_imported_id));
+    show_toast(imported_links == 1 ? tr("Imported 1 item to Shelf") : tr("Imported %1 items to Shelf").arg(imported_links));
 }
 
 }

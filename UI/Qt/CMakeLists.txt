@@ -20,6 +20,7 @@ add_library(ladybird_impl STATIC
     BackgroundTabLoader.cpp
     BlujayAutocomplete.cpp
     BlujayBackdrop.cpp
+    BlujayBookmarksHtml.cpp
     BookmarkDialog.cpp
     BlujayHistoryTrail.cpp
     BlujayKeymap.cpp

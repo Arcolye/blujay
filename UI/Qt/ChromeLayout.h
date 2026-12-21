@@ -55,7 +55,8 @@ static constexpr BrowserChromeLayoutPolicy browser_chrome_layout_policy()
 
 static constexpr bool show_menu_bar_option_available()
 {
-    return !use_native_macos_window_controls();
+    // Blujay never shows a system menu bar on Linux/Windows (macOS keeps its native top bar, filtered by BlujayMenuBarPolicy).
+    return false;
 }
 
 }

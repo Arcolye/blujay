@@ -304,6 +304,30 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 
 ---
 
+### 2.16 Fail-Open Settings & Menu Bar Filtering (No Permanent Upstream Fork)
+To keep `about:settings` and the menu bar clean without deleting upstream HTML/JS/C++ (which would cause merge conflicts and risk silently dropping future Ladybird features), Blujay uses **capability flags + fail-open deny-lists** in dedicated Blujay files. Any *new* setting, config variable, menu, or menu action introduced by a future upstream Ladybird release passes through automatically after a merge so it can be kept or explicitly added to the deny-list:
+
+- **Never show the system menu bar on Linux/Windows:** `show_menu_bar_option_available()` in `UI/Qt/ChromeLayout.h` returns `false`, which disables the Qt menu bar, disables `Alt`-tap menu bar reveal, omits `View → Show Menu Bar`, and hides `Show system menu bar` in `about:settings`.
+- **Menu bar & global action deny-list (`UI/Qt/BlujayMenuBarPolicy.{h,cpp}`):** Runs once at the end of `Application::create_application_menu_bar()` (filtering the macOS native top bar and clearing shortcuts on all platforms), `Application::add_global_application_actions()`, and `BrowserWindow::initialize_window_context_menu()`. Removes irrelevant Ladybird items, clears their shortcuts so hidden chrome cannot be triggered, and prunes orphaned separators:
+  - Top-level menus: `Bookmarks` (replaced by Shelf; Ladybird's Bookmarks menu bypasses Isolated/Private session metadata).
+  - `View`: `Open Next Tab`, `Open Previous Tab` (per-window index cycling; Blujay uses `Ctrl+Tab` MRU switcher directly), `Show Sidebar` / `Hide Sidebar`, `Move Focus Between Toolbar and Page` (`F6`), `Show Menu Bar`.
+  - `Debug`: `Show Tab Performance Monitor` (renders inside hidden `WindowToolbar`).
+  - `Help`: `Send Feedback` submenu, `Check for Updates…`.
+  - Global shortcuts: `Show Bookmarks Bar` (`Ctrl+Shift+B`), `Show Sidebar`, `Move Focus Between Toolbar and Page` (`F6`), `Open Next Tab`, `Open Previous Tab`, `Show Menu Bar`.
+  - Window context menu: `Tab Layout` submenu.
+- **`about:settings` capability flags & deny-list (`Base/res/ladybird/about-pages/settings/blujay.js`, `UI/Qt/Application.h`, `Libraries/LibWebView/WebUI/SettingsUI.cpp`):**
+  - `Application::supports_vertical_tabs()` and `Application::supports_client_side_window_decorations()` return `false` (hiding vertical-tab & CSD controls and developer config variables via upstream's own capability seams; `BrowserWindow::uses_client_side_decorations()` still honors the frameless default).
+  - `SettingsUI::should_show_config_variable()` hides `ShowFeedbackButton` and `UpdateCheckInterval`.
+  - `Base/res/ladybird/about-pages/settings/blujay.js` hides irrelevant rows with `.blujay-hidden` (`display: none !important`, excluded from `settings.html` search and tab-key navigation, while keeping elements in the DOM so upstream `*.js` modules stay untouched):
+    - **Appearance:** `tab-layout-group`, `horizontal-tab-min-width-preset`, `vertical-tabs-expand-on-hover`, `vertical-tabs-position`, `show-all-tabs-button`, `show-home-button`, `show-sidebar-button-group`, `show-menu-bar-group`, `window-decorations-group`, `show-bookmarks-bar`.
+    - **Privacy and security:** `update-checks` (disabled for Alpha until Blujay has its own update feed).
+    - **Feedback:** entire `feedback` tab (`#tab-button-feedback` + `#tab-feedback`, including `show-feedback-button-group` and crash reports) hidden for Alpha; deep-linking `#feedback` falls back to Appearance.
+  - `Tests/UI/Qt/TestBlujaySettingsAndMenus.cpp` verifies both the menu policy (including fail-open passthrough of new upstream menus/actions) and that every ID in `blujay.js` still exists in `settings.html` so upstream renames surface immediately on merge.
+
+**Key files:** `UI/Qt/BlujayMenuBarPolicy.{h,cpp}`, `UI/Qt/ChromeLayout.h`, `UI/Qt/Application.h`, `UI/Qt/ApplicationActions.cpp`, `UI/Qt/BrowserWindow.cpp`, `Libraries/LibWebView/WebUI/SettingsUI.cpp`, `Base/res/ladybird/about-pages/settings/blujay.js`, `Base/res/ladybird/about-pages/settings.html`, `UI/cmake/ResourceFiles.cmake`, `Tests/UI/Qt/TestBlujaySettingsAndMenus.cpp`.
+
+---
+
 ## 3. Upstream Ladybird Merge Guide
 
 ### 3.1 Key Upstream Integration Seams
@@ -317,15 +341,16 @@ Most of Blujay lives in self-contained `UI/Qt/Blujay*` files, keeping upstream d
 | `Libraries/LibWebView/RequestServerManager.{h,cpp}` | `cache_path_for_site` mixes `session.storage_key()` into HMAC; `clear_cache_for_session`; `retire_all_for_session`; `client_disconnected` retires idle non-default `RequestServerInstance`s |
 | `Libraries/LibWebView/{CookieJar,WorkerAgentManager,CanonicalNavigable,CanonicalTraversable,WebContentPage,WebWorkerClient}.*` | Session isolation by `BrowsingSession` pointer / `id()` rather than `IsPrivate` boolean |
 | `Libraries/LibWebView/ApplyHistoryStep.h` & `CanonicalTraversable.cpp` | `has_begun_applying_continuations()` preventing mid-continuation history traversal superseding |
-| `Libraries/LibWebView/Settings.{h,cpp}` | `m_restore_previous_session = true` default; `ContentSettings::default_zoom_level_factor = 1.1`; `complete_first_run()` calling `on_persist` |
+| `Libraries/LibWebView/Settings.{h,cpp}` & `Libraries/LibWebView/WebUI/SettingsUI.cpp` | `m_restore_previous_session = true` default; `ContentSettings::default_zoom_level_factor = 1.1`; `complete_first_run()` calling `on_persist`; `overlayBlurMode` feature flag; hiding `ShowFeedbackButton` and `UpdateCheckInterval` in `should_show_config_variable()` |
+| `Base/res/ladybird/about-pages/settings.html` & `UI/cmake/ResourceFiles.cmake` | `overlay-blur-mode` Appearance row; loading `blujay.js` (`BLUJAY_HIDDEN_CONTROL_IDS` / `BLUJAY_HIDDEN_TAB_NAMES`) and excluding `.blujay-hidden` in `tabButtons`, `search()`, and `switchTab()` (do **not** delete upstream settings markup; new upstream settings pass through by default for triage) |
 | `Libraries/LibWebView/{Extension,ExtensionCookies,ExtensionTabs,ExtensionDownloads}.*` & `Libraries/LibWebView/Rust/src/web_extensions/{cookies,ffi,tabs}.rs` | Multi-store `cookie_store_id` (`firefox-container-*`, `firefox-private-*`), `ExtraStore` cookie routing & private-store gating, per-tab `cookieStoreId` + `tabs.query({ cookieStoreId })`, and keyed private session lookup in `ExtensionDownloads` |
 | `Services/Hub/{HubServer.ipc,HubClient.ipc,ConnectionFromUI.*,View.*}` & `Services/Hub/Application.cpp` | `session_key` in `CreateViewRequest` / `View::InitialState`; `clear_session_site_data` & `delete_isolated_session_storage` IPCs; `is_interactive` in context menu IPC; clearing `initial_state.session_key` in `create_extension_popup()`, `create_extension_sidebar()`, and unrelated/downgraded `open_blank_new_tab()` |
 | `Services/WebContent/{PageClient.cpp,WebContentClient.ipc}` | `is_interactive_context_menu_target()` for right-click dead-space overlay toggle |
 | `Libraries/LibGfx/VulkanImage.{h,cpp}`, `UI/Qt/WebContentViewLinux.cpp` & `UI/Qt/PageHostLinux.cpp` | `read_linux_dmabuf_into_scaled_bitmap()` and `FloatingSurfaceCoverage::OpaqueFullView` skipping full-res readbacks/repaints under the overlay |
 | `UI/Qt/WebContentView.{h,cpp}` | `session_key` in `WebContentViewInitialState`; `recent_click_position()`; `FloatingSurfaceCoverage`; `scaled_visible_snapshot()`; `frame_presented()` signal |
 | `UI/Qt/MacWindow.{h,mm}` | `AppKitViewBackdropBlur`, `set_appkit_window_controls_visible`, `set_appkit_command_tap_handler`, `set_appkit_control_tab_handler` |
-| `UI/Qt/BrowserWindow.{h,cpp}` & `UI/Qt/Tab.{h,cpp}` | Hidden tab strip (`set_tab_bar_visible(false)`); `m_blujay_overlay` & `m_blujay_history_trail` wiring; per-tab `m_is_private` & `m_session_key` inheritance/restore; `transfer_tab_to_viewport()`, `adopt_tab(..., ActivateTab)`, `close_tab` hidden-Desk fallback, `closeEvent` viewport tab migration (notifying surviving overlays after `m_is_closing = true`) |
-| `UI/Qt/Application.{h,cpp}` & `UI/Qt/ApplicationActions.cpp` | `is_quitting()`, `open_new_window` opening overlay in `Mode::NewTab`, `New Private Folder` replacing `New Private Window`, overlay close on global actions (including `m_open_extensions_action`), per-tab `private_move_error()` / `do_window_request()` & `window_for_new_tab()` Blujay fallback for private tabs, `reopen_recently_closed_tab()` passing `BlujayOverlay::session_key_for_closed_tab()` before history restore and passing `closed_tab_id` to `did_reopen_tab()`, `Ctrl+Shift+C` copy URL, `about:shortcuts` route |
+| `UI/Qt/BrowserWindow.{h,cpp}` & `UI/Qt/Tab.{h,cpp}` | Hidden tab strip (`set_tab_bar_visible(false)`); `m_blujay_overlay` & `m_blujay_history_trail` wiring; `apply_blujay_window_context_menu_policy()`; per-tab `m_is_private` & `m_session_key` inheritance/restore; `transfer_tab_to_viewport()`, `adopt_tab(..., ActivateTab)`, `close_tab` hidden-Desk fallback, `closeEvent` viewport tab migration (notifying surviving overlays after `m_is_closing = true`) |
+| `UI/Qt/Application.{h,cpp}`, `UI/Qt/ApplicationActions.cpp` & `UI/Qt/ChromeLayout.h` | `show_menu_bar_option_available() == false`, `supports_vertical_tabs() == false`, `supports_client_side_window_decorations() == false`, `apply_blujay_menu_bar_policy()` & `apply_blujay_global_actions_policy()` (fail-open; new upstream menu items pass through by default), `is_quitting()`, `open_new_window` opening overlay in `Mode::NewTab`, `New Private Folder` replacing `New Private Window`, overlay close on global actions (including `m_open_extensions_action`), per-tab `private_move_error()` / `do_window_request()` & `window_for_new_tab()` Blujay fallback for private tabs, `reopen_recently_closed_tab()` passing `BlujayOverlay::session_key_for_closed_tab()` before history restore and passing `closed_tab_id` to `did_reopen_tab()`, `Ctrl+Shift+C` copy URL, `about:shortcuts` route |
 | `UI/Qt/SessionStore.{h,cpp}` | `ClosedSessionTab::source_tab_id` and `RecentlyClosedSessionUnit::active_tab_id` for `SessionTabId`-based `U`/`Shift+T` reconciliation |
 | `UI/Qt/HubConnection.cpp`, `UI/Qt/ExtensionInstall.cpp`, `UI/Qt/ExtensionSidePanel.cpp` & `Base/res/ladybird/about-pages/extensions.html` | `extension_actions_changed()` syncing `overlay->update_extension_actions()`; `extension_popup_open()` routing to `overlay->open_extension_popup()`; closing active overlay on `extension_sidebar_open`, `extension_sidebar_visibility(true)`, and `dialog_parent()`; `ExtensionSidePanel` deriving `is_private` from `window.current_tab()`; `extensions.html` copy (`private tabs and folders` / `Blujay`) |
 | `UI/Qt/Theme.{h,cpp}` & `UI/Qt/RemoteView.{h,cpp}` | Per-tab `m_session_key` plumbing; `Theme::neutral_palette` / accent helpers for overlay |
@@ -337,9 +362,13 @@ Most of Blujay lives in self-contained `UI/Qt/Blujay*` files, keeping upstream d
 - **Nested Tabs toggle (`nestedTabsEnabled`):** Removed so the Desk always uses one consistent tree model (Search and `Ctrl+Tab` already provide flat views).
 - **12-hour auto-archive:** Closing tabs after a fixed timer doesn't fit the Desk model. Desk tabs should stay put and naturally fade as newer tabs push them down (possibly with a cap on top-level Desk items instead).
 - **Little Arc** (throwaway floating window for links opened from other apps), **Peek** (floating link preview without leaving the page), **Arc Spaces** (separate tab sets with their own pinned tabs): Rejected.
+- **System menu bar on Linux/Windows & hidden-chrome settings/menu items:** Never show the Qt menu bar on Linux/Windows (`show_menu_bar_option_available() == false`), and keep Ladybird tab-strip/sidebar/toolbar/bookmarks-bar/CSD controls and irrelevant macOS menu items hidden via `Base/res/ladybird/about-pages/settings/blujay.js` and `UI/Qt/BlujayMenuBarPolicy.cpp`. On future upstream merges, inspect any newly surfaced settings or menu items and either keep them or add them to those deny-lists.
 
 ### 3.3 Desired features that may become more feasible in a future version of Ladybird
 - **Draft badge (`had_user_edits`):** Removed (`113261f5dcf`) because it never reliably cleared after form submission.
+- **DevTools integration:** Watch upstream Ladybird for matured, first-class DevTools support. Once it's worth linking directly from Blujay, expose it via an overlay shortcut (candidate key: `` ` `` backtick).
+- **About / Version page, Report a Bug, and View Page Source:** Not surfaced in Blujay's UI for Alpha (and Ladybird's upstream `Report a Bug…` points to Ladybird's GitHub repo), but keep on the radar for future Blujay-native surfacing.
+- **Update checks:** Disabled for Alpha (hidden in `about:settings` and menu bar) until Blujay has its own update feed and release mechanism.
 
 ### 3.4 Post-Merge Verification Checklist
 After merging upstream Ladybird, build and run:

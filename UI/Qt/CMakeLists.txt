@@ -26,6 +26,7 @@ add_library(ladybird_impl STATIC
     BlujayHistoryTrail.cpp
     BlujayKeymap.cpp
     BlujayMarkdown.cpp
+    BlujayMenuBarPolicy.cpp
     BlujayOverlay.cpp
     BlujayOverlayMarkdown.cpp
     BlujayOverlayMenus.cpp

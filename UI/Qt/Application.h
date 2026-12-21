@@ -340,15 +340,9 @@ private:
     Web::Clipboard::SystemClipboardItem clipboard_item() const;
 
     bool supports_system_menu_bar() const;
-    bool supports_vertical_tabs() const { return true; }
-    bool supports_client_side_window_decorations() const
-    {
-#if defined(AK_OS_MACOS)
-        return false;
-#else
-        return true;
-#endif
-    }
+    // Blujay hides Ladybird's tab bar, sidebar, and custom titlebar chrome.
+    bool supports_vertical_tabs() const { return false; }
+    bool supports_client_side_window_decorations() const { return false; }
 
     bool platform_reports_scroll_momentum() const;
     bool platform_scrolls_elastically() const;

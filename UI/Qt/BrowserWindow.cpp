@@ -23,6 +23,7 @@
 #include <UI/Qt/Application.h>
 #include <UI/Qt/BackgroundTabLoader.h>
 #include <UI/Qt/BlujayHistoryTrail.h>
+#include <UI/Qt/BlujayMenuBarPolicy.h>
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeLayout.h>
@@ -761,6 +762,8 @@ void BrowserWindow::initialize_window_context_menu()
     add_tab_layout("Down the &Left Side", TabLayoutChoice::DownTheLeftSide);
     add_tab_layout("Down the &Right Side", TabLayoutChoice::DownTheRightSide);
     add_tab_layout("In the &Sidebar", TabLayoutChoice::InTheSidebar);
+
+    apply_blujay_window_context_menu_policy(*m_window_context_menu);
 }
 
 void BrowserWindow::show_window_context_menu(QPoint global_position)

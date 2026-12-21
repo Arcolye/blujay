@@ -54,7 +54,11 @@ static bool should_show_config_variable(ConfigVariableID id)
     if (id == ConfigVariableID::ShowTabPerformanceMonitor)
         return false;
     if (id == ConfigVariableID::ShowFeedbackButton)
-        return !BROWSER_IS_FINAL_RELEASE;
+        return false;
+#if defined(LADYBIRD_HAS_UPDATE_CHECK)
+    if (id == ConfigVariableID::UpdateCheckInterval)
+        return false;
+#endif
     if (id == ConfigVariableID::UseClientSideWindowDecorations)
         return Application::the().supports_client_side_window_decorations();
     if (id == ConfigVariableID::VerticalTabsHoverExpandDelay || id == ConfigVariableID::VerticalTabsHoverExpandAnimationDuration)

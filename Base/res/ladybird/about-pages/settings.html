@@ -1906,11 +1906,12 @@
         <script src="resource://ladybird/about-pages/settings/services.js" type="module"></script>
         <script src="resource://ladybird/about-pages/settings/startup.js" type="module"></script>
         <script src="resource://ladybird/about-pages/settings/tabs.js" type="module"></script>
+        <script src="resource://ladybird/about-pages/settings/blujay.js" type="module"></script>
 
         <script type="module">
             import { tabForDeepLink } from "resource://ladybird/about-pages/settings/dialog-deep-link.js";
 
-            const tabButtons = [...document.querySelectorAll(".tab-button")];
+            const tabButtons = [...document.querySelectorAll(".tab-button:not(.blujay-hidden)")];
             const searchInput = document.querySelector("#settings-search");
             const searchEmpty = document.querySelector("#search-empty");
 
@@ -1934,6 +1935,11 @@
 
                 let anyMatch = false;
                 document.querySelectorAll(".tab-panel").forEach(panel => {
+                    if (panel.classList.contains("blujay-hidden")) {
+                        panel.hidden = true;
+                        panel.classList.add("search-miss");
+                        return;
+                    }
                     panel.hidden = !searching && !panel.classList.contains("active");
                     const panelMatches = searching && panel.dataset.title.toLocaleLowerCase().includes(query);
                     let panelHasMatch = panelMatches;
@@ -1944,7 +1950,8 @@
                         const cardMatches = panelMatches || (title && searching && matches(title, query));
                         let cardHasMatch = cardMatches;
                         searchableItems(card).forEach(item => {
-                            const itemMatches = !searching || cardMatches || matches(item, query);
+                            const isBlujayHidden = item.classList.contains("blujay-hidden");
+                            const itemMatches = !isBlujayHidden && (!searching || cardMatches || matches(item, query));
                             item.classList.toggle("search-miss", !itemMatches);
                             cardHasMatch ||= itemMatches && !item.classList.contains("hidden");
                         });
@@ -1968,9 +1975,12 @@
             });
 
             function switchTab(name) {
-                const button = document.querySelector(`.tab-button[data-tab="${name}"]`);
+                const button = document.querySelector(`.tab-button[data-tab="${name}"]:not(.blujay-hidden)`);
                 const panel = document.getElementById(`tab-${name}`);
-                if (!button || !panel) {
+                if (!button || !panel || panel.classList.contains("blujay-hidden")) {
+                    if (name !== "appearance") {
+                        switchTab("appearance");
+                    }
                     return;
                 }
 

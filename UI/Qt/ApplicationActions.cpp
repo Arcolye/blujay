@@ -13,6 +13,7 @@
 #include <LibWebView/CrashReportOutbox.h>
 #include <LibWebView/UserAgent.h>
 #include <UI/Qt/Application.h>
+#include <UI/Qt/BlujayMenuBarPolicy.h>
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/ChromeLayout.h>
@@ -181,6 +182,8 @@ QMenuBar* Application::create_application_menu_bar(ForBrowserWindow for_browser_
     }
     menu_bar->addMenu(help_menu());
 
+    apply_blujay_menu_bar_policy(*menu_bar);
+
     return menu_bar;
 }
 
@@ -215,6 +218,8 @@ void Application::add_global_application_actions(QWidget& parent)
     parent.addAction(m_zoom_out_action);
     parent.addAction(m_reset_zoom_action);
     parent.addAction(m_quit_action);
+
+    apply_blujay_global_actions_policy(parent);
 }
 
 // The window of an extension has only the page to act on.

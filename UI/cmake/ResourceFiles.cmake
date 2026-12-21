@@ -69,6 +69,7 @@ set(ABOUT_SETTINGS_RESOURCES
     advanced.js
     appearance.js
     blocking.js
+    blujay.js
     browsing-behavior.js
     content.js
     dialog-deep-link.js

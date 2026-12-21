@@ -98,8 +98,8 @@ public:
     void edit_address();
     // Copies the address of the current page, and says so for a moment over the page.
     void copy_current_url();
-    // Activates (jumps to or opens) the 1-based numbered bookmark on the Shelf (no-op if out of range).
-    void activate_shelf_number(int number);
+    // Activates the 1-based numbered Shelf item (opens a bookmark, or drills 1–9 into a folder).
+    void activate_shelf_number(int number, bool with_ctrl = false);
     // Closes the selected Desk tab/folder or removes the selected Shelf item/folder.
     void close_selected_tab();
     // Closes the selected Desk tab along with all of its nested children (or the whole Desk folder).
@@ -139,10 +139,39 @@ public:
     static bool should_open_for_context_menu(WebView::ContextMenuRequest const&, Qt::CursorShape = Qt::ArrowCursor);
     // Computes the viewport-relative position for a page toast pill, anchored near a link click when available.
     static QPoint toast_position_for_viewport(QSize const& viewport_size, QSize const& toast_size, Optional<QPoint> anchor = {});
-    // Lists up to 9 visible Shelf items in overlay 1–9 shortcut order (skipping folders and collapsed folder contents).
-    static Vector<BookmarkItem const*> numbered_shelf_bookmarks(Vector<BookmarkItem> const& items, HashTable<String> const& collapsed_folders);
-    // Finds the 1-based visible Shelf item in overlay order.
-    static BookmarkItem const* find_numbered_shelf_bookmark(Vector<BookmarkItem> const& items, HashTable<String> const& collapsed_folders, int number);
+    // Tracks recursive 1–9 shortcut drill-down into Shelf folders until a bookmark is chosen, a non-number key is pressed, or held Ctrl is released.
+    struct ShelfNumberScope {
+        Optional<String> active_folder_id;
+        Vector<String> temporarily_expanded_folders;
+        bool held_ctrl { false };
+
+        bool is_active() const { return active_folder_id.has_value(); }
+    };
+
+    struct ShelfNumberActivation {
+        enum class Kind : u8 {
+            NoOp,
+            DrilledIntoFolder,
+            OpenBookmark,
+        };
+        Kind kind { Kind::NoOp };
+        BookmarkItem const* target { nullptr };
+    };
+
+    // Lists up to 9 sibling Shelf items (bookmarks and folders) at Shelf root or inside the active folder.
+    static Vector<BookmarkItem const*> numbered_shelf_items(Vector<BookmarkItem> const& items, Optional<String> const& active_folder_id = {});
+    // Finds the 1-based numbered Shelf item in the current sibling scope.
+    static BookmarkItem const* find_numbered_shelf_item(Vector<BookmarkItem> const& items, Optional<String> const& active_folder_id, int number);
+    // Applies a 1–9 press to a ShelfNumberScope (drills into a non-empty folder or picks a bookmark and resets).
+    static ShelfNumberActivation step_shelf_number_scope(
+        ShelfNumberScope&,
+        Vector<BookmarkItem> const& root_items,
+        HashTable<String>& collapsed_folders,
+        int number,
+        bool with_ctrl,
+        bool expand_collapsed_folders);
+    // Resets a ShelfNumberScope to Shelf root and restores any folders temporarily expanded by the chord.
+    static bool reset_shelf_number_scope_state(ShelfNumberScope&, HashTable<String>& collapsed_folders);
 
     struct FolderModeChoice {
         BlujayTabTree::FolderMode mode { BlujayTabTree::FolderMode::Default };
@@ -421,6 +450,8 @@ private:
     void set_inline_edit_mode(BlujayTabTree::FolderMode);
     void cycle_inline_edit_mode(int delta = 1);
     void start_editing(Mode, bool keep_address, BlujayTabTree::FolderMode new_tab_mode = BlujayTabTree::FolderMode::Default);
+    bool reset_shelf_number_scope(bool rebuild = true);
+    void scroll_shelf_to_active_number_folder();
     void update_navigation_buttons();
     bool handle_overlay_key(QKeyEvent&);
     void run_command(BlujayBinding const&, bool ctrl);
@@ -530,6 +561,8 @@ private:
     QPointer<Tab> m_edit_target_tab;
     // When stepped into a Desk folder, only tabs and subfolders belonging to this folder appear on the Desk.
     Optional<BlujayTabTree::DeskFolderId> m_scoped_desk_folder_id;
+    // Active Shelf folder drill-down for 1–9 / Ctrl+1–9 shortcuts (empty = Shelf root).
+    ShelfNumberScope m_shelf_number_scope;
     // Tracks a tab/branch ad-hoc promoted via → so ← cleanly reverts it if untouched.
     struct EphemeralPromotedFolder {
         BlujayTabTree::DeskFolderId folder_id { 0 };

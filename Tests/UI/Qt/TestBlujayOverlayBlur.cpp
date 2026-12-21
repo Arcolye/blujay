@@ -192,9 +192,13 @@ TEST_CASE(number_shortcuts_target_visible_shelf_bookmarks)
         };
     };
 
+    Vector<Ladybird::BookmarkItem> deep_children;
+    deep_children.append(make_bookmark("deep-1"sv, "https://deep1.example/"sv));
+    deep_children.append(make_bookmark("deep-2"sv, "https://deep2.example/"sv));
+
     Vector<Ladybird::BookmarkItem> collapsed_children;
     collapsed_children.append(make_bookmark("hidden-1"sv, "https://hidden1.example/"sv));
-    collapsed_children.append(make_bookmark("hidden-2"sv, "https://hidden2.example/"sv));
+    collapsed_children.append(make_folder("subfolder-collapsed"sv, move(deep_children)));
 
     Vector<Ladybird::BookmarkItem> expanded_children;
     expanded_children.append(make_bookmark("nested-1"sv, "https://nested1.example/"sv));
@@ -204,34 +208,92 @@ TEST_CASE(number_shortcuts_target_visible_shelf_bookmarks)
     root_items.append(make_bookmark("top-1"sv, "https://top1.example/"sv));
     root_items.append(make_folder("folder-collapsed"sv, move(collapsed_children)));
     root_items.append(make_folder("folder-expanded"sv, move(expanded_children)));
+    root_items.append(make_folder("folder-empty"sv, {}));
     root_items.append(make_bookmark("top-2"sv, "https://top2.example/"sv));
 
+    // Out-of-range numbers return nullptr.
+    EXPECT_EQ(BlujayOverlay::find_numbered_shelf_item(root_items, {}, 0), nullptr);
+    EXPECT_EQ(BlujayOverlay::find_numbered_shelf_item(root_items, {}, 10), nullptr);
+
+    // Top-level 1-9 cover direct root siblings (both bookmarks and folders), unaffected by expanded folders.
+    auto const* first = BlujayOverlay::find_numbered_shelf_item(root_items, {}, 1);
+    auto const* second = BlujayOverlay::find_numbered_shelf_item(root_items, {}, 2);
+    auto const* third = BlujayOverlay::find_numbered_shelf_item(root_items, {}, 3);
+    auto const* fourth = BlujayOverlay::find_numbered_shelf_item(root_items, {}, 4);
+    auto const* fifth = BlujayOverlay::find_numbered_shelf_item(root_items, {}, 5);
+    auto const* sixth = BlujayOverlay::find_numbered_shelf_item(root_items, {}, 6);
+
+    VERIFY(first && second && third && fourth && fifth);
+    EXPECT_EQ(first->id, "top-1"_string);
+    EXPECT_EQ(second->id, "folder-collapsed"_string);
+    EXPECT_EQ(third->id, "folder-expanded"_string);
+    EXPECT_EQ(fourth->id, "folder-empty"_string);
+    EXPECT_EQ(fifth->id, "top-2"_string);
+    EXPECT_EQ(sixth, nullptr);
+
+    // Scoped numbering lists direct children of the active folder (bookmarks and subfolders).
+    auto const* child_1 = BlujayOverlay::find_numbered_shelf_item(root_items, "folder-collapsed"_string, 1);
+    auto const* child_2 = BlujayOverlay::find_numbered_shelf_item(root_items, "folder-collapsed"_string, 2);
+    auto const* child_3 = BlujayOverlay::find_numbered_shelf_item(root_items, "folder-collapsed"_string, 3);
+    VERIFY(child_1 && child_2);
+    EXPECT_EQ(child_1->id, "hidden-1"_string);
+    EXPECT_EQ(child_2->id, "subfolder-collapsed"_string);
+    EXPECT_EQ(child_3, nullptr);
+
+    // Recursive drill-down in open overlay temporarily expands collapsed folders and restores them on bookmark pick.
     HashTable<String> collapsed_folders;
     collapsed_folders.set("folder-collapsed"_string);
+    collapsed_folders.set("subfolder-collapsed"_string);
+    BlujayOverlay::ShelfNumberScope scope;
 
-    // Out-of-range numbers return nullptr.
-    EXPECT_EQ(BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 0), nullptr);
-    EXPECT_EQ(BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 10), nullptr);
+    auto step1 = BlujayOverlay::step_shelf_number_scope(scope, root_items, collapsed_folders, 2, false, true);
+    EXPECT_EQ(step1.kind, BlujayOverlay::ShelfNumberActivation::Kind::DrilledIntoFolder);
+    EXPECT_EQ(scope.active_folder_id, "folder-collapsed"_string);
+    EXPECT(!scope.held_ctrl);
+    EXPECT(!collapsed_folders.contains("folder-collapsed"_string));
+    EXPECT(collapsed_folders.contains("subfolder-collapsed"_string));
 
-    // Folders themselves are skipped; collapsed folder children are skipped; expanded folder children are numbered in order.
-    auto const* first = BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 1);
-    auto const* second = BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 2);
-    auto const* third = BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 3);
-    auto const* fourth = BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 4);
-    auto const* fifth = BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 5);
+    auto step2 = BlujayOverlay::step_shelf_number_scope(scope, root_items, collapsed_folders, 2, false, true);
+    EXPECT_EQ(step2.kind, BlujayOverlay::ShelfNumberActivation::Kind::DrilledIntoFolder);
+    EXPECT_EQ(scope.active_folder_id, "subfolder-collapsed"_string);
+    EXPECT(!collapsed_folders.contains("subfolder-collapsed"_string));
 
-    VERIFY(first && second && third && fourth);
-    EXPECT_EQ(first->id, "top-1"_string);
-    EXPECT_EQ(second->id, "nested-1"_string);
-    EXPECT_EQ(third->id, "nested-2"_string);
-    EXPECT_EQ(fourth->id, "top-2"_string);
-    EXPECT_EQ(fifth, nullptr);
+    // Out-of-range digit inside a folder is a no-op that preserves the active folder scope.
+    auto noop_digit = BlujayOverlay::step_shelf_number_scope(scope, root_items, collapsed_folders, 9, false, true);
+    EXPECT_EQ(noop_digit.kind, BlujayOverlay::ShelfNumberActivation::Kind::NoOp);
+    EXPECT_EQ(scope.active_folder_id, "subfolder-collapsed"_string);
 
-    // Expanding the collapsed folder includes its bookmarks in visible order.
-    collapsed_folders.clear();
-    auto const* now_second = BlujayOverlay::find_numbered_shelf_bookmark(root_items, collapsed_folders, 2);
-    VERIFY(now_second);
-    EXPECT_EQ(now_second->id, "hidden-1"_string);
+    auto step3 = BlujayOverlay::step_shelf_number_scope(scope, root_items, collapsed_folders, 2, false, true);
+    EXPECT_EQ(step3.kind, BlujayOverlay::ShelfNumberActivation::Kind::OpenBookmark);
+    VERIFY(step3.target);
+    EXPECT_EQ(step3.target->id, "deep-2"_string);
+    EXPECT(!scope.is_active());
+    EXPECT(collapsed_folders.contains("folder-collapsed"_string));
+    EXPECT(collapsed_folders.contains("subfolder-collapsed"_string));
+
+    // Pressing an empty folder is a no-op and does not enter a dead scope.
+    auto empty_step = BlujayOverlay::step_shelf_number_scope(scope, root_items, collapsed_folders, 4, false, true);
+    EXPECT_EQ(empty_step.kind, BlujayOverlay::ShelfNumberActivation::Kind::NoOp);
+    EXPECT(!scope.is_active());
+
+    // Already-expanded folders stay expanded after reset; only collapsed folders re-collapse.
+    auto expanded_step = BlujayOverlay::step_shelf_number_scope(scope, root_items, collapsed_folders, 3, false, true);
+    EXPECT_EQ(expanded_step.kind, BlujayOverlay::ShelfNumberActivation::Kind::DrilledIntoFolder);
+    EXPECT(!collapsed_folders.contains("folder-expanded"_string));
+    EXPECT(BlujayOverlay::reset_shelf_number_scope_state(scope, collapsed_folders));
+    EXPECT(!scope.is_active());
+    EXPECT(!collapsed_folders.contains("folder-expanded"_string));
+    EXPECT(collapsed_folders.contains("folder-collapsed"_string));
+
+    // Closed-overlay held-Ctrl chording drills in without modifying collapsed_folders, and resets cleanly on Ctrl release.
+    auto ctrl_step1 = BlujayOverlay::step_shelf_number_scope(scope, root_items, collapsed_folders, 2, true, false);
+    EXPECT_EQ(ctrl_step1.kind, BlujayOverlay::ShelfNumberActivation::Kind::DrilledIntoFolder);
+    EXPECT(scope.held_ctrl);
+    EXPECT(collapsed_folders.contains("folder-collapsed"_string));
+    EXPECT(BlujayOverlay::reset_shelf_number_scope_state(scope, collapsed_folders));
+    EXPECT(!scope.is_active());
+    EXPECT(!scope.held_ctrl);
+    EXPECT(collapsed_folders.contains("folder-collapsed"_string));
 }
 
 TEST_CASE(keymap_binds_number_keys_to_shelf_items)

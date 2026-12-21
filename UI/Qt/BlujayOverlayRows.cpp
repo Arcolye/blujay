@@ -684,8 +684,12 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
 
     auto shows_numbers = !is_filtering && !is_switcher && !m_is_editing;
     HashMap<String, int> shelf_numbers_by_id;
+    bool numbers_are_scoped = false;
     if (shows_numbers) {
-        auto numbered = numbered_shelf_bookmarks(root_items, m_collapsed_shelf_folders);
+        if (m_shelf_number_scope.is_active() && numbered_shelf_items(root_items, m_shelf_number_scope.active_folder_id).is_empty())
+            reset_shelf_number_scope_state(m_shelf_number_scope, m_collapsed_shelf_folders);
+        numbers_are_scoped = m_shelf_number_scope.is_active();
+        auto numbered = numbered_shelf_items(root_items, m_shelf_number_scope.active_folder_id);
         for (size_t i = 0; i < numbered.size(); ++i)
             shelf_numbers_by_id.set(numbered[i]->id, static_cast<int>(i + 1));
     }
@@ -695,16 +699,21 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
             auto const& entry = items[i];
             auto direct_session = m_shelf_item_sessions.get(entry.id).value_or(ShelfItemSession {});
             auto display_own_mode = clamp_child_folder_mode(parent_effective_mode, direct_session.mode);
+            int number = shelf_numbers_by_id.get(entry.id).value_or(0);
             if (entry.is_folder()) {
                 auto const& folder = entry.folder();
                 auto name = folder.title.has_value() && !folder.title->is_empty() ? qstring_from_ak_string(*folder.title) : tr("Untitled");
                 bool collapsed = m_collapsed_shelf_folders.contains(entry.id);
                 auto effective_mode = display_own_mode != BlujayTabTree::FolderMode::Default ? display_own_mode : parent_effective_mode;
+                bool is_active_number_folder = numbers_are_scoped && *m_shelf_number_scope.active_folder_id == entry.id;
 
                 auto* row_item = new QListWidgetItem(name, m_shelf_rows);
                 row_item->setData(ROW_KIND_ROLE, to_underlying(RowKind::ShelfFolder));
                 row_item->setData(ROW_TITLE_ROLE, name);
                 row_item->setData(ROW_DEPTH_ROLE, depth);
+                row_item->setData(ROW_NUMBER_ROLE, number);
+                row_item->setData(ROW_NUMBER_IS_SCOPED_ROLE, numbers_are_scoped && number > 0);
+                row_item->setData(ROW_IS_ACTIVE_NUMBER_FOLDER_ROLE, is_active_number_folder);
                 row_item->setData(ROW_SHELF_ID_ROLE, qstring_from_ak_string(entry.id));
                 row_item->setData(ROW_SHELF_PARENT_ID_ROLE, parent_id);
                 row_item->setData(ROW_SHELF_SIBLING_INDEX_ROLE, static_cast<int>(i));
@@ -719,7 +728,6 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
                 auto url = qstring_from_ak_string(bookmark.url.serialize());
                 listed_urls.insert(url);
                 auto title = bookmark.title.has_value() && !bookmark.title->is_empty() ? qstring_from_ak_string(*bookmark.title) : url;
-                int number = shelf_numbers_by_id.get(entry.id).value_or(0);
 
                 auto effective_session = shelf_item_session(entry.id);
                 auto* row_item = new QListWidgetItem(favicon_for_bookmark(bookmark), title, m_shelf_rows);
@@ -729,6 +737,7 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
                 row_item->setData(ROW_TITLE_ROLE, title);
                 row_item->setData(ROW_DEPTH_ROLE, depth);
                 row_item->setData(ROW_NUMBER_ROLE, number);
+                row_item->setData(ROW_NUMBER_IS_SCOPED_ROLE, numbers_are_scoped && number > 0);
                 row_item->setData(ROW_SHELF_ID_ROLE, qstring_from_ak_string(entry.id));
                 row_item->setData(ROW_SHELF_PARENT_ID_ROLE, parent_id);
                 row_item->setData(ROW_SHELF_SIBLING_INDEX_ROLE, static_cast<int>(i));

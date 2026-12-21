@@ -1299,6 +1299,7 @@ void BlujayOverlay::open(Mode mode, Focus focus, BlujayTabTree::FolderMode new_t
         trail->hide();
     cancel_inline_edit();
     clear_pending_pasted_link();
+    reset_shelf_number_scope(false);
     m_mode = mode;
     m_pending_new_tab_mode = (mode == Mode::NewTab) ? new_tab_mode : BlujayTabTree::FolderMode::Default;
     m_active_pane = Pane::Desk;
@@ -1348,6 +1349,7 @@ void BlujayOverlay::start_editing(Mode mode, bool keep_address, BlujayTabTree::F
     }
     cancel_inline_edit();
     clear_pending_pasted_link();
+    reset_shelf_number_scope(false);
     m_mode = mode;
     m_pending_new_tab_mode = (mode == Mode::NewTab) ? new_tab_mode : BlujayTabTree::FolderMode::Default;
     m_is_editing = true;
@@ -1401,6 +1403,7 @@ void BlujayOverlay::did_focus_location()
     if (m_is_editing)
         return;
     cancel_inline_edit();
+    reset_shelf_number_scope(false);
     if (m_mode == Mode::Switcher) {
         m_mode = Mode::CurrentTab;
         update_navigation_buttons();
@@ -1548,6 +1551,17 @@ void BlujayOverlay::update_hint()
         hints.append({ tr("Tab"), tr("Desk ⇄ Shelf") });
         hints.append({ QStringLiteral("↑↓"), tr("Select") });
         hints.append({ tr("Esc"), tr("Commands") });
+    } else if (m_shelf_number_scope.is_active()) {
+        hints.append({ QStringLiteral("1–9"), tr("Open") });
+        if (m_shelf_number_scope.held_ctrl) {
+#if defined(AK_OS_MACOS)
+            hints.append({ tr("Release ⌘"), tr("Reset") });
+#else
+            hints.append({ tr("Release Ctrl"), tr("Reset") });
+#endif
+        } else {
+            hints.append({ tr("Esc"), tr("Reset") });
+        }
     } else if (m_active_pane == Pane::Shelf) {
         hints.append({ tr("Tab"), tr("Desk") });
         hints.append({ QStringLiteral("↵"), tr("Open") });
@@ -1585,6 +1599,7 @@ void BlujayOverlay::close()
         m_context_menu->close();
     cancel_inline_edit();
     clear_pending_pasted_link();
+    reset_shelf_number_scope(false);
     m_pending_new_tab_mode = BlujayTabTree::FolderMode::Default;
     m_autocomplete->cancel_pending_query();
     m_private_autocomplete->cancel_pending_query();
@@ -2808,15 +2823,31 @@ void BlujayOverlay::handle_item_clicked(Pane pane, QListWidgetItem& item, QPoint
     sync_location_to_selection();
 
     auto* delegate = pane == Pane::Desk ? m_desk_delegate : m_shelf_delegate;
+    auto release_folder_from_temp_expand = [&](QListWidgetItem const& target_item) {
+        if (!m_shelf_number_scope.is_active())
+            return;
+        if (static_cast<RowKind>(target_item.data(ROW_KIND_ROLE).toInt()) == RowKind::ShelfFolder) {
+            auto folder_id = ak_string_from_qstring(target_item.data(ROW_SHELF_ID_ROLE).toString());
+            m_shelf_number_scope.temporarily_expanded_folders.remove_all_matching([&](auto const& id) { return id == folder_id; });
+        }
+        reset_shelf_number_scope(false);
+    };
+
     if (OverlayRowDelegate::row_has_chevron(index)) {
         auto chevron_rect = delegate->chevron_rect_for(list->visualItemRect(&item), item.data(ROW_DEPTH_ROLE).toInt());
         if (chevron_rect.contains(click_pos)) {
+            release_folder_from_temp_expand(item);
             toggle_collapse_selected();
             return;
         }
     }
 
+    if (static_cast<RowKind>(item.data(ROW_KIND_ROLE).toInt()) == RowKind::ShelfFolder)
+        release_folder_from_temp_expand(item);
+
     activate_selected_row(QApplication::keyboardModifiers() & Qt::ControlModifier);
+    if (isVisible() && m_shelf_number_scope.is_active())
+        reset_shelf_number_scope(true);
 }
 
 void BlujayOverlay::handle_middle_click(Pane pane, QListWidgetItem& item)
@@ -2825,10 +2856,14 @@ void BlujayOverlay::handle_middle_click(Pane pane, QListWidgetItem& item)
     auto kind = static_cast<RowKind>(item.data(ROW_KIND_ROLE).toInt());
     if (kind == RowKind::OpenTab) {
         close_tab(tab_from_item(&item));
+        if (isVisible() && m_shelf_number_scope.is_active())
+            reset_shelf_number_scope(true);
         return;
     }
     list_for_pane(pane)->setCurrentItem(&item);
     activate_selected_row(true);
+    if (isVisible() && m_shelf_number_scope.is_active())
+        reset_shelf_number_scope(true);
 }
 
 void BlujayOverlay::rename_selected_item()
@@ -4605,44 +4640,145 @@ Vector<BlujayTabTree::DeskEntry> BlujayOverlay::ordered_desk_entries(bool includ
     return entries;
 }
 
-Vector<BookmarkItem const*> BlujayOverlay::numbered_shelf_bookmarks(Vector<BookmarkItem> const& items, HashTable<String> const& collapsed_folders)
+Vector<BookmarkItem const*> BlujayOverlay::numbered_shelf_items(Vector<BookmarkItem> const& items, Optional<String> const& active_folder_id)
 {
-    Vector<BookmarkItem const*> result;
-    result.ensure_capacity(9);
-    auto walk = [&](auto& self, Vector<BookmarkItem> const& nodes) -> void {
-        for (auto const& entry : nodes) {
-            if (result.size() >= 9)
-                return;
-            if (entry.is_folder()) {
-                if (!collapsed_folders.contains(entry.id))
-                    self(self, entry.folder().children);
-                continue;
+    Vector<BookmarkItem> const* sibling_items = &items;
+
+    if (active_folder_id.has_value()) {
+        auto find_folder = [&](auto& self, Vector<BookmarkItem> const& nodes) -> Vector<BookmarkItem> const* {
+            for (auto const& entry : nodes) {
+                if (!entry.is_folder())
+                    continue;
+                if (entry.id == *active_folder_id)
+                    return &entry.folder().children;
+                if (auto const* nested = self(self, entry.folder().children))
+                    return nested;
             }
-            result.append(&entry);
-        }
-    };
-    walk(walk, items);
+            return nullptr;
+        };
+        sibling_items = find_folder(find_folder, items);
+        if (!sibling_items)
+            return {};
+    }
+
+    Vector<BookmarkItem const*> result;
+    auto count = min<size_t>(sibling_items->size(), 9);
+    result.ensure_capacity(count);
+    for (size_t i = 0; i < count; ++i)
+        result.append(&(*sibling_items)[i]);
     return result;
 }
 
-BookmarkItem const* BlujayOverlay::find_numbered_shelf_bookmark(Vector<BookmarkItem> const& items, HashTable<String> const& collapsed_folders, int number)
+BookmarkItem const* BlujayOverlay::find_numbered_shelf_item(Vector<BookmarkItem> const& items, Optional<String> const& active_folder_id, int number)
 {
     if (number < 1 || number > 9)
         return nullptr;
-    auto numbered = numbered_shelf_bookmarks(items, collapsed_folders);
+    auto numbered = numbered_shelf_items(items, active_folder_id);
     return static_cast<size_t>(number) <= numbered.size() ? numbered[static_cast<size_t>(number - 1)] : nullptr;
 }
 
-void BlujayOverlay::activate_shelf_number(int number)
+bool BlujayOverlay::reset_shelf_number_scope_state(ShelfNumberScope& scope, HashTable<String>& collapsed_folders)
 {
-    auto const* target = find_numbered_shelf_bookmark(Application::bookmark_store().root_items(), m_collapsed_shelf_folders, number);
+    if (!scope.is_active() && scope.temporarily_expanded_folders.is_empty() && !scope.held_ctrl)
+        return false;
+    for (auto const& folder_id : scope.temporarily_expanded_folders)
+        collapsed_folders.set(folder_id);
+    scope.temporarily_expanded_folders.clear();
+    scope.active_folder_id.clear();
+    scope.held_ctrl = false;
+    return true;
+}
+
+BlujayOverlay::ShelfNumberActivation BlujayOverlay::step_shelf_number_scope(
+    ShelfNumberScope& scope,
+    Vector<BookmarkItem> const& root_items,
+    HashTable<String>& collapsed_folders,
+    int number,
+    bool with_ctrl,
+    bool expand_collapsed_folders)
+{
+    auto const* target = find_numbered_shelf_item(root_items, scope.active_folder_id, number);
     if (!target)
+        return {};
+
+    if (target->is_folder()) {
+        if (target->folder().children.is_empty())
+            return {};
+        if (expand_collapsed_folders && collapsed_folders.contains(target->id)) {
+            collapsed_folders.remove(target->id);
+            scope.temporarily_expanded_folders.append(target->id);
+        }
+        scope.active_folder_id = target->id;
+        scope.held_ctrl = with_ctrl;
+        return { ShelfNumberActivation::Kind::DrilledIntoFolder, target };
+    }
+
+    reset_shelf_number_scope_state(scope, collapsed_folders);
+    return { ShelfNumberActivation::Kind::OpenBookmark, target };
+}
+
+bool BlujayOverlay::reset_shelf_number_scope(bool rebuild)
+{
+    if (!reset_shelf_number_scope_state(m_shelf_number_scope, m_collapsed_shelf_folders))
+        return false;
+    if (rebuild && isVisible()) {
+        update_hint();
+        rebuild_rows_keeping_selection();
+    }
+    return true;
+}
+
+void BlujayOverlay::scroll_shelf_to_active_number_folder()
+{
+    if (!m_shelf_number_scope.is_active())
         return;
 
-    auto item_session = shelf_item_session(target->id);
+    auto active_id = qstring_from_ak_string(*m_shelf_number_scope.active_folder_id);
+    QListWidgetItem* folder_item = nullptr;
+    QListWidgetItem* last_numbered_item = nullptr;
+    for (int row = 0; row < m_shelf_rows->count(); ++row) {
+        auto* item = m_shelf_rows->item(row);
+        if (!folder_item && item->data(ROW_SHELF_ID_ROLE).toString() == active_id)
+            folder_item = item;
+        if (item->data(ROW_NUMBER_ROLE).toInt() > 0)
+            last_numbered_item = item;
+    }
+    if (last_numbered_item)
+        m_shelf_rows->scrollToItem(last_numbered_item, QAbstractItemView::EnsureVisible);
+    if (folder_item)
+        m_shelf_rows->scrollToItem(folder_item, QAbstractItemView::EnsureVisible);
+}
+
+void BlujayOverlay::activate_shelf_number(int number, bool with_ctrl)
+{
+    if (m_inline_edit_kind != InlineEditKind::None || m_mode == Mode::Switcher)
+        return;
+
+    bool expand_collapsed = isVisible() && !m_is_editing;
+    auto activation = step_shelf_number_scope(
+        m_shelf_number_scope,
+        Application::bookmark_store().root_items(),
+        m_collapsed_shelf_folders,
+        number,
+        with_ctrl,
+        expand_collapsed);
+    if (activation.kind == ShelfNumberActivation::Kind::NoOp)
+        return;
+
+    if (activation.kind == ShelfNumberActivation::Kind::DrilledIntoFolder) {
+        if (expand_collapsed) {
+            update_hint();
+            rebuild_rows_keeping_selection();
+            scroll_shelf_to_active_number_folder();
+        }
+        return;
+    }
+
+    auto item_session = shelf_item_session(activation.target->id);
+    auto url = activation.target->bookmark().url;
     m_pending_new_tab_mode = BlujayTabTree::FolderMode::Default;
     m_mode = Mode::CurrentTab;
-    open_shelf_url(target->bookmark().url, false, item_session);
+    open_shelf_url(url, false, item_session);
 }
 
 void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
@@ -4779,7 +4915,7 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
         activate_selected_row(ctrl);
         return;
     case BlujayCommand::GoToShelfItem:
-        activate_shelf_number(binding.argument);
+        activate_shelf_number(binding.argument, ctrl);
         return;
     case BlujayCommand::ToggleMute:
         toggle_mute_selected_tab();
@@ -4788,6 +4924,10 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
         open_page("about:shortcuts"sv);
         return;
     case BlujayCommand::Close:
+        if (m_shelf_number_scope.is_active()) {
+            reset_shelf_number_scope(true);
+            return;
+        }
         close();
         return;
     }
@@ -5023,6 +5163,8 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
 #if !defined(AK_OS_MACOS)
             cancel_ctrl_tap();
 #endif
+            if (m_shelf_number_scope.is_active())
+                reset_shelf_number_scope(isVisible());
             if (isVisible() && m_mode == Mode::Switcher)
                 close();
             return false;
@@ -5110,6 +5252,8 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
             event->accept();
             return true;
         }
+        if (m_shelf_number_scope.is_active() && widget != m_desk_rows->viewport() && widget != m_shelf_rows->viewport())
+            reset_shelf_number_scope(true);
     }
     if (!is_key_event)
         return false;
@@ -5118,10 +5262,13 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
     auto modifiers = key_event.modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
 
     if (type == QEvent::KeyRelease) {
+        if (key_event.key() == Qt::Key_Control) {
+            if (m_shelf_number_scope.held_ctrl)
+                reset_shelf_number_scope(isVisible());
 #if !defined(AK_OS_MACOS)
-        if (key_event.key() == Qt::Key_Control)
             return commit_switcher();
 #endif
+        }
         return false;
     }
 
@@ -5130,13 +5277,34 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
     auto is_overlay_target = widget == this || isAncestorOf(widget);
     auto is_command_key = isVisible() && !m_is_editing && !is_inline_editing && m_mode != Mode::Switcher;
     auto command = is_command_key ? blujay_binding_for(key_event) : Optional<BlujayBinding const&> {};
+    auto is_bare_modifier_key = [](int key) {
+        return key == Qt::Key_Control || key == Qt::Key_Shift || key == Qt::Key_Alt || key == Qt::Key_Meta;
+    };
+    auto is_shelf_number_digit = [](QKeyEvent const& ev) {
+        if (ev.key() < Qt::Key_1 || ev.key() > Qt::Key_9)
+            return false;
+        return (ev.modifiers() & (Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier)) == Qt::NoModifier;
+    };
+    auto is_active_shelf_number_key = is_shelf_number_digit(key_event)
+        && (is_command_key || (modifiers & Qt::ControlModifier) != 0);
 
     if (type == QEvent::ShortcutOverride) {
-        if (action.has_value() || command.has_value() || (isVisible() && !is_inline_editing && blujay_editing_command_for(key_event).has_value())) {
+        bool will_accept = action.has_value() || command.has_value() || (isVisible() && !is_inline_editing && blujay_editing_command_for(key_event).has_value());
+        if (m_shelf_number_scope.is_active() && !is_bare_modifier_key(key_event.key()) && !is_active_shelf_number_key && !will_accept)
+            reset_shelf_number_scope(isVisible());
+        if (will_accept) {
             event->accept();
             return true;
         }
         return false;
+    }
+
+    if (m_shelf_number_scope.is_active() && !is_bare_modifier_key(key_event.key()) && !is_active_shelf_number_key) {
+        if (is_command_key && command.has_value() && command->command == BlujayCommand::Close) {
+            reset_shelf_number_scope(true);
+            return true;
+        }
+        reset_shelf_number_scope(isVisible());
     }
 
     if (action.has_value()) {
@@ -5203,6 +5371,8 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
 
     if (is_command_key) {
         if (command.has_value()) {
+            if (command->command == BlujayCommand::GoToShelfItem && key_event.isAutoRepeat())
+                return true;
             run_command(*command, modifiers & Qt::ControlModifier);
             return true;
         }

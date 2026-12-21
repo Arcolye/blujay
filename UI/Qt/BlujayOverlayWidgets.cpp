@@ -1002,6 +1002,8 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     int const descendant_count = index.data(ROW_DESCENDANT_COUNT_ROLE).toInt();
     int const audio_state = index.data(ROW_AUDIO_ROLE).toInt();
     int const shortcut_number = index.data(ROW_NUMBER_ROLE).toInt();
+    bool const is_active_number_folder = index.data(ROW_IS_ACTIVE_NUMBER_FOLDER_ROLE).toBool();
+    bool const number_is_scoped = index.data(ROW_NUMBER_IS_SCOPED_ROLE).toBool();
     auto const row_kind = static_cast<BlujayOverlayRowKind>(index.data(ROW_KIND_ROLE).toInt());
     bool const has_chevron = row_has_chevron(index);
 
@@ -1015,13 +1017,14 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     if (m_left_gutter >= LEFT_NUMBER_GUTTER_PX && shortcut_number >= 1 && shortcut_number <= 9) {
         constexpr qreal cap_size = 21.0;
         QRectF cap_rect(option.rect.left() + 4.0, header_center_y - cap_size / 2.0 + 0.5, cap_size, cap_size);
-        auto cap_bg = is_selected
+        bool const accent_cap = is_selected || number_is_scoped;
+        auto cap_bg = accent_cap
             ? blujay_with_alpha(m_colors.accent, 0.22)
             : blujay_with_alpha(m_colors.text, m_colors.is_dark ? 0.07 : 0.05);
-        auto cap_border = is_selected
+        auto cap_border = accent_cap
             ? blujay_with_alpha(m_colors.accent, 0.65)
             : blujay_with_alpha(m_colors.text, 0.16);
-        auto cap_fg = is_selected ? m_colors.accent : m_colors.muted_text;
+        auto cap_fg = accent_cap ? m_colors.accent : m_colors.muted_text;
 
         QFont cap_font = option.font;
         cap_font.setPixelSize(11);
@@ -1071,6 +1074,10 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         painter.setPen(Qt::NoPen);
         painter.setBrush(blujay_with_alpha(m_colors.accent, m_colors.is_dark ? 0.11 : 0.09));
         painter.drawRoundedRect(pill, pill_radius, pill_radius);
+    } else if (is_active_number_folder) {
+        painter.setPen(QPen(blujay_with_alpha(m_colors.accent, 0.48), 1.0));
+        painter.setBrush(blujay_with_alpha(m_colors.accent, m_colors.is_dark ? 0.13 : 0.10));
+        painter.drawRoundedRect(pill.adjusted(0.5, 0.5, -0.5, -0.5), pill_radius, pill_radius);
     } else if ((row_kind == BlujayOverlayRowKind::OpenTab && is_collapsed && descendant_count > 0) || row_kind == BlujayOverlayRowKind::DeskFolder) {
         // Subtle folder card tint for Desk folders and collapsed parent tabs.
         painter.setPen(QPen(blujay_with_alpha(m_colors.guide, row_kind == BlujayOverlayRowKind::DeskFolder ? 0.28 : 0.22), 1.0));

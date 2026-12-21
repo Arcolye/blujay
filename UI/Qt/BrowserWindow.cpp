@@ -612,23 +612,18 @@ void BrowserWindow::initialize_application_actions()
     // Add all actions to the window itself. This allows shortcuts to activate when the system menu bar is not visible.
     application.add_global_application_actions(*this);
 
-    // On Linux, Alt+number is the conventional shortcut for selecting a tab (or Shelf item in Blujay).
-    Vector<Qt::KeyboardModifier, 2> tab_selection_modifiers { Qt::ControlModifier };
-#if !defined(AK_OS_MACOS) && !defined(AK_OS_WINDOWS)
-    tab_selection_modifiers.append(Qt::AltModifier);
-#endif
-
-    for (auto modifier : tab_selection_modifiers) {
-        for (int i = 0; i < 9; ++i) {
-            new QShortcut(QKeySequence(modifier | static_cast<Qt::Key>(Qt::Key_1 + i)), this, [this, i]() {
-                if (m_blujay_overlay) {
-                    m_blujay_overlay->activate_shelf_number(i + 1);
-                    return;
-                }
-                if (i < m_tabs_container->count())
-                    m_tabs_container->set_current_index(i);
-            });
-        }
+    // Blujay binds only Ctrl+1-9 (Cmd+1-9 on macOS) as Shelf number shortcuts, without auto-repeat so holding a digit
+    // never accidentally steps twice through nested Shelf folders.
+    for (int i = 0; i < 9; ++i) {
+        auto* shortcut = new QShortcut(QKeySequence(Qt::ControlModifier | static_cast<Qt::Key>(Qt::Key_1 + i)), this, [this, i]() {
+            if (m_blujay_overlay) {
+                m_blujay_overlay->activate_shelf_number(i + 1, true);
+                return;
+            }
+            if (i < m_tabs_container->count())
+                m_tabs_container->set_current_index(i);
+        });
+        shortcut->setAutoRepeat(false);
     }
 }
 

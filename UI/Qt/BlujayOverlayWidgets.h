@@ -84,6 +84,8 @@ inline constexpr int ROW_DESK_FOLDER_ID_ROLE = Qt::UserRole + 21;
 inline constexpr int ROW_IS_VERBATIM_SEARCH_ROLE = Qt::UserRole + 22;
 inline constexpr int ROW_SESSION_MODE_ROLE = Qt::UserRole + 23;
 inline constexpr int ROW_IN_OTHER_WINDOW_ROLE = Qt::UserRole + 24;
+inline constexpr int ROW_IS_ACTIVE_NUMBER_FOLDER_ROLE = Qt::UserRole + 25;
+inline constexpr int ROW_NUMBER_IS_SCOPED_ROLE = Qt::UserRole + 26;
 
 inline constexpr int AUDIO_STATE_NONE = 0;
 inline constexpr int AUDIO_STATE_PLAYING = 1;

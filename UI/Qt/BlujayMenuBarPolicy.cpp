@@ -36,17 +36,15 @@ struct SuppressedMenuItem {
 };
 
 // Specific menu actions / submenus hidden in Blujay.
-constexpr auto SUPPRESSED_MENU_ITEMS = Array<SuppressedMenuItem, 10> { {
-    { "View"sv, "Open Next Tab"sv },                           // Cycles per-window TabWidget index; Blujay uses Ctrl+Tab MRU switcher across shared Desk.
-    { "View"sv, "Open Previous Tab"sv },                       // Same as above.
-    { "View"sv, "Show Sidebar"sv },                            // Vertical tab sidebar is hidden in Blujay.
-    { "View"sv, "Hide Sidebar"sv },                            // Vertical tab sidebar is hidden in Blujay.
-    { "View"sv, "Move Focus Between Toolbar and Page"sv },     // Navigation toolbar is hidden in Blujay.
-    { "View"sv, "Show Menu Bar"sv },                           // System menu bar is never shown on Linux/Windows.
-    { "Debug"sv, "Show Tab Performance Monitor"sv },           // Renders inside Ladybird's hidden WindowToolbar.
-    { "Help"sv, "Send Feedback"sv },                           // Points at upstream Ladybird bug/webcompat/crash feedback flows.
-    { "Help"sv, "Check for Updates…"sv },                      // Disabled for Alpha until Blujay has its own update feed.
-    { "Help"sv, "Check for Updates..."sv },                    // ASCII ellipsis fallback.
+constexpr auto SUPPRESSED_MENU_ITEMS = Array<SuppressedMenuItem, 8> { {
+    { "View"sv, "Open Next Tab"sv },                       // Cycles per-window TabWidget index; Blujay uses Ctrl+Tab MRU switcher across shared Desk.
+    { "View"sv, "Open Previous Tab"sv },                   // Same as above.
+    { "View"sv, "Show Sidebar"sv },                        // Vertical tab sidebar is hidden in Blujay.
+    { "View"sv, "Hide Sidebar"sv },                        // Vertical tab sidebar is hidden in Blujay.
+    { "View"sv, "Move Focus Between Toolbar and Page"sv }, // Navigation toolbar is hidden in Blujay.
+    { "View"sv, "Show Menu Bar"sv },                       // System menu bar is never shown on Linux/Windows.
+    { "Debug"sv, "Show Tab Performance Monitor"sv },       // Renders inside Ladybird's hidden WindowToolbar.
+    { "Help"sv, "Send Feedback"sv },                       // Points at upstream Ladybird bug/webcompat/crash feedback flows.
 } };
 
 // Global window shortcuts suppressed in Blujay so hidden Ladybird chrome cannot be triggered via keyboard.

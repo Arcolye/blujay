@@ -45,16 +45,12 @@ chmod +x blujay-*-Linux-x86_64.AppImage
 
 ```bash
 flatpak install --user blujay-*-Linux-x86_64.flatpak
-flatpak run org.blujay.Blujay
+flatpak run com.blujaybrowser.Blujay
 ```
 
-### Arch Linux / Omarchy (AUR)
+### Arch Linux / Omarchy
 
-```bash
-yay -S blujay-bin
-```
-
-*(See [Meta/Packaging/aur/](Meta/Packaging/aur/) for the PKGBUILD.)*
+Use the AppImage above for now. An AUR package (`blujay-bin`) is planned; see [Meta/Packaging/aur/](Meta/Packaging/aur/).
 
 ### macOS (Apple Silicon)
 

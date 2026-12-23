@@ -80,8 +80,8 @@ done
 "$work_directory/linuxdeploy" --appdir "$appdir" \
     --deploy-deps-only "$appdir/usr/lib" --deploy-deps-only "$appdir/usr/libexec" \
     --executable "$appdir/usr/bin/Blujay" \
-    --desktop-file "$appdir/usr/share/applications/org.blujay.Blujay.desktop" \
-    --icon-file "$appdir/usr/share/icons/hicolor/scalable/apps/org.blujay.Blujay.svg"
+    --desktop-file "$appdir/usr/share/applications/com.blujaybrowser.Blujay.desktop" \
+    --icon-file "$appdir/usr/share/icons/hicolor/scalable/apps/com.blujaybrowser.Blujay.svg"
 
 for library in "${icu_data_libraries[@]}"; do
     cp -p "$work_directory/icu-data/$(basename "$library")" "$library"

@@ -1531,6 +1531,12 @@ void BrowserWindow::show_page_card(PageCardSlot slot, QString const& title, QStr
     reposition_page_cards();
 }
 
+void BrowserWindow::close_page_card(PageCardSlot slot)
+{
+    if (auto& card = m_page_cards[to_underlying(slot)])
+        card->deleteLater();
+}
+
 // The cards stack from the top of the page down, in the order of their slots.
 void BrowserWindow::reposition_page_cards()
 {

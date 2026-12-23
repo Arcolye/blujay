@@ -235,8 +235,10 @@ public:
     enum class PageCardSlot : u8 {
         RestoreSession,
         RebuildNeeded,
+        UpdateAvailable,
     };
     void show_page_card(PageCardSlot, QString const& title, QString const& text, Vector<PageCard::Button>);
+    void close_page_card(PageCardSlot);
     void reposition_page_cards();
 
     Tab* activate_tab_with_url(URL::URL const&, URL::ExcludeFragment);
@@ -432,7 +434,7 @@ private:
     };
     Optional<SidebarLayout> m_sidebar_layout;
     bool m_sidebar_expanded { true };
-    Array<QPointer<PageCard>, 2> m_page_cards;
+    Array<QPointer<PageCard>, 3> m_page_cards;
     QPointer<WebContentView> m_page_cards_view;
     Vector<QPointer<Tab>> m_background_tabs_from_current_tab;
     DevToolsBanner* m_devtools_banner { nullptr };

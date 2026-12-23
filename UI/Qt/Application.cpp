@@ -1243,8 +1243,8 @@ void Application::will_create_event_loop(Main::Arguments& arguments)
     new PNGMimeConverter;
 #endif
 #if defined(AK_OS_LINUX)
-    // Blujay: Match org.blujay.Blujay.desktop so Wayland, DefaultBrowserLinux, and desktop rules stay consistent and distinct from Ladybird.
-    QGuiApplication::setDesktopFileName(QStringLiteral("org.blujay.Blujay"));
+    // Blujay: Match com.blujaybrowser.Blujay.desktop so Wayland, DefaultBrowserLinux, and desktop rules stay consistent and distinct from Ladybird.
+    QGuiApplication::setDesktopFileName(QStringLiteral("com.blujaybrowser.Blujay"));
     Ladybird::clip_translucent_windows_that_cannot_blend();
 #endif
 #if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
@@ -1448,6 +1448,8 @@ void Application::present_window(BrowserWindow& window, WindowConfiguration cons
 
         if (m_openssl_mismatch_awaiting_window.has_value())
             show_openssl_mismatch_card(window);
+        if (m_update_offer_awaits_window)
+            show_update_popover(window);
     }
 }
 
@@ -2872,18 +2874,28 @@ void Application::display_update_check_result(WebView::UpdateCheckResult::Kind k
     };
 
     switch (kind) {
-    case WebView::UpdateCheckResult::Kind::UpToDate:
+    case WebView::UpdateCheckResult::Kind::UpToDate: {
         // An update that was offered earlier may have been withdrawn since.
         if (m_update_offer.has_value() && m_update_offer->kind == UpdateOffer::Kind::UpdateAvailable)
             set_update_offer({});
-        window_for_result().toolbar().show_update_check_result_popover(BROWSER_NAME " is up to date", qformatted("You're on {}, the newest version.", current_version), {});
+        Vector<PageCard::Button> buttons;
+        buttons.append({ "OK", PageCard::ButtonRole::Primary, {} });
+        window_for_result().show_page_card(BrowserWindow::PageCardSlot::UpdateAvailable, BROWSER_NAME " is up to date", qformatted("You're on {}, the newest version.", current_version), move(buttons));
         return;
-    case WebView::UpdateCheckResult::Kind::DevelopmentBuild:
-        window_for_result().toolbar().show_update_check_result_popover("This is a development build", "Development builds of " BROWSER_NAME " do not check for updates.", {});
+    }
+    case WebView::UpdateCheckResult::Kind::DevelopmentBuild: {
+        Vector<PageCard::Button> buttons;
+        buttons.append({ "OK", PageCard::ButtonRole::Primary, {} });
+        window_for_result().show_page_card(BrowserWindow::PageCardSlot::UpdateAvailable, "This is a development build", "Development builds of " BROWSER_NAME " do not check for updates.", move(buttons));
         return;
-    case WebView::UpdateCheckResult::Kind::Failed:
-        window_for_result().toolbar().show_update_check_result_popover(BROWSER_NAME " could not check for updates", "Check your internet connection, and try again.", MessagePopover::Action { "Try again", [] { HubConnection::the().async_check_for_updates(WebView::UpdateCheckTrigger::UserInitiated); } });
+    }
+    case WebView::UpdateCheckResult::Kind::Failed: {
+        Vector<PageCard::Button> buttons;
+        buttons.append({ "Try again", PageCard::ButtonRole::Secondary, [] { HubConnection::the().async_check_for_updates(WebView::UpdateCheckTrigger::UserInitiated); } });
+        buttons.append({ "OK", PageCard::ButtonRole::Primary, {} });
+        window_for_result().show_page_card(BrowserWindow::PageCardSlot::UpdateAvailable, BROWSER_NAME " could not check for updates", "Check your internet connection, and try again.", move(buttons));
         return;
+    }
     case WebView::UpdateCheckResult::Kind::UpdateAvailable:
         break;
     }
@@ -2901,9 +2913,11 @@ void Application::display_update_check_result(WebView::UpdateCheckResult::Kind k
 
     set_update_offer(UpdateOffer { .kind = UpdateOffer::Kind::UpdateAvailable, .version = *version, .release_notes = release_notes, .install_method = install_method, .is_debug = trigger == WebView::UpdateCheckTrigger::Debug });
 
-    // An automatic check does not open a window for its offer. Windows that open later show it on their update button.
-    if (trigger == WebView::UpdateCheckTrigger::Automatic && !active_window_if_any())
+    // An automatic check does not open a window for its offer. The next window that opens shows it.
+    if (trigger == WebView::UpdateCheckTrigger::Automatic && !active_window_if_any()) {
+        m_update_offer_awaits_window = true;
         return;
+    }
     show_update_popover(window_for_result());
 }
 #endif
@@ -2965,25 +2979,31 @@ Optional<QString> Application::update_button_label() const
 void Application::set_update_offer(Optional<UpdateOffer> offer)
 {
     m_update_offer = move(offer);
+    m_update_offer_awaits_window = false;
     auto label = update_button_label();
     for (auto* widget : QApplication::topLevelWidgets()) {
-        if (auto* window = as_if<BrowserWindow>(widget))
+        if (auto* window = as_if<BrowserWindow>(widget)) {
             window->toolbar().set_update_button_label(label);
+            window->close_page_card(BrowserWindow::PageCardSlot::UpdateAvailable);
+        }
     }
 }
 
 void Application::show_update_popover(BrowserWindow& window)
 {
+    m_update_offer_awaits_window = false;
     if (!m_update_offer.has_value())
         return;
-    auto& toolbar = window.toolbar();
 
     if (m_update_offer->kind == UpdateOffer::Kind::RestartAfterUpdate) {
         // A temporary profile is gone once Ladybird quits, and its windows and tabs with it. A session that could not be
         // saved, as when its database would not open, is gone as well.
         auto reopens = !m_profile_is_temporary && m_session_store && m_session_store->is_persistent();
         auto text = reopens ? "Restart " BROWSER_NAME " to use the new version. Your windows and tabs will reopen, except private ones."_string : "Restart " BROWSER_NAME " to use the new version."_string;
-        toolbar.show_update_popover(BROWSER_NAME " was updated", qstring_from_ak_string(text), {}, MessagePopover::Action { "Not now", {} }, { "Restart", [] { Application::the().restart(); } });
+        Vector<PageCard::Button> buttons;
+        buttons.append({ "Not now", PageCard::ButtonRole::Secondary, {} });
+        buttons.append({ "Restart", PageCard::ButtonRole::Primary, [] { Application::the().restart(); } });
+        window.show_page_card(BrowserWindow::PageCardSlot::UpdateAvailable, BROWSER_NAME " was updated", qstring_from_ak_string(text), move(buttons));
         return;
     }
 
@@ -3027,7 +3047,15 @@ void Application::show_update_popover(BrowserWindow& window)
                    } };
     }
 #    endif
-    toolbar.show_update_popover(qformatted(BROWSER_NAME " {} is available", offer.version), text, move(release_notes), move(skip), move(primary));
+
+    // Blujay hides the toolbar, and with it the update button that would bring back a popover that a click elsewhere, or
+    // the compositor, closed. A card stays over the page until the user answers it. The page that Download opens has the
+    // release notes.
+    Vector<PageCard::Button> buttons;
+    buttons.append({ skip.label, PageCard::ButtonRole::Secondary, move(skip.on_click) });
+    buttons.append({ "Not now", PageCard::ButtonRole::Secondary, {} });
+    buttons.append({ primary.label, PageCard::ButtonRole::Primary, move(primary.on_click) });
+    window.show_page_card(BrowserWindow::PageCardSlot::UpdateAvailable, qformatted(BROWSER_NAME " {} is available", offer.version), text, move(buttons));
 #endif
 }
 

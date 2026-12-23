@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Copyright 2025-present, the Ladybird developers. -->
 <component type="desktop-application">
-  <id>org.blujay.Blujay</id>
+  <id>com.blujaybrowser.Blujay</id>
 
   <name>Blujay</name>
   <summary>Content-forward, keyboard-friendly web browser</summary>
@@ -33,7 +33,7 @@
     <mediatype>x-scheme-handler/https</mediatype>
   </provides>
 
-  <launchable type="desktop-id">org.blujay.Blujay.desktop</launchable>
+  <launchable type="desktop-id">com.blujaybrowser.Blujay.desktop</launchable>
   <releases>
     <release version="@METAINFO_RELEASE_VERSION@" type="@METAINFO_RELEASE_TYPE@" date="@DATE@">
       <description>

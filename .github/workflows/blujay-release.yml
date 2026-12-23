@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version without leading v (e.g. 0.1.0-alpha.1)'
+        description: 'Plain numeric release version without leading v or suffix (e.g. 0.1.0); stage comes from LADYBIRD_RELEASE_STAGE'
         required: true
         type: string
       ref:
@@ -37,14 +37,16 @@ jobs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       commit: ${{ steps.meta.outputs.commit }}
       short-commit: ${{ steps.meta.outputs.short-commit }}
+      release-stage: ${{ steps.meta.outputs.release-stage }}
+      minimum-macos-version: ${{ steps.meta.outputs.minimum-macos-version }}
 
     steps:
       - name: Validate version
         env:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          if [[ ! "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
-            echo "Version '$RELEASE_VERSION' should look like 0.1.0-alpha.1 (without a leading 'v')." >&2
+          if [[ ! "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Version '$RELEASE_VERSION' must be plain dotted numbers like 0.1.0 (without a leading 'v' or '-alpha' suffix; release stage is controlled by LADYBIRD_RELEASE_STAGE)." >&2
             exit 1
           fi
 
@@ -52,12 +54,16 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      - name: Record commit metadata
+      - name: Record commit and release stage metadata
         id: meta
         run: |
           commit="$(git rev-parse HEAD)"
+          stage="$(sed -n 's/^set(LADYBIRD_RELEASE_STAGE "\(.*\)")/\1/p' Meta/CMake/cmake_options.cmake)"
           echo "commit=${commit}" >> "$GITHUB_OUTPUT"
           echo "short-commit=${commit:0:10}" >> "$GITHUB_OUTPUT"
+          echo "release-stage=${stage}" >> "$GITHUB_OUTPUT"
+          minimum_macos_version="$(sed -n 's/^ *set(CMAKE_OSX_DEPLOYMENT_TARGET \([0-9.]*\))/\1/p' CMakeLists.txt)"
+          echo "minimum-macos-version=${minimum_macos_version:?}" >> "$GITHUB_OUTPUT"
 
       - name: Package source archive
         env:
@@ -81,7 +87,7 @@ jobs:
     name: Linux AppImage (x86_64)
     needs: Source
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 350
     env:
       LADYBIRD_SOURCE_DIR: ${{ github.workspace }}
 
@@ -110,6 +116,11 @@ jobs:
 
       - name: Install Linux build dependencies
         run: |
+          # The runner image makes its own Clang the default, at the same priority that the script gives the version we
+          # build with. Ties keep the older one, which the script then rejects.
+          for tool in clang clang++; do
+            sudo update-alternatives --remove-all "$tool" || true
+          done
           sudo -E ./Meta/Docker/ci/install-build-dependencies.sh
           sudo chown -R "$(id -u):$(id -g)" /opt/rustup /opt/cargo
 
@@ -120,7 +131,8 @@ jobs:
           echo "pythonLocation=$(dirname "${python_bin}")" >> "$GITHUB_ENV"
 
       - name: Restore vcpkg and cargo caches
-        uses: actions/cache@v6.1.0
+        id: dep-cache
+        uses: actions/cache/restore@v6.1.0
         with:
           path: |
             Build/caches/vcpkg-binary-cache
@@ -146,9 +158,21 @@ jobs:
             -DPython3_EXECUTABLE="${pythonLocation}/bin/python" \
             -DLADYBIRD_BASELINE_CPU_TARGET=ON \
             -DLADYBIRD_BUILD_QT=ON \
+            -DLADYBIRD_ENABLE_UPDATE_CHECK=ON \
             -DLAGOM_LINK_POOL_SIZE=1 \
             -DBUILD_TESTING=OFF \
             "-DLADYBIRD_VERSION=${RELEASE_VERSION}"
+
+      # Persist vcpkg (including Qt) and cargo caches right after configure so even a timeout during the main build
+      # doesn't lose the hours spent compiling dependencies.
+      - name: Save vcpkg and cargo caches
+        if: ${{ steps.dep-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            Build/caches/vcpkg-binary-cache
+            /opt/cargo/registry
+          key: ${{ steps.dep-cache.outputs.cache-primary-key }}
 
       - name: Build Blujay
         run: cmake --build Build
@@ -179,7 +203,7 @@ jobs:
     name: macOS DMG (arm64)
     needs: Source
     runs-on: macos-26
-    timeout-minutes: 240
+    timeout-minutes: 350
     env:
       LADYBIRD_SOURCE_DIR: ${{ github.workspace }}
 
@@ -235,7 +259,8 @@ jobs:
           rustc --version
 
       - name: Restore vcpkg and cargo caches
-        uses: actions/cache@v6.1.0
+        id: dep-cache
+        uses: actions/cache/restore@v6.1.0
         with:
           path: |
             Build/caches/vcpkg-binary-cache
@@ -249,6 +274,8 @@ jobs:
           cargo fetch --locked --manifest-path Cargo.toml
           ./Meta/ladybird.py vcpkg --preset Distribution
 
+      # Every executable links the engine statically, so LTO would optimize it again for each of them, on a runner with
+      # 7 GB of memory.
       - name: Configure Distribution build
         env:
           RELEASE_VERSION: ${{ inputs.version }}
@@ -262,8 +289,20 @@ jobs:
             -DPython3_EXECUTABLE="${pythonLocation}/bin/python" \
             -DLADYBIRD_BASELINE_CPU_TARGET=ON \
             -DLAGOM_LINK_POOL_SIZE=1 \
+            -DLADYBIRD_ENABLE_LTO=OFF \
+            -DLADYBIRD_ENABLE_UPDATE_CHECK=ON \
+            -DLADYBIRD_ENABLE_SPARKLE=OFF \
             -DBUILD_TESTING=OFF \
             "-DLADYBIRD_VERSION=${RELEASE_VERSION}"
+
+      - name: Save vcpkg and cargo caches
+        if: ${{ steps.dep-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            Build/caches/vcpkg-binary-cache
+            ~/.cargo/registry
+          key: ${{ steps.dep-cache.outputs.cache-primary-key }}
 
       - name: Build Blujay
         run: cmake --build Build
@@ -330,7 +369,7 @@ jobs:
     if: ${{ inputs.build_flatpak }}
     needs: Source
     runs-on: ubuntu-24.04
-    timeout-minutes: 330
+    timeout-minutes: 350
 
     steps:
       - name: Free runner disk space
@@ -363,7 +402,7 @@ jobs:
           import json
           import os
 
-          path = "Meta/CMake/flatpak/org.blujay.Blujay.json"
+          path = "Meta/CMake/flatpak/com.blujaybrowser.Blujay.json"
           with open(path) as file:
               manifest = json.load(file)
           ladybird = next(module for module in manifest["modules"] if module["name"] == "Ladybird")
@@ -395,16 +434,16 @@ jobs:
                 --install-deps-from=flathub \
                 --disable-rofiles-fuse \
                 flatpak-build \
-                Meta/CMake/flatpak/org.blujay.Blujay.json
+                Meta/CMake/flatpak/com.blujaybrowser.Blujay.json
 
               flatpak build-bundle \
                 flatpak-repo \
                 "packages/blujay-${RELEASE_VERSION}-Linux-x86_64.flatpak" \
-                org.blujay.Blujay \
+                com.blujaybrowser.Blujay \
                 --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
 
               python3 Meta/generate-licenses.py \
-                --flatpak-manifest Meta/CMake/flatpak/org.blujay.Blujay.json \
+                --flatpak-manifest Meta/CMake/flatpak/com.blujaybrowser.Blujay.json \
                 --third-party-sources "packages/blujay-${RELEASE_VERSION}-Flatpak-x86_64-third-party-sources.tar"
             '
 
@@ -438,6 +477,42 @@ jobs:
           path: release-artifacts
           merge-multiple: true
 
+      # The update check of the AppImage and the macOS app reads this from https://blujaybrowser.com/releases.json. Upload it
+      # there once the release is published, as its links do not work before. It leaves out the Flatpak, which is built
+      # without the update check.
+      - name: Generate releases.json
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          MINIMUM_MACOS_VERSION: ${{ needs.Source.outputs.minimum-macos-version }}
+        run: |
+          python3 - <<'SCRIPT'
+          import datetime
+          import json
+          import os
+          import pathlib
+
+          version = os.environ["RELEASE_VERSION"]
+          directory = pathlib.Path("release-artifacts")
+          downloads = [
+              {"platform": "Linux", "architecture": "x86_64", "name": f"blujay-{version}-Linux-x86_64.AppImage"},
+              {
+                  "platform": "macOS",
+                  "architecture": "arm64",
+                  "name": f"blujay-{version}-macOS-arm64.dmg",
+                  "minimum_macos_version": os.environ["MINIMUM_MACOS_VERSION"],
+              },
+          ]
+          release = {
+              "version": version,
+              "published": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "release_notes": f"https://github.com/Arcolye/blujay/releases/tag/v{version}",
+              "downloads": [download for download in downloads if (directory / download["name"]).is_file()],
+          }
+          text = json.dumps({"format": 1, "releases": [release]}, indent=2) + "\n"
+          (directory / "releases.json").write_text(text)
+          print(text)
+          SCRIPT
+
       - name: Generate SHA256SUMS
         run: |
           cd release-artifacts
@@ -448,6 +523,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_STAGE: ${{ needs.Source.outputs.release-stage }}
           RELEASE_COMMIT: ${{ needs.Source.outputs.commit }}
           PRERELEASE: ${{ inputs.prerelease }}
           APPIMAGE_STATUS: ${{ needs.Build-Linux-AppImage.result }}
@@ -455,9 +531,14 @@ jobs:
           FLATPAK_STATUS: ${{ needs.Build-Linux-Flatpak.result }}
         run: |
           tag="v${RELEASE_VERSION}"
+          title="Blujay ${RELEASE_VERSION}"
+          if [[ -n "$RELEASE_STAGE" ]]; then
+            title="Blujay ${RELEASE_STAGE} ${RELEASE_VERSION}"
+          fi
+
           notes_file="$(mktemp)"
           cat > "$notes_file" <<EOF
-          # Blujay ${RELEASE_VERSION}
+          # ${title}
 
           > **Alpha software:** Blujay is built on the [Ladybird](https://ladybird.org) alpha web engine. Expect rough edges and occasional crashes—please report issues at <https://github.com/Arcolye/blujay/issues>.
 
@@ -472,7 +553,7 @@ jobs:
           ### Linux (Flatpak, x86_64)
           \`\`\`bash
           flatpak install --user blujay-${RELEASE_VERSION}-Linux-x86_64.flatpak
-          flatpak run org.blujay.Blujay
+          flatpak run com.blujaybrowser.Blujay
           \`\`\`
 
           ### macOS (Apple Silicon)
@@ -496,7 +577,7 @@ jobs:
             release create "$tag"
             --draft
             --target "$RELEASE_COMMIT"
-            --title "Blujay ${RELEASE_VERSION}"
+            --title "$title"
             --notes-file "$notes_file"
           )
           if [[ "$PRERELEASE" == "true" ]]; then

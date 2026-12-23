@@ -20,9 +20,6 @@ export const BLUJAY_HIDDEN_CONTROL_IDS = [
     "window-decorations-group",
     "show-bookmarks-bar",
 
-    // Privacy & security: Update checks disabled for Alpha until Blujay has its own update feed
-    "update-checks",
-
     // Feedback: toolbar button (whole Feedback tab is also hidden below)
     "show-feedback-button-group",
 ];

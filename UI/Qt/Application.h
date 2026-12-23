@@ -535,6 +535,7 @@ private:
     };
     void set_update_offer(Optional<UpdateOffer>);
     Optional<UpdateOffer> m_update_offer;
+    bool m_update_offer_awaits_window { false };
     bool m_profile_is_temporary { false };
     RestartCommand m_restart_command;
 

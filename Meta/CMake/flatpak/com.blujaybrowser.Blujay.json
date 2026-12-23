@@ -1,5 +1,5 @@
 {
-  "app-id": "org.blujay.Blujay",
+  "app-id": "com.blujaybrowser.Blujay",
   "runtime": "org.kde.Platform",
   "runtime-version": "6.11",
   "sdk": "org.kde.Sdk",

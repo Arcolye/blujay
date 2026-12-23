@@ -190,10 +190,11 @@ TEST_CASE(blujay_menu_bar_policy_hides_irrelevant_items_and_passes_future_items_
     EXPECT(!debug_labels.contains_slow(QStringLiteral("Show Tab Performance Monitor")));
     expect_no_orphaned_separators(*debug_menu);
 
-    // Help menu removes Send Feedback and Check for Updates…, leaving About Blujay with no leading separator.
+    // Help menu removes Send Feedback, leaving About Blujay and Check for Updates… with no leading separator.
     auto help_labels = action_labels(*help_menu);
-    EXPECT_EQ(help_labels.size(), 1u);
+    EXPECT_EQ(help_labels.size(), 2u);
     EXPECT(help_labels[0] == QStringLiteral("About Blujay"));
+    EXPECT(help_labels[1] == QStringLiteral("Check for Updates…"));
     expect_no_orphaned_separators(*help_menu);
 }
 

@@ -71,7 +71,7 @@ FreedesktopNotifyArguments build_notify_arguments(PlatformNotification const& no
     FreedesktopNotifyArguments arguments;
     arguments.app_name = "Blujay"_string;
     arguments.replaces_id = replaces_daemon_id;
-    arguments.app_icon = "org.blujay.Blujay"_string;
+    arguments.app_icon = "com.blujaybrowser.Blujay"_string;
     auto title = platform_text(notification.data.title);
     auto body = platform_text(notification.data.body);
 
@@ -101,7 +101,7 @@ FreedesktopNotifyArguments build_notify_arguments(PlatformNotification const& no
     bool quiet_replacement = notification.replaces.has_value() && !notification.data.renotify;
     if (notification.data.silent == true || quiet_replacement)
         arguments.hints.append({ "suppress-sound"_string, true });
-    arguments.hints.append({ "desktop-entry"_string, "org.blujay.Blujay"_string });
+    arguments.hints.append({ "desktop-entry"_string, "com.blujaybrowser.Blujay"_string });
     if (notification.icon && notification.icon->width() <= icon_maximum_side && notification.icon->height() <= icon_maximum_side)
         arguments.hints.append({ "image-data"_string, image_data_for(*notification.icon) });
 

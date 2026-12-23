@@ -374,29 +374,29 @@ if (ENABLE_INSTALL_FREEDESKTOP_FILES OR LINUX)
         set(METAINFO_RELEASE_TYPE "development")
         set(METAINFO_RELEASE_DESCRIPTION "${LADYBIRD_RELEASE_STAGE} release.")
     endif()
-    configure_file("${FREEDESKTOP_RESOURCE_DIR}/org.blujay.Blujay.metainfo.xml.in" "${CMAKE_CURRENT_BINARY_DIR}/org.blujay.Blujay.metainfo.xml" @ONLY)
+    configure_file("${FREEDESKTOP_RESOURCE_DIR}/com.blujaybrowser.Blujay.metainfo.xml.in" "${CMAKE_CURRENT_BINARY_DIR}/com.blujaybrowser.Blujay.metainfo.xml" @ONLY)
 endif()
 
 # The archives and Linux packages leave these out: an archive can be unpacked anywhere, and the Linux packages carry
 # copies in /usr that point at the installed command.
 if (ENABLE_INSTALL_FREEDESKTOP_FILES)
     install(FILES
-        "${FREEDESKTOP_RESOURCE_DIR}/org.blujay.Blujay.svg"
+        "${FREEDESKTOP_RESOURCE_DIR}/com.blujaybrowser.Blujay.svg"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
         COMPONENT ladybird_Freedesktop
     )
     install(FILES
-        "${FREEDESKTOP_RESOURCE_DIR}/org.blujay.Blujay.desktop"
+        "${FREEDESKTOP_RESOURCE_DIR}/com.blujaybrowser.Blujay.desktop"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/applications"
         COMPONENT ladybird_Freedesktop
     )
     install(FILES
-        "${FREEDESKTOP_RESOURCE_DIR}/org.blujay.Blujay.service"
+        "${FREEDESKTOP_RESOURCE_DIR}/com.blujaybrowser.Blujay.service"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/dbus-1/services"
         COMPONENT ladybird_Freedesktop
     )
     install(FILES
-        "${CMAKE_CURRENT_BINARY_DIR}/org.blujay.Blujay.metainfo.xml"
+        "${CMAKE_CURRENT_BINARY_DIR}/com.blujaybrowser.Blujay.metainfo.xml"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/metainfo"
         COMPONENT ladybird_Freedesktop
     )
@@ -407,7 +407,7 @@ endif()
 if (LINUX)
     set(system_integration_dir "${CMAKE_CURRENT_BINARY_DIR}/system_integration")
     set(packaged_ladybird "${LADYBIRD_PACKAGE_INSTALL_PREFIX}/bin/Blujay")
-    foreach (file IN ITEMS org.blujay.Blujay.desktop org.blujay.Blujay.service)
+    foreach (file IN ITEMS com.blujaybrowser.Blujay.desktop com.blujaybrowser.Blujay.service)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FREEDESKTOP_RESOURCE_DIR}/${file}")
         file(READ "${FREEDESKTOP_RESOURCE_DIR}/${file}" contents)
         string(REGEX REPLACE "Exec=Blujay( |\n|$)" "Exec=${packaged_ladybird}\\1" contents "${contents}")
@@ -421,22 +421,22 @@ if (LINUX)
         COMPONENT ladybird_SystemIntegration
         EXCLUDE_FROM_ALL
     )
-    install(FILES "${system_integration_dir}/org.blujay.Blujay.desktop"
+    install(FILES "${system_integration_dir}/com.blujaybrowser.Blujay.desktop"
         DESTINATION /usr/share/applications
         COMPONENT ladybird_SystemIntegration
         EXCLUDE_FROM_ALL
     )
-    install(FILES "${system_integration_dir}/org.blujay.Blujay.service"
+    install(FILES "${system_integration_dir}/com.blujaybrowser.Blujay.service"
         DESTINATION /usr/share/dbus-1/services
         COMPONENT ladybird_SystemIntegration
         EXCLUDE_FROM_ALL
     )
-    install(FILES "${FREEDESKTOP_RESOURCE_DIR}/org.blujay.Blujay.svg"
+    install(FILES "${FREEDESKTOP_RESOURCE_DIR}/com.blujaybrowser.Blujay.svg"
         DESTINATION /usr/share/icons/hicolor/scalable/apps
         COMPONENT ladybird_SystemIntegration
         EXCLUDE_FROM_ALL
     )
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/org.blujay.Blujay.metainfo.xml"
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/com.blujaybrowser.Blujay.metainfo.xml"
         DESTINATION /usr/share/metainfo
         COMPONENT ladybird_SystemIntegration
         EXCLUDE_FROM_ALL

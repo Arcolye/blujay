@@ -22,7 +22,7 @@
 
 namespace Ladybird {
 
-static constexpr auto default_ladybird_desktop_id = "org.blujay.Blujay.desktop"sv;
+static constexpr auto default_ladybird_desktop_id = "com.blujaybrowser.Blujay.desktop"sv;
 static Core::EventLoop* s_main_thread_event_loop;
 
 struct LadybirdAppLaunchContext {

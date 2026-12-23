@@ -67,7 +67,7 @@ static ErrorOr<CPUProfiler> launch_cpu_profiler(StringView server_name, pid_t pi
 {
 #if defined(AK_OS_MACOS)
     auto output = configured_output.value_or(ByteString::formatted("Blujay-{}-{}.trace", server_name, pid));
-    auto notification_name = ByteString::formatted("org.blujay.cpu-profiler-ready.{}.{}", Core::System::getpid(), pid);
+    auto notification_name = ByteString::formatted("com.blujaybrowser.cpu-profiler-ready.{}.{}", Core::System::getpid(), pid);
 
     int notification_token = 0;
     if (notify_register_check(notification_name.characters(), &notification_token) != NOTIFY_STATUS_OK)

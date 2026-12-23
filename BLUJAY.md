@@ -264,8 +264,8 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 
 ### 2.14 Branding, Default Settings & Persistence Files
 - **Identity & Packaging:**
-  - Application name, window titles, user-facing copy, desktop/Flatpak/AppImage/macOS bundle IDs, and runtime/profile paths are branded **Blujay** (`org.blujay.Blujay.*`, `UI/Info.plist`, `UI/CMakeLists.txt`, `Meta/ladybird.py`, `Libraries/LibWebView/Profile.cpp`, `Libraries/LibCore/StandardPaths.cpp`).
-  - Pure vector logo `blujay.svg` / `Base/res/ladybird/blujay.svg`, freedesktop SVG icon `Meta/CMake/freedesktop/org.blujay.Blujay.svg`, macOS AppIcon SVGs & rendered PNG iconset, and centered Blujay logo with `"Tap Ctrl / Right Click"` (or `⌘` on macOS) instructions on `about:newtab` (`Base/res/ladybird/about-pages/newtab.html`).
+  - Application name, window titles, user-facing copy, desktop/Flatpak/AppImage/macOS bundle IDs, and runtime/profile paths are branded **Blujay** (`com.blujaybrowser.Blujay.*`, `UI/Info.plist`, `UI/CMakeLists.txt`, `Meta/ladybird.py`, `Libraries/LibWebView/Profile.cpp`, `Libraries/LibCore/StandardPaths.cpp`).
+  - Pure vector logo `blujay.svg` / `Base/res/ladybird/blujay.svg`, freedesktop SVG icon `Meta/CMake/freedesktop/com.blujaybrowser.Blujay.svg`, macOS AppIcon SVGs & rendered PNG iconset, and centered Blujay logo with `"Tap Ctrl / Right Click"` (or `⌘` on macOS) instructions on `about:newtab` (`Base/res/ladybird/about-pages/newtab.html`).
 - **Onboarding:**
   - Skips Ladybird's `about:welcome` customization wizard on first run (`Libraries/LibWebView/Application.cpp`), opening `about:newtab` directly (or any requested CLI URLs).
   - Leaves the first-run New Tab page unobstructed (`UI/Qt/Application.cpp` skips auto-focusing the location editor while `!first_run_complete()`) so the user sees `"Tap Ctrl / Right Click"`, and marks `first_run_complete` on first `BlujayOverlay::open()`.
@@ -312,7 +312,7 @@ To keep `about:settings` and the menu bar clean without deleting upstream HTML/J
   - Top-level menus: `Bookmarks` (replaced by Shelf; Ladybird's Bookmarks menu bypasses Isolated/Private session metadata).
   - `View`: `Open Next Tab`, `Open Previous Tab` (per-window index cycling; Blujay uses `Ctrl+Tab` MRU switcher directly), `Show Sidebar` / `Hide Sidebar`, `Move Focus Between Toolbar and Page` (`F6`), `Show Menu Bar`.
   - `Debug`: `Show Tab Performance Monitor` (renders inside hidden `WindowToolbar`).
-  - `Help`: `Send Feedback` submenu, `Check for Updates…`.
+  - `Help`: `Send Feedback` submenu.
   - Global shortcuts: `Show Bookmarks Bar` (`Ctrl+Shift+B`), `Show Sidebar`, `Move Focus Between Toolbar and Page` (`F6`), `Open Next Tab`, `Open Previous Tab`, `Show Menu Bar`.
   - Window context menu: `Tab Layout` submenu.
 - **`about:settings` capability flags & deny-list (`Base/res/ladybird/about-pages/settings/blujay.js`, `UI/Qt/Application.h`, `Libraries/LibWebView/WebUI/SettingsUI.cpp`):**
@@ -320,7 +320,6 @@ To keep `about:settings` and the menu bar clean without deleting upstream HTML/J
   - `SettingsUI::should_show_config_variable()` hides `ShowFeedbackButton` and `UpdateCheckInterval`.
   - `Base/res/ladybird/about-pages/settings/blujay.js` hides irrelevant rows with `.blujay-hidden` (`display: none !important`, excluded from `settings.html` search and tab-key navigation, while keeping elements in the DOM so upstream `*.js` modules stay untouched):
     - **Appearance:** `tab-layout-group`, `horizontal-tab-min-width-preset`, `vertical-tabs-expand-on-hover`, `vertical-tabs-position`, `show-all-tabs-button`, `show-home-button`, `show-sidebar-button-group`, `show-menu-bar-group`, `window-decorations-group`, `show-bookmarks-bar`.
-    - **Privacy and security:** `update-checks` (disabled for Alpha until Blujay has its own update feed).
     - **Feedback:** entire `feedback` tab (`#tab-button-feedback` + `#tab-feedback`, including `show-feedback-button-group` and crash reports) hidden for Alpha; deep-linking `#feedback` falls back to Appearance.
   - `Tests/UI/Qt/TestBlujaySettingsAndMenus.cpp` verifies both the menu policy (including fail-open passthrough of new upstream menus/actions) and that every ID in `blujay.js` still exists in `settings.html` so upstream renames surface immediately on merge.
 
@@ -368,7 +367,7 @@ Most of Blujay lives in self-contained `UI/Qt/Blujay*` files, keeping upstream d
 - **Draft badge (`had_user_edits`):** Removed (`113261f5dcf`) because it never reliably cleared after form submission.
 - **DevTools integration:** Watch upstream Ladybird for matured, first-class DevTools support. Once it's worth linking directly from Blujay, expose it via an overlay shortcut (candidate key: `` ` `` backtick).
 - **About / Version page, Report a Bug, and View Page Source:** Not surfaced in Blujay's UI for Alpha (and Ladybird's upstream `Report a Bug…` points to Ladybird's GitHub repo), but keep on the radar for future Blujay-native surfacing.
-- **Update checks:** Disabled for Alpha (hidden in `about:settings` and menu bar) until Blujay has its own update feed and release mechanism.
+- **Update checks:** Off by default (`LADYBIRD_ENABLE_UPDATE_CHECK`), and turned on by the AppImage and macOS release builds. They read `https://blujaybrowser.com/releases.json`, which the release workflow generates and which has to be uploaded once the release is published. The notice is a `PageCard` rather than the upstream toolbar popover, since the toolbar is hidden, and links to the download on GitHub; Sparkle is off, so nothing installs itself.
 
 ### 3.4 Post-Merge Verification Checklist
 After merging upstream Ladybird, build and run:

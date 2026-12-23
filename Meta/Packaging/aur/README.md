@@ -1,6 +1,6 @@
 # Publishing `blujay-bin` to the AUR
 
-Once a Blujay release (for example `v0.1.0-alpha.1`) is published on GitHub Releases:
+Once a Blujay release (for example `v0.1.0`) is published on GitHub Releases:
 
 1. Create an AUR account at <https://aur.archlinux.org> and add your SSH public key.
 2. Clone the empty AUR package repo (this registers `blujay-bin` on first push):
@@ -8,7 +8,7 @@ Once a Blujay release (for example `v0.1.0-alpha.1`) is published on GitHub Rele
    git clone ssh://aur@aur.archlinux.org/blujay-bin.git
    cd blujay-bin
    ```
-3. Copy `PKGBUILD` from this directory, update `_upstream_ver` and `pkgver` if needed, then update checksums and `.SRCINFO`:
+3. Copy `PKGBUILD` from this directory, update `pkgver` if needed, then replace the placeholder checksums with real SHA-256 hashes and generate `.SRCINFO`:
    ```bash
    cp /path/to/blujay/Meta/Packaging/aur/PKGBUILD .
    updpkgsums
@@ -21,6 +21,6 @@ Once a Blujay release (for example `v0.1.0-alpha.1`) is published on GitHub Rele
 5. Commit and push to the AUR:
    ```bash
    git add PKGBUILD .SRCINFO
-   git commit -m "Release 0.1.0-alpha.1"
+   git commit -m "Release 0.1.0"
    git push -u origin master
    ```

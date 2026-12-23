@@ -57,17 +57,17 @@ set(LADYBIRD_VERSION "" CACHE STRING "Version of a release, such as 2026.46.0")
 set(LADYBIRD_BROWSER_VERSION "${PROJECT_VERSION}")
 
 # Development builds have a bundle identifier of their own, so that macOS does not take them for copies of the release.
-set(LADYBIRD_BUNDLE_IDENTIFIER "org.ladybird.Ladybird.Development")
+set(LADYBIRD_BUNDLE_IDENTIFIER "org.blujay.Blujay.Development")
 if (NOT LADYBIRD_VERSION STREQUAL "")
     set(LADYBIRD_BROWSER_VERSION "${LADYBIRD_VERSION}")
-    set(LADYBIRD_BUNDLE_IDENTIFIER "org.ladybird.Ladybird")
+    set(LADYBIRD_BUNDLE_IDENTIFIER "org.blujay.Blujay")
 endif()
 
 # The stage of development that releases are in, if any, such as Alpha or Beta.
 set(LADYBIRD_RELEASE_STAGE "Alpha")
 
-# Like other browsers, our Linux packages keep Ladybird in a directory of its own.
-set(LADYBIRD_PACKAGE_INSTALL_PREFIX "/opt/ladybird")
+# Like other browsers, our Linux packages keep Blujay in a directory of its own.
+set(LADYBIRD_PACKAGE_INSTALL_PREFIX "/opt/blujay")
 
 option(ENABLE_ADDRESS_SANITIZER "Enable address sanitizer testing in gcc/clang" OFF)
 option(ENABLE_MEMORY_SANITIZER "Enable memory sanitizer testing in gcc/clang" OFF)

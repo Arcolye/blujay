@@ -337,7 +337,7 @@ static ByteString update_check_header(SystemDescription const& system, StringVie
 
 String release_page_url(StringView version)
 {
-    return MUST(String::formatted("https://github.com/LadybirdBrowser/ladybird/releases/tag/{}", version));
+    return MUST(String::formatted("https://github.com/Arcolye/blujay/releases/tag/{}", version));
 }
 
 static AK::Duration update_check_interval()

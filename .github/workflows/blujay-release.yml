@@ -1,0 +1,506 @@
+name: Blujay Release
+
+run-name: Blujay Release ${{ inputs.version }} from ${{ inputs.ref }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (e.g. 0.1.0-alpha.1)'
+        required: true
+        type: string
+      ref:
+        description: 'Branch, tag, or commit hash to build'
+        required: true
+        default: 'blujay'
+        type: string
+      build_flatpak:
+        description: 'Also build the Linux x86_64 Flatpak bundle'
+        required: false
+        default: true
+        type: boolean
+      prerelease:
+        description: 'Mark the GitHub Release as a pre-release'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  Source:
+    name: Source Archive
+    runs-on: ubuntu-24.04
+
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      commit: ${{ steps.meta.outputs.commit }}
+      short-commit: ${{ steps.meta.outputs.short-commit }}
+
+    steps:
+      - name: Validate version
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ ! "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "Version '$RELEASE_VERSION' should look like 0.1.0-alpha.1 (without a leading 'v')." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Record commit metadata
+        id: meta
+        run: |
+          commit="$(git rev-parse HEAD)"
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
+          echo "short-commit=${commit:0:10}" >> "$GITHUB_OUTPUT"
+
+      - name: Package source archive
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          name="blujay-${RELEASE_VERSION}"
+          git archive --prefix= --add-virtual-file="${name}/REVISION:$(git rev-parse HEAD)" --prefix="${name}/" \
+            --output="${name}-source.tar" HEAD
+          xz -9 -T0 "${name}-source.tar"
+
+      - name: Upload source archive
+        id: upload
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: blujay-source
+          path: 'blujay-*-source.tar.xz'
+          archive: false
+          if-no-files-found: error
+
+  Build-Linux-AppImage:
+    name: Linux AppImage (x86_64)
+    needs: Source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      LADYBIRD_SOURCE_DIR: ${{ github.workspace }}
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/local/share/boost
+          df -h
+
+      - name: Download source archive
+        uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: ${{ needs.Source.outputs.artifact-id }}
+
+      - name: Unpack source archive
+        run: |
+          tar -xf ./blujay-*-source.tar.xz --strip-components=1
+          rm ./blujay-*-source.tar.xz
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo -E ./Meta/Docker/ci/install-build-dependencies.sh
+          sudo chown -R "$(id -u):$(id -g)" /opt/rustup /opt/cargo
+
+      - name: Set up Python environment
+        run: |
+          python_bin=$(python3 "${GITHUB_WORKSPACE}/Meta/Utils/python_environment.py" --print-bin | tr -d '\r')
+          echo "${python_bin}" >> "$GITHUB_PATH"
+          echo "pythonLocation=$(dirname "${python_bin}")" >> "$GITHUB_ENV"
+
+      - name: Restore vcpkg and cargo caches
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            Build/caches/vcpkg-binary-cache
+            /opt/cargo/registry
+          key: blujay-linux-x86_64-dist-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'Cargo.lock', 'Meta/CMake/vcpkg/**') }}
+          restore-keys: |
+            blujay-linux-x86_64-dist-
+
+      - name: Install vcpkg and fetch Rust crates
+        run: |
+          cargo fetch --locked --manifest-path Cargo.toml
+          ./Meta/ladybird.py vcpkg --preset Distribution
+
+      - name: Configure Distribution build
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake --preset Distribution -B Build \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DPython3_EXECUTABLE="${pythonLocation}/bin/python" \
+            -DLADYBIRD_BASELINE_CPU_TARGET=ON \
+            -DLADYBIRD_BUILD_QT=ON \
+            -DLAGOM_LINK_POOL_SIZE=1 \
+            -DBUILD_TESTING=OFF \
+            "-DLADYBIRD_VERSION=${RELEASE_VERSION}"
+
+      - name: Build Blujay
+        run: cmake --build Build
+
+      - name: Package AppImage
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: ./Meta/package-appimage.sh Build "$RELEASE_VERSION" x86_64 Build/packages
+
+      - name: Package LGPL third-party sources
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          cmake --build Build --target third_party_sources
+          mkdir -p Build/packages
+          mv Build/third-party-sources.tar "Build/packages/blujay-${RELEASE_VERSION}-Linux-x86_64-third-party-sources.tar"
+
+      - name: Upload AppImage and LGPL sources
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-linux-appimage
+          path: |
+            Build/packages/blujay-*.AppImage
+            Build/packages/blujay-*-third-party-sources.tar
+          if-no-files-found: error
+
+  Build-macOS-arm64:
+    name: macOS DMG (arm64)
+    needs: Source
+    runs-on: macos-26
+    timeout-minutes: 240
+    env:
+      LADYBIRD_SOURCE_DIR: ${{ github.workspace }}
+
+    steps:
+      - name: Select latest stable Xcode
+        uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: 'latest-stable'
+
+      - name: Download source archive
+        uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: ${{ needs.Source.outputs.artifact-id }}
+
+      - name: Unpack source archive
+        run: |
+          tar -xf ./blujay-*-source.tar.xz --strip-components=1
+          rm ./blujay-*-source.tar.xz
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Set up Python environment
+        run: |
+          python_bin=$(python3 "${GITHUB_WORKSPACE}/Meta/Utils/python_environment.py" --print-bin | tr -d '\r')
+          echo "${python_bin}" >> "$GITHUB_PATH"
+          echo "pythonLocation=$(dirname "${python_bin}")" >> "$GITHUB_ENV"
+
+      - name: Install macOS build dependencies
+        run: |
+          brew unlink openssl@3 || true
+          brew install \
+            autoconf \
+            autoconf-archive \
+            automake \
+            bash \
+            coreutils \
+            libtool \
+            nasm \
+            ninja \
+            pkg-config \
+            unzip
+
+      - name: Set up Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="${HOME}/.cargo/bin:${PATH}"
+          fi
+          rustup toolchain install
+          cargo --version
+          rustc --version
+
+      - name: Restore vcpkg and cargo caches
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            Build/caches/vcpkg-binary-cache
+            ~/.cargo/registry
+          key: blujay-macos-arm64-dist-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'Cargo.lock', 'Meta/CMake/vcpkg/**') }}
+          restore-keys: |
+            blujay-macos-arm64-dist-
+
+      - name: Install vcpkg and fetch Rust crates
+        run: |
+          cargo fetch --locked --manifest-path Cargo.toml
+          ./Meta/ladybird.py vcpkg --preset Distribution
+
+      - name: Configure Distribution build
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          CC="$(xcrun --find clang)"
+          CXX="$(xcrun --find clang++)"
+          export CC CXX
+          cmake --preset Distribution -B Build \
+            -DCMAKE_C_COMPILER="$CC" \
+            -DCMAKE_CXX_COMPILER="$CXX" \
+            -DPython3_EXECUTABLE="${pythonLocation}/bin/python" \
+            -DLADYBIRD_BASELINE_CPU_TARGET=ON \
+            -DLAGOM_LINK_POOL_SIZE=1 \
+            -DBUILD_TESTING=OFF \
+            "-DLADYBIRD_VERSION=${RELEASE_VERSION}"
+
+      - name: Build Blujay
+        run: cmake --build Build
+
+      - name: Install, ad-hoc sign, and package DMG
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          cmake --install Build --strip --prefix Install --component ladybird_Runtime
+          app="Install/bundle/Blujay.app"
+
+          # Re-apply ad-hoc signatures after --strip so Apple Silicon executes all bundled binaries and JIT helpers.
+          find "$app/Contents/lib" "$app/Contents/PlugIns" -type f -name '*.dylib' -print0 2>/dev/null \
+            | xargs -0 -n 1 codesign -s - -f
+
+          for helper in "$app/Contents/MacOS/"*; do
+            base="$(basename "$helper")"
+            if [[ "$base" == "Blujay" ]]; then
+              continue
+            fi
+            entitlements="$(find Build -name "${base}.entitlements" -print -quit)"
+            if [[ -n "$entitlements" ]]; then
+              codesign -s - -f -o runtime --entitlements "$entitlements" "$helper"
+            else
+              codesign -s - -f "$helper"
+            fi
+          done
+
+          app_entitlements="$(find Build/UI -name 'ladybird.entitlements' -print -quit)"
+          if [[ -n "$app_entitlements" ]]; then
+            codesign -s - -f --entitlements "$app_entitlements" "$app"
+          else
+            codesign -s - -f "$app"
+          fi
+
+          mkdir -p dmg-staging Build/packages
+          cp -a "$app" dmg-staging/
+          ln -s /Applications dmg-staging/Applications
+          hdiutil create \
+            -volname "Blujay ${RELEASE_VERSION}" \
+            -srcfolder dmg-staging \
+            -ov -format UDZO \
+            "Build/packages/blujay-${RELEASE_VERSION}-macOS-arm64.dmg"
+
+      - name: Package LGPL third-party sources
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          cmake --build Build --target third_party_sources
+          mkdir -p Build/packages
+          mv Build/third-party-sources.tar "Build/packages/blujay-${RELEASE_VERSION}-macOS-arm64-third-party-sources.tar"
+
+      - name: Upload DMG and LGPL sources
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-macos-arm64
+          path: |
+            Build/packages/blujay-*.dmg
+            Build/packages/blujay-*-third-party-sources.tar
+          if-no-files-found: error
+
+  Build-Linux-Flatpak:
+    name: Linux Flatpak (x86_64)
+    if: ${{ inputs.build_flatpak }}
+    needs: Source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/local/share/boost
+          df -h
+
+      - name: Download source archive
+        uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: ${{ needs.Source.outputs.artifact-id }}
+
+      - name: Unpack source archive
+        run: |
+          tar -xf ./blujay-*-source.tar.xz --strip-components=1
+          rm ./blujay-*-source.tar.xz
+
+      - name: Configure Flatpak manifest for release build
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          python3 - <<'SCRIPT'
+          import json
+          import os
+
+          path = "Meta/CMake/flatpak/org.blujay.Blujay.json"
+          with open(path) as file:
+              manifest = json.load(file)
+          ladybird = next(module for module in manifest["modules"] if module["name"] == "Ladybird")
+          ladybird["config-opts"].append(f"-DLADYBIRD_VERSION={os.environ['RELEASE_VERSION']}")
+          ladybird["config-opts"].append("-DLAGOM_LINK_POOL_SIZE=1")
+          with open(path, "w") as file:
+              json.dump(manifest, file, indent=4)
+          SCRIPT
+
+      - name: Build Flatpak bundle in container
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          mkdir -p packages
+          docker run --rm --privileged \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -w /workspace \
+            -e "RELEASE_VERSION=${RELEASE_VERSION}" \
+            ghcr.io/flathub-infra/flatpak-github-actions:kde-6.11 \
+            bash -euo pipefail -c '
+              cp -a /var/lib/flatpak /var/lib/flatpak.rw
+              rm -rf /var/lib/flatpak
+              mv /var/lib/flatpak.rw /var/lib/flatpak
+
+              flatpak-builder \
+                --force-clean \
+                --arch=x86_64 \
+                --repo=flatpak-repo \
+                --install-deps-from=flathub \
+                --disable-rofiles-fuse \
+                flatpak-build \
+                Meta/CMake/flatpak/org.blujay.Blujay.json
+
+              flatpak build-bundle \
+                flatpak-repo \
+                "packages/blujay-${RELEASE_VERSION}-Linux-x86_64.flatpak" \
+                org.blujay.Blujay \
+                --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
+
+              python3 Meta/generate-licenses.py \
+                --flatpak-manifest Meta/CMake/flatpak/org.blujay.Blujay.json \
+                --third-party-sources "packages/blujay-${RELEASE_VERSION}-Flatpak-x86_64-third-party-sources.tar"
+            '
+
+      - name: Upload Flatpak bundle and LGPL sources
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-linux-flatpak
+          path: |
+            packages/blujay-*.flatpak
+            packages/blujay-*-third-party-sources.tar
+          if-no-files-found: error
+
+  Publish-Draft-Release:
+    name: Create Draft GitHub Release
+    needs: [Source, Build-Linux-AppImage, Build-macOS-arm64, Build-Linux-Flatpak]
+    if: >-
+      ${{ !cancelled()
+          && needs.Source.result == 'success'
+          && (needs.Build-Linux-AppImage.result == 'success'
+              || needs.Build-macOS-arm64.result == 'success'
+              || needs.Build-Linux-Flatpak.result == 'success') }}
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8.0.2
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd release-artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_COMMIT: ${{ needs.Source.outputs.commit }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          APPIMAGE_STATUS: ${{ needs.Build-Linux-AppImage.result }}
+          MACOS_STATUS: ${{ needs.Build-macOS-arm64.result }}
+          FLATPAK_STATUS: ${{ needs.Build-Linux-Flatpak.result }}
+        run: |
+          tag="v${RELEASE_VERSION}"
+          notes_file="$(mktemp)"
+          cat > "$notes_file" <<EOF
+          # Blujay ${RELEASE_VERSION}
+
+          > **Alpha software:** Blujay is built on the [Ladybird](https://ladybird.org) alpha web engine. Expect rough edges and occasional crashes—please report issues at <https://github.com/Arcolye/blujay/issues>.
+
+          ## Install
+
+          ### Linux (AppImage, x86_64)
+          \`\`\`bash
+          chmod +x blujay-${RELEASE_VERSION}-Linux-x86_64.AppImage
+          ./blujay-${RELEASE_VERSION}-Linux-x86_64.AppImage
+          \`\`\`
+
+          ### Linux (Flatpak, x86_64)
+          \`\`\`bash
+          flatpak install --user blujay-${RELEASE_VERSION}-Linux-x86_64.flatpak
+          flatpak run org.blujay.Blujay
+          \`\`\`
+
+          ### macOS (Apple Silicon)
+          1. Download \`blujay-${RELEASE_VERSION}-macOS-arm64.dmg\`, open it, and drag **Blujay** into **Applications**.
+          2. Because alpha builds are currently unsigned, clear the quarantine attribute before first launch:
+             \`\`\`bash
+             xattr -cr /Applications/Blujay.app
+             \`\`\`
+
+          ## Getting Started
+          - Tap **left \`Ctrl\`** (Linux) or **\`⌘\`** (macOS), or right-click empty page space, to open the Blujay Overlay.
+          - Press **\`?\`** in the overlay (or visit \`about:shortcuts\`) for all keyboard shortcuts.
+
+          ---
+
+          Built from commit \`${RELEASE_COMMIT}\`.
+          Build job status: Linux AppImage (\`${APPIMAGE_STATUS}\`), macOS arm64 (\`${MACOS_STATUS}\`), Linux Flatpak (\`${FLATPAK_STATUS}\`).
+          EOF
+
+          args=(
+            release create "$tag"
+            --draft
+            --target "$RELEASE_COMMIT"
+            --title "Blujay ${RELEASE_VERSION}"
+            --notes-file "$notes_file"
+          )
+          if [[ "$PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+
+          gh "${args[@]}" release-artifacts/*

@@ -243,7 +243,7 @@ void WebCompatReport::start_submission()
 URL::URL new_bug_report_url(BugReportDetails const& details)
 {
     StringBuilder url;
-    url.append("https://github.com/LadybirdBrowser/ladybird/issues/new?template=bug_report.yml"sv);
+    url.append("https://github.com/Arcolye/blujay/issues/new?template=bug_report.yml"sv);
     auto append_field = [&](StringView id, StringView value) {
         url.appendff("&{}={}", id, URL::percent_encode(value, URL::PercentEncodeSet::Component));
     };
@@ -255,7 +255,7 @@ URL::URL new_bug_report_url(BugReportDetails const& details)
     append_field("commit"sv, LADYBIRD_COMMIT);
 
     StringBuilder build_flags;
-    build_flags.appendff("Ladybird {}, {}", browser_version, build_configuration);
+    build_flags.appendff(BROWSER_NAME " {}, {}", browser_version, build_configuration);
     if (details.disable_sandbox == DisableSandbox::Yes)
         build_flags.append(", sandbox: off"sv);
     if (!details.gpu_painting_enabled)

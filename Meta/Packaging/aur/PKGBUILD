@@ -1,0 +1,69 @@
+# Maintainer: Arcolye <https://github.com/Arcolye/blujay>
+pkgname=blujay-bin
+_upstream_ver=0.1.0-alpha.1
+pkgver=0.1.0.alpha.1
+pkgrel=1
+pkgdesc="A content-forward, keyboard-friendly web browser built on the Ladybird engine"
+arch=('x86_64')
+url="https://blujaybrowser.com"
+license=('BSD-2-Clause')
+depends=(
+    'ca-certificates'
+    'fontconfig'
+    'glibc'
+    'hicolor-icon-theme'
+    'libglvnd'
+    'libxkbcommon'
+    'wayland'
+)
+optdepends=(
+    'ffmpeg: hardware and software media codec support'
+    'pipewire-pulse: audio playback'
+    'pulseaudio: audio playback'
+)
+provides=('blujay')
+conflicts=('blujay' 'blujay-git')
+options=('!strip' '!debug')
+source=(
+    "blujay-${_upstream_ver}-Linux-x86_64.AppImage::https://github.com/Arcolye/blujay/releases/download/v${_upstream_ver}/blujay-${_upstream_ver}-Linux-x86_64.AppImage"
+    "LICENSE-${_upstream_ver}::https://raw.githubusercontent.com/Arcolye/blujay/v${_upstream_ver}/LICENSE"
+)
+# Update these with the SHA-256 values from the GitHub Release (or run `updpkgsums`).
+sha256sums=(
+    'SKIP'
+    'SKIP'
+)
+
+prepare() {
+    chmod +x "${srcdir}/blujay-${_upstream_ver}-Linux-x86_64.AppImage"
+    rm -rf "${srcdir}/squashfs-root"
+    "${srcdir}/blujay-${_upstream_ver}-Linux-x86_64.AppImage" --appimage-extract >/dev/null
+}
+
+package() {
+    install -dm755 "${pkgdir}/opt/blujay"
+    cp -a "${srcdir}/squashfs-root/usr/." "${pkgdir}/opt/blujay/"
+
+    install -dm755 "${pkgdir}/usr/bin"
+    ln -s /opt/blujay/bin/Blujay "${pkgdir}/usr/bin/blujay"
+
+    # Install desktop integration files into standard /usr/share locations
+    install -Dm644 "${srcdir}/squashfs-root/usr/share/applications/org.blujay.Blujay.desktop" \
+        "${pkgdir}/usr/share/applications/org.blujay.Blujay.desktop"
+    sed -i 's|^Exec=Blujay|Exec=/usr/bin/blujay|g' \
+        "${pkgdir}/usr/share/applications/org.blujay.Blujay.desktop"
+
+    install -Dm644 "${srcdir}/squashfs-root/usr/share/dbus-1/services/org.blujay.Blujay.service" \
+        "${pkgdir}/usr/share/dbus-1/services/org.blujay.Blujay.service"
+    sed -i 's|^Exec=Blujay|Exec=/usr/bin/blujay|g' \
+        "${pkgdir}/usr/share/dbus-1/services/org.blujay.Blujay.service"
+
+    install -Dm644 "${srcdir}/squashfs-root/usr/share/icons/hicolor/scalable/apps/org.blujay.Blujay.svg" \
+        "${pkgdir}/usr/share/icons/hicolor/scalable/apps/org.blujay.Blujay.svg"
+
+    install -Dm644 "${srcdir}/squashfs-root/usr/share/metainfo/org.blujay.Blujay.metainfo.xml" \
+        "${pkgdir}/usr/share/metainfo/org.blujay.Blujay.metainfo.xml"
+
+    install -Dm644 "${srcdir}/LICENSE-${_upstream_ver}" \
+        "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

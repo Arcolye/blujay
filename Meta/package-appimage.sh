@@ -43,7 +43,6 @@ case "$architecture" in
 esac
 
 name="blujay-${version}-Linux-${architecture}.AppImage"
-update_information="zsync|https://download.ladybird.org/linux/latest/ladybird-Linux-${architecture}.AppImage.zsync"
 
 work_directory=$(mktemp -d)
 trap 'rm -rf "$work_directory"' EXIT
@@ -98,4 +97,4 @@ done < <(find "$appdir/usr/lib" -mindepth 2 -type f -name '*.so*')
 ln -sf usr/bin/Blujay "$appdir/AppRun"
 
 ARCH="$architecture" "$work_directory/appimagetool" --no-appstream --runtime-file "$work_directory/runtime" \
-    -u "$update_information" "$appdir" "$output_directory/$name"
+    "$appdir" "$output_directory/$name"

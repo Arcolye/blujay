@@ -27,7 +27,9 @@
 
 namespace WebView {
 
-static constexpr auto default_endpoint = "https://reports.app.ladybird.org"sv;
+// Remote report submission is disabled by default in Blujay until a Blujay endpoint is configured.
+// Tests and custom builds can override this with LADYBIRD_REPORTS_ENDPOINT.
+static constexpr auto default_endpoint = ""sv;
 static constexpr auto challenge_path = "/api/v1/challenges"sv;
 static constexpr auto report_path = "/api/v1/reports"sv;
 static constexpr auto challenge_algorithm = "sha256-seed-nonce-le-v1"sv;
@@ -411,6 +413,8 @@ void ReportSubmission::send_report(ProofOfWork proof)
 static Optional<URL::URL> report_server_url(StringView path)
 {
     auto endpoint = Core::Environment::get("LADYBIRD_REPORTS_ENDPOINT"sv).value_or(default_endpoint);
+    if (endpoint.is_empty())
+        return {};
     auto url = URL::Parser::basic_parse(MUST(String::formatted("{}{}{}", endpoint,
         endpoint.ends_with('/') ? ""sv : "/"sv, path.substring_view(1))));
     if (!url.has_value() || (url->scheme() != "https"sv && url->scheme() != "http"sv))
@@ -432,6 +436,11 @@ void ReportSubmission::post(StringView path, StringView activity, StringView con
 {
     auto url = report_server_url(path);
     if (!url.has_value()) {
+        auto endpoint = Core::Environment::get("LADYBIRD_REPORTS_ENDPOINT"sv).value_or(default_endpoint);
+        if (endpoint.is_empty()) {
+            fail("Automatic report submission is not enabled in this Blujay alpha. Please file an issue at https://github.com/Arcolye/blujay/issues."_string, ShouldRetry::No);
+            return;
+        }
         fail("Invalid report server configuration."_string, ShouldRetry::No);
         return;
     }

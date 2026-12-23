@@ -44,8 +44,8 @@ LGPL_MARKER = "GNU LESSER GENERAL PUBLIC LICENSE"
 
 LGPL_LIBRARIES_PATH = pathlib.PurePosixPath("Meta/CMake/lgpl-libraries.txt")
 
-# Release-tools publishes the source archives of the LGPL ports there, for every release that ships them.
-THIRD_PARTY_SOURCES_URL = "https://download.ladybird.org/third-party"
+# Release builds attach the source archives of the LGPL ports to GitHub Releases.
+THIRD_PARTY_SOURCES_URL = "https://github.com/Arcolye/blujay/releases"
 
 # Ladybird's vcpkg asset cache, which holds the source downloads of the ports by their SHA-512.
 VCPKG_ASSET_CACHE_URL = "https://vcpkg-assets.ladybird.org/source-assets"
@@ -752,31 +752,34 @@ def generate(args: argparse.Namespace) -> str:
     ]
 
     introduction = [
-        "Ladybird is distributed under the BSD 2-Clause License below. It includes the third-party software listed",
-        "after that, under the licenses reproduced with each of them.",
+        "Blujay (built on the Ladybird web engine) is distributed under the BSD 2-Clause License below. It includes",
+        "the third-party software listed after that, under the licenses reproduced with each of them.",
     ]
     if lgpl and args.release:
         introduction += [
             "",
-            "This release of Ladybird uses the following libraries under the GNU Lesser General Public License. The",
-            "source code of each, with our patches and build scripts, is at the address below it:",
+            "This release of Blujay uses the following libraries under the GNU Lesser General Public License. The",
+            "corresponding source code archives (with patches and build scripts) are published with the release at:",
+            f"  {THIRD_PARTY_SOURCES_URL}",
+            "",
+            "Included LGPL libraries:",
             "",
         ]
         for library, archive_name in lgpl:
-            introduction += [f"  {library}", f"    {THIRD_PARTY_SOURCES_URL}/{archive_name()}"]
+            introduction += [f"  {library} ({archive_name()})"]
         introduction += [
             "",
-            "The source code of Ladybird at https://github.com/LadybirdBrowser/ladybird contains everything needed to",
+            "The source code of Blujay at https://github.com/Arcolye/blujay contains everything needed to",
             "build it against modified versions of these libraries.",
         ]
     elif lgpl:
         introduction += [
             "",
-            "This build of Ladybird uses the following libraries under the GNU Lesser General Public License:",
+            "This build of Blujay uses the following libraries under the GNU Lesser General Public License:",
             "",
             *[f"  {library}" for library, _ in lgpl],
             "",
-            "The source code of Ladybird at https://github.com/LadybirdBrowser/ladybird contains everything needed to",
+            "The source code of Blujay at https://github.com/Arcolye/blujay contains everything needed to",
             "build it against modified versions of these libraries, and the build downloads the source code of each",
             "of them in the version listed here.",
         ]

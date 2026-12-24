@@ -575,6 +575,7 @@ jobs:
 
           args=(
             release create "$tag"
+            --repo "$GITHUB_REPOSITORY"
             --draft
             --target "$RELEASE_COMMIT"
             --title "$title"

@@ -103,7 +103,7 @@ private:
     public:
         using Cookies = HashMap<CookieStorageKey, HTTP::Cookie::Cookie>;
 
-        explicit TransientStorage(CookieJar const&, IsPrivate);
+        explicit TransientStorage(CookieJar const&);
 
         void set_cookies(Cookies);
         void set_cookie(CookieStorageKey, HTTP::Cookie::Cookie, CookieChange::Cause cause_of_removal_by_expired_cookie = CookieChange::Cause::Explicit);
@@ -142,7 +142,6 @@ private:
         void send_cookie_changed_notifications(ReadonlySpan<CookieEntry>, bool inform_web_view_about_changed_domains = true);
 
         CookieJar const& m_owner;
-        IsPrivate m_is_private { IsPrivate::No };
         Cookies m_cookies;
         Cookies m_dirty_cookies;
         OnCookieChange m_on_cookie_change;
@@ -159,7 +158,7 @@ private:
         RefPtr<Core::Timer> synchronization_timer {};
     };
 
-    CookieJar(Optional<PersistedStorage>, IsPrivate);
+    explicit CookieJar(Optional<PersistedStorage>);
 
     AK_MAKE_NONCOPYABLE(CookieJar);
     AK_MAKE_NONMOVABLE(CookieJar);

@@ -149,17 +149,17 @@ ErrorOr<NonnullOwnPtr<CookieJar>> CookieJar::create(Database::Database& database
     statements.expire_cookie = TRY(database.prepare_statement("DELETE FROM Cookies WHERE (expiry_time < ?);"sv));
     statements.select_cookies = TRY(database.prepare_statement("SELECT name, value, same_site, creation_time, last_access_time, expiry_time, domain, path, secure, http_only, host_only, persistent, partition_key FROM Cookies WHERE persistent OR ?;"sv));
 
-    return adopt_own(*new CookieJar { PersistedStorage { database, statements, previous_session_cookies }, IsPrivate::No });
+    return adopt_own(*new CookieJar { PersistedStorage { database, statements, previous_session_cookies } });
 }
 
-NonnullOwnPtr<CookieJar> CookieJar::create(IsPrivate is_private)
+NonnullOwnPtr<CookieJar> CookieJar::create(IsPrivate)
 {
-    return adopt_own(*new CookieJar { OptionalNone {}, is_private });
+    return adopt_own(*new CookieJar { OptionalNone {} });
 }
 
-CookieJar::CookieJar(Optional<PersistedStorage> persisted_storage, IsPrivate is_private)
+CookieJar::CookieJar(Optional<PersistedStorage> persisted_storage)
     : m_persisted_storage(move(persisted_storage))
-    , m_transient_storage(*this, is_private)
+    , m_transient_storage(*this)
 {
     if (!m_persisted_storage.has_value())
         return;
@@ -740,9 +740,8 @@ Vector<HTTP::Cookie::Cookie> CookieJar::get_matching_cookies(URL::URL const& url
     return cookie_list;
 }
 
-CookieJar::TransientStorage::TransientStorage(CookieJar const& owner, IsPrivate is_private)
+CookieJar::TransientStorage::TransientStorage(CookieJar const& owner)
     : m_owner(owner)
-    , m_is_private(is_private)
 {
 }
 

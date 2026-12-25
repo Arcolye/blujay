@@ -27,10 +27,9 @@ source=(
     "blujay-${pkgver}-Linux-x86_64.AppImage::https://github.com/Arcolye/blujay/releases/download/v${pkgver}/blujay-${pkgver}-Linux-x86_64.AppImage"
     "LICENSE-${pkgver}::https://raw.githubusercontent.com/Arcolye/blujay/v${pkgver}/LICENSE"
 )
-# Run `updpkgsums` once the GitHub release is published — never push SKIP checksums to the AUR.
 sha256sums=(
-    'SKIP'
-    'SKIP'
+    '6c8e35195b7e2897b756c57e541147b9934adfe51b58de77a918dc0e8d32b534'
+    '275f18944ac7ba41acabbb468387c1c9e8e2f81f7d49e6442dafe37c25ffeea7'
 )
 
 prepare() {
@@ -41,7 +40,7 @@ prepare() {
 
 package() {
     install -dm755 "${pkgdir}/opt/blujay"
-    cp -a "${srcdir}/squashfs-root/usr/." "${pkgdir}/opt/blujay/"
+    cp -a --no-preserve=ownership "${srcdir}/squashfs-root/usr/." "${pkgdir}/opt/blujay/"
     # Pacman updates this package, so it must not offer AppImage downloads as updates.
     rm "${pkgdir}/opt/blujay/share/Lagom/package-format"
 

@@ -143,6 +143,46 @@ private:
     BlujayOverlayColors m_colors;
 };
 
+// First-run callout bubble with an upward-pointing caret anchored beneath the address bar: "[T] for new tab (or click here)".
+class BlujayAddressTip final : public QWidget {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    struct Placement {
+        QPoint top_left;
+        int caret_x { 0 };
+    };
+
+    explicit BlujayAddressTip(QWidget* parent = nullptr);
+
+    Function<void()> on_clicked;
+
+    void set_colors(BlujayOverlayColors const&);
+    void position_below(QRect const& anchor_rect, QSize const& container_size);
+
+    static Placement compute_placement(QRect const& anchor_rect, QSize const& container_size, QSize const& tip_size);
+
+    virtual QSize sizeHint() const override;
+
+protected:
+    virtual void paintEvent(QPaintEvent*) override;
+    virtual void mousePressEvent(QMouseEvent*) override;
+
+private:
+    static constexpr int CARET_HEIGHT = 8;
+    static constexpr int CARET_HALF_WIDTH = 8;
+    static constexpr int CORNER_RADIUS = 10;
+    static constexpr int BODY_HEIGHT = 38;
+    static constexpr int HORIZONTAL_PADDING = 14;
+    static constexpr int KEYCAP_HEIGHT = 22;
+    static constexpr int KEYCAP_GAP = 8;
+
+    QString m_key { QStringLiteral("T") };
+    QString m_text;
+    int m_caret_x { 28 };
+    BlujayOverlayColors m_colors;
+};
+
 // Column header for Desk and Shelf panes: tracked title (or interactive Desk folder breadcrumb),
 // right-aligned ghost action (+ Folder), and a unified full-width baseline with an active accent bar.
 class PaneHeaderWidget final : public QWidget {

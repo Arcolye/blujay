@@ -38,6 +38,7 @@ class QMenu;
 #if defined(AK_OS_MACOS)
 class QMouseEvent;
 #endif
+class QPushButton;
 class QTimer;
 class QToolButton;
 
@@ -502,6 +503,7 @@ private:
     void export_shelf_as_bookmarks_html(Optional<String> folder_id = {});
     void import_shelf_from_file(Optional<String> target_folder_id = {});
     void import_shelf_from_clipboard_markdown(Optional<String> target_folder_id = {});
+    void import_from_browser(Optional<String> target_folder_id = {});
     Vector<BlujayMarkdownNode> collect_desk_markdown_nodes(Optional<BlujayTabTree::DeskFolderId> scope_folder_id = {});
     Vector<BlujayMarkdownNode> collect_shelf_markdown_nodes(Optional<String> folder_id = {});
     Vector<BlujayMarkdownSection> build_markdown_export_sections();
@@ -529,6 +531,9 @@ private:
     void schedule_rows_refresh();
     void show_toast(QString const&, Optional<QPoint> anchor = {});
     void hide_toast();
+    void show_address_tip();
+    void reposition_address_tip();
+    void dismiss_address_tip();
     // Follows the window to whichever tab is current now, after a tab closed or another became current.
     void refresh_after_tab_change();
     // Takes the keys back from the page, or whatever else in the window took them while the overlay is up.
@@ -638,9 +643,12 @@ private:
     NativeTextEditingLineEdit* m_location { nullptr };
     BlujayOverlayList* m_desk_rows { nullptr };
     BlujayOverlayList* m_shelf_rows { nullptr };
+    QWidget* m_empty_shelf_import_bar { nullptr };
+    QPushButton* m_empty_shelf_import_button { nullptr };
     OverlayRowDelegate* m_desk_delegate { nullptr };
     OverlayRowDelegate* m_shelf_delegate { nullptr };
     KeycapHintBar* m_hint { nullptr };
+    BlujayAddressTip* m_address_tip { nullptr };
 
     // The history and search suggestion matches for the typing, from Ladybird's autocomplete engine.
     OwnPtr<WebView::Autocomplete> m_autocomplete;

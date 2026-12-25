@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" viewBox="0 0 600 400">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#edf2f7"/>
+      <stop offset="100%" stop-color="#dfe8f1"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="22%" r="65%">
+      <stop offset="0%" stop-color="#2197a5" stop-opacity="0.16"/>
+      <stop offset="55%" stop-color="#0c78c1" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0c78c1" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="arrowGrad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="70" y2="0">
+      <stop offset="0%" stop-color="#0b638d"/>
+      <stop offset="100%" stop-color="#169a83"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#0f2537" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+
+  <!-- Base canvas -->
+  <rect width="600" height="400" fill="url(#bg)"/>
+  <rect width="600" height="400" fill="url(#glow)"/>
+
+  <!-- Header -->
+  <text x="300" y="54" text-anchor="middle"
+        font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', sans-serif"
+        font-size="20" font-weight="600" letter-spacing="-0.3" fill="#132334">
+    Install Blujay
+  </text>
+
+  <!-- Left icon card (Blujay.app centered at 165, 190) -->
+  <rect x="85" y="106" width="160" height="192" rx="22"
+        fill="#ffffff" fill-opacity="0.58" stroke="#ffffff" stroke-opacity="0.85" stroke-width="1.5"
+        filter="url(#cardShadow)"/>
+
+  <!-- Right drop-target card (Applications centered at 435, 190) -->
+  <rect x="355" y="106" width="160" height="192" rx="22"
+        fill="#ffffff" fill-opacity="0.34"
+        stroke="#0b638d" stroke-opacity="0.32" stroke-width="1.75" stroke-dasharray="6 5"/>
+
+  <!-- Directional drag arrow between icons -->
+  <g transform="translate(265, 190)">
+    <line x1="0" y1="0" x2="66" y2="0"
+          stroke="url(#arrowGrad)" stroke-width="4.5" stroke-linecap="round"/>
+    <polyline points="54,-12 68,0 54,12"
+              fill="none" stroke="#169a83" stroke-width="4.5"
+              stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Footer guidance -->
+  <text x="300" y="346" text-anchor="middle"
+        font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif"
+        font-size="13.5" font-weight="500" fill="#3b5168">
+    Drag Blujay into Applications to install
+  </text>
+</svg>

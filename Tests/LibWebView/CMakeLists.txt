@@ -88,6 +88,7 @@ set(TEST_SOURCES
     TestAutocompleteRanker.cpp
     TestBackgroundNetworking.cpp
     TestBlujayDefaults.cpp
+    TestBrowserImporter.cpp
     TestCanonicalBrowsingContextGroup.cpp
     TestCookieJar.cpp
     TestCrashReportDiagnostics.cpp

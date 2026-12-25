@@ -563,6 +563,29 @@ void CookieJar::update_cookie(HTTP::Cookie::Cookie cookie)
     m_transient_storage.purge_expired_cookies();
 }
 
+size_t CookieJar::import_cookies(ReadonlySpan<HTTP::Cookie::Cookie> cookies)
+{
+    auto now = UnixDateTime::now();
+    size_t imported = 0;
+
+    for (auto cookie : cookies) {
+        if (cookie.name.is_empty() || cookie.domain.is_empty())
+            continue;
+        if (cookie.expiry_time <= now)
+            continue;
+        auto key = storage_key_for_cookie(cookie);
+        if (auto const& old_cookie = m_transient_storage.get_cookie(key); old_cookie.has_value())
+            cookie.creation_time = old_cookie->creation_time;
+        m_transient_storage.set_cookie(move(key), move(cookie));
+        ++imported;
+    }
+
+    if (imported > 0)
+        m_transient_storage.purge_expired_cookies();
+
+    return imported;
+}
+
 ErrorOr<void> CookieJar::set_cookie_from_devtools(URL::URL const& url, Optional<CookieStorageKey> old_key, HTTP::Cookie::Cookie cookie)
 {
     auto new_key = storage_key_for_cookie(cookie);

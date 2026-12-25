@@ -338,14 +338,7 @@ jobs:
             codesign -s - -f "$app"
           fi
 
-          mkdir -p dmg-staging Build/packages
-          cp -a "$app" dmg-staging/
-          ln -s /Applications dmg-staging/Applications
-          hdiutil create \
-            -volname "Blujay ${RELEASE_VERSION}" \
-            -srcfolder dmg-staging \
-            -ov -format UDZO \
-            "Build/packages/blujay-${RELEASE_VERSION}-macOS-arm64.dmg"
+          ./Meta/package-macos-dmg.sh "$app" "$RELEASE_VERSION" "Build/packages/blujay-${RELEASE_VERSION}-macOS-arm64.dmg"
 
       - name: Package LGPL third-party sources
         env:

@@ -12,6 +12,7 @@ set(SOURCES
     AutocompleteRanker.cpp
     AutocompleteService.cpp
     BlobURLStore.cpp
+    BrowserImporter.cpp
     BrowsingSession.cpp
     CameraServerControlClient.cpp
     CanonicalBrowsingContext.cpp
@@ -156,6 +157,7 @@ set(SOURCES
 if (APPLE)
     list(APPEND SOURCES
         BluetoothAdvertScannerMacOS.mm
+        BrowserImporterMacOS.mm
         CrashReportPOSIX.cpp
         FidoHIDDeviceMacOS.cpp
         MediaSessionPlatformBackendMacOS.mm
@@ -165,9 +167,9 @@ if (APPLE)
         QuarantineMacOS.mm
         StringConversionsMacOS.mm
     )
-    set_source_files_properties(BluetoothAdvertScannerMacOS.mm MediaSessionPlatformBackendMacOS.mm NotificationBackendMacOS.mm PlatformAuthenticatorBackendMacOS.mm QuarantineMacOS.mm StringConversionsMacOS.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+    set_source_files_properties(BluetoothAdvertScannerMacOS.mm BrowserImporterMacOS.mm MediaSessionPlatformBackendMacOS.mm NotificationBackendMacOS.mm PlatformAuthenticatorBackendMacOS.mm QuarantineMacOS.mm StringConversionsMacOS.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 elseif (LINUX)
-    list(APPEND SOURCES AudioDaemonSocket.cpp BluetoothAdvertScannerLinux.cpp CameraDaemonSocket.cpp CrashReportPOSIX.cpp FidoHIDDeviceLinux.cpp PlatformAuthenticatorBackendLinux.cpp)
+    list(APPEND SOURCES AudioDaemonSocket.cpp BluetoothAdvertScannerLinux.cpp BrowserImporterLinux.cpp CameraDaemonSocket.cpp CrashReportPOSIX.cpp FidoHIDDeviceLinux.cpp PlatformAuthenticatorBackendLinux.cpp)
 endif()
 
 if (NOT WIN32)

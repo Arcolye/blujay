@@ -77,6 +77,7 @@ public:
     // replaced.
     Optional<HTTP::Cookie::Cookie> set_cookie_and_return_it(URL::URL const& url, HTTP::Cookie::ParsedCookie const& parsed_cookie, HTTP::Cookie::Source source, Optional<HTTP::Cookie::PartitionContext> const&, HTTP::Cookie::SameSiteContext);
     void update_cookie(HTTP::Cookie::Cookie);
+    size_t import_cookies(ReadonlySpan<HTTP::Cookie::Cookie>);
     ErrorOr<void> set_cookie_from_devtools(URL::URL const&, Optional<CookieStorageKey> old_key, HTTP::Cookie::Cookie);
     bool delete_cookie(CookieStorageKey const&);
     void dump_cookies();

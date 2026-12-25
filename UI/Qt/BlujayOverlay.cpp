@@ -53,6 +53,7 @@
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPushButton>
 #include <QScreen>
 #include <QScrollBar>
 #include <QStyle>
@@ -414,6 +415,24 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_shelf_rows->setItemDelegate(m_shelf_delegate);
     shelf_layout->addWidget(m_shelf_rows, 1);
 
+    // Subtle onboarding action visible only while the Shelf is empty.
+    m_empty_shelf_import_bar = new QWidget(m_shelf_column);
+    auto* empty_import_layout = new QHBoxLayout(m_empty_shelf_import_bar);
+    empty_import_layout->setContentsMargins(LEFT_NUMBER_GUTTER_PX, 4, 8, 12);
+    empty_import_layout->addStretch(1);
+    m_empty_shelf_import_button = new QPushButton(tr("Import from another browser…"), m_empty_shelf_import_bar);
+    m_empty_shelf_import_button->setObjectName(QStringLiteral("BlujayEmptyShelfImportButton"));
+    m_empty_shelf_import_button->setFocusPolicy(Qt::NoFocus);
+    m_empty_shelf_import_button->setCursor(Qt::PointingHandCursor);
+    connect(m_empty_shelf_import_button, &QPushButton::clicked, this, [this] {
+        dismiss_address_tip();
+        import_from_browser();
+    });
+    empty_import_layout->addWidget(m_empty_shelf_import_button);
+    empty_import_layout->addStretch(1);
+    m_empty_shelf_import_bar->hide();
+    shelf_layout->addWidget(m_empty_shelf_import_bar);
+
     split_layout->addWidget(m_shelf_column, 9);
 
     layout->addWidget(center_band, 1);
@@ -567,6 +586,12 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     });
 
     apply_theme();
+    m_address_tip = new BlujayAddressTip(this);
+    m_address_tip->set_colors(m_colors);
+    m_address_tip->on_clicked = [this] {
+        dismiss_address_tip();
+        start_editing(Mode::NewTab, false);
+    };
 #if defined(AK_OS_LINUX)
     connect(&BlujayOmarchyThemeWatcher::the(), &BlujayOmarchyThemeWatcher::changed, this, [this] { apply_theme(); });
 #endif
@@ -1236,6 +1261,19 @@ void BlujayOverlay::apply_theme()
                              border: 1.5px solid %6; background: %2; color: %3;
                              selection-background-color: %4; selection-color: %5; }
         #BlujayInPlaceEdit[addressEdit="true"] { font-size: 12.5px; font-weight: 400; }
+        #BlujayEmptyShelfImportButton {
+            background: %9;
+            color: %3;
+            border: 1px solid %1;
+            border-radius: 9px;
+            padding: 7px 14px;
+            font-size: 12.5px;
+            font-weight: 500;
+        }
+        #BlujayEmptyShelfImportButton:hover {
+            background: %8;
+            border-color: %6;
+        }
     )")
                              .arg(blujay_qss_color(subtle_border), blujay_qss_color(colors.field_background), blujay_qss_color(colors.text),
                                  blujay_qss_color(colors.selection), blujay_qss_color(colors.selection_text), blujay_qss_color(colors.accent),
@@ -1257,6 +1295,8 @@ void BlujayOverlay::apply_theme()
 
     setStyleSheet(overlay_style + scrollbar_style);
     m_toast.apply_theme(colors);
+    if (m_address_tip)
+        m_address_tip->set_colors(colors);
     if (m_extension_popover)
         m_extension_popover->update_chrome_style(m_window.palette());
     update_extension_actions();
@@ -1312,8 +1352,10 @@ void BlujayOverlay::open(Mode mode, Focus focus, BlujayTabTree::FolderMode new_t
     }
 
     dismiss_extension_popover();
-    if (!Application::settings().first_run_complete())
+    bool const was_first_run = !Application::settings().first_run_complete();
+    if (was_first_run)
         (void)Application::settings().complete_first_run();
+    dismiss_address_tip();
     if (auto* trail = m_window.blujay_history_trail())
         trail->hide();
     cancel_inline_edit();
@@ -1357,11 +1399,46 @@ void BlujayOverlay::open(Mode mode, Focus focus, BlujayTabTree::FolderMode new_t
         m_location->deselect();
         m_location->setCursorPosition(0);
         setFocus(Qt::ShortcutFocusReason);
+        if (was_first_run && m_mode != Mode::Switcher)
+            show_address_tip();
     }
+}
+
+void BlujayOverlay::show_address_tip()
+{
+    if (!m_address_tip || !m_location)
+        return;
+    if (layout())
+        layout()->activate();
+    reposition_address_tip();
+    m_address_tip->show();
+    m_address_tip->raise();
+    QTimer::singleShot(0, this, [this] {
+        if (m_address_tip && m_address_tip->isVisible())
+            reposition_address_tip();
+    });
+}
+
+void BlujayOverlay::reposition_address_tip()
+{
+    if (!m_address_tip || !m_location || !isVisible())
+        return;
+    auto top_left = m_location->mapTo(this, QPoint(0, 0));
+    QRect anchor_rect(top_left, m_location->size());
+    if (anchor_rect.isEmpty())
+        return;
+    m_address_tip->position_below(anchor_rect, size());
+}
+
+void BlujayOverlay::dismiss_address_tip()
+{
+    if (m_address_tip)
+        m_address_tip->hide();
 }
 
 void BlujayOverlay::start_editing(Mode mode, bool keep_address, BlujayTabTree::FolderMode new_tab_mode)
 {
+    dismiss_address_tip();
     if (mode == Mode::NewTab && new_tab_mode == BlujayTabTree::FolderMode::Isolated && is_in_private_scope()) {
         show_toast(tr("Private folders only hold Private tabs"));
         return;
@@ -1419,6 +1496,7 @@ void BlujayOverlay::paste_into_address()
 
 void BlujayOverlay::did_focus_location()
 {
+    dismiss_address_tip();
     if (m_is_editing)
         return;
     cancel_inline_edit();
@@ -1613,6 +1691,7 @@ void BlujayOverlay::close()
 {
     if (!isVisible())
         return;
+    dismiss_address_tip();
     dismiss_extension_popover();
     if (m_context_menu)
         m_context_menu->close();
@@ -2822,6 +2901,7 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
 
 void BlujayOverlay::handle_item_clicked(Pane pane, QListWidgetItem& item, QPoint click_pos)
 {
+    dismiss_address_tip();
     if (m_inline_edit_kind != InlineEditKind::None) {
         commit_inline_edit(true);
         return;
@@ -4802,6 +4882,7 @@ void BlujayOverlay::activate_shelf_number(int number, bool with_ctrl)
 
 void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
 {
+    dismiss_address_tip();
     auto* tab = m_window.current_tab();
     auto has_page = tab && tab->is_loaded();
 
@@ -5161,6 +5242,8 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
                     cancel_inline_edit();
                 setGeometry(m_window.rect());
                 m_backdrop.on_resize(m_colors.is_dark);
+                if (m_address_tip && m_address_tip->isVisible())
+                    reposition_address_tip();
             }
             position_extension_popover();
             return false;

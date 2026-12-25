@@ -6,13 +6,16 @@
 
 #include <AK/Base64.h>
 #include <LibURL/Parser.h>
+#include <LibWebView/BrowserImporter.h>
 #include <LibWebView/FaviconStore.h>
 #include <UI/Qt/Application.h>
 #include <UI/Qt/BlujayBookmarksHtml.h>
+#include <UI/Qt/BlujayBrowserImportDialog.h>
 #include <UI/Qt/BlujayMarkdown.h>
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BookmarkStore.h>
 #include <UI/Qt/BrowserWindow.h>
+#include <UI/Qt/HubConnection.h>
 #include <UI/Qt/NativeTextEditingLineEdit.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Tab.h>
@@ -771,6 +774,123 @@ void BlujayOverlay::import_shelf_from_clipboard_markdown(Optional<String> target
     if (first_imported_id.has_value())
         select_shelf_item(qstring_from_ak_string(*first_imported_id));
     show_toast(imported_links == 1 ? tr("Imported 1 item to Shelf") : tr("Imported %1 items to Shelf").arg(imported_links));
+}
+
+template<typename AppendBookmark>
+static void import_browser_nodes_to_shelf_store(
+    BookmarkStore& store,
+    ReadonlySpan<WebView::ImportedBookmarkNode> nodes,
+    Optional<String> const& target_folder_id,
+    AppendBookmark const& append_bookmark,
+    size_t& imported_links,
+    Optional<String>& first_imported_id)
+{
+    for (auto const& node : nodes) {
+        if (node.is_folder) {
+            if (WebView::count_imported_bookmarks(node.children) == 0)
+                continue;
+            auto title = node.title.is_empty() ? "Imported"_string : node.title;
+            Optional<String const&> parent_ref;
+            if (target_folder_id.has_value())
+                parent_ref = *target_folder_id;
+            auto folder_id = store.add_folder(title, parent_ref);
+            if (!first_imported_id.has_value())
+                first_imported_id = folder_id;
+            Optional<String> folder_opt = folder_id;
+            import_browser_nodes_to_shelf_store(store, node.children, folder_opt, append_bookmark, imported_links, first_imported_id);
+            continue;
+        }
+
+        if (!node.url.has_value())
+            continue;
+        auto parsed_url = URL::Parser::basic_parse(*node.url);
+        if (!parsed_url.has_value())
+            continue;
+
+        Optional<String> title = node.title.is_empty() ? Optional<String> {} : Optional<String> { node.title };
+        auto item_id = append_bookmark(*parsed_url, title, Optional<String> {}, false, target_folder_id, true);
+        if (item_id.has_value() && !first_imported_id.has_value())
+            first_imported_id = item_id;
+        ++imported_links;
+    }
+}
+
+void BlujayOverlay::import_from_browser(Optional<String> target_folder_id)
+{
+    auto* hub = HubConnection::the_if_connected();
+    if (!hub)
+        return;
+
+    auto profiles_json = hub->discover_importable_browsers();
+    auto profiles = WebView::parse_importable_profiles_json(profiles_json);
+
+    auto colors = m_colors;
+    BlujayBrowserImportDialog dialog(AK::move(profiles), colors, &m_window);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    auto request = dialog.selected_request();
+    if (!request.has_value())
+        return;
+
+    auto result_json = hub->import_browser_data(WebView::serialize_browser_import_request_json(*request));
+    auto result = WebView::parse_browser_import_result_json(result_json);
+
+    size_t imported_bookmarks = 0;
+    Optional<String> first_imported_id;
+
+    if (request->import_bookmarks && !result.bookmarks.is_empty()) {
+        auto& store = Application::bookmark_store();
+        if (target_folder_id.has_value()) {
+            auto folder = store.find_item_by_id(*target_folder_id);
+            if (!folder.has_value() || !folder->is_folder())
+                target_folder_id.clear();
+        }
+
+        auto append_bookmark = [&](URL::URL const& url, Optional<String> const& title, Optional<String> const& favicon_hash, bool favicon_is_site_fallback, Optional<String> const& parent_id, bool load_cached_favicon) {
+            return append_bookmark_to_shelf_store(store, url, title, favicon_hash, favicon_is_site_fallback, parent_id, {}, load_cached_favicon);
+        };
+
+        Optional<String> destination = target_folder_id;
+        // Group root imports under "Imported from <Browser>" so top-level 1-9 Shelf shortcuts stay clean.
+        if (!destination.has_value()) {
+            auto folder_title = request->browser_name.is_empty()
+                ? "Imported"_string
+                : MUST(String::formatted("Imported from {}", request->browser_name));
+            auto wrapper_id = store.add_folder(folder_title);
+            first_imported_id = wrapper_id;
+            destination = wrapper_id;
+        }
+
+        import_browser_nodes_to_shelf_store(store, result.bookmarks, destination, append_bookmark, imported_bookmarks, first_imported_id);
+        if (target_folder_id.has_value())
+            m_collapsed_shelf_folders.remove(*target_folder_id);
+    }
+
+    if (isVisible()) {
+        set_active_pane(Pane::Shelf, false);
+        rebuild_rows();
+        if (first_imported_id.has_value())
+            select_shelf_item(qstring_from_ak_string(*first_imported_id));
+    }
+
+    auto browser_q = qstring_from_ak_string(request->browser_name);
+    QStringList parts;
+    if (imported_bookmarks > 0)
+        parts << (imported_bookmarks == 1 ? tr("1 bookmark") : tr("%1 bookmarks").arg(imported_bookmarks));
+    if (result.imported_cookies_count > 0)
+        parts << (result.imported_cookies_count == 1 ? tr("1 cookie") : tr("%1 cookies").arg(result.imported_cookies_count));
+
+    if (!parts.isEmpty()) {
+        auto summary = tr("Imported %1 from %2").arg(parts.join(tr(" & ")), browser_q);
+        if (result.skipped_encrypted_cookies > 0)
+            summary += tr(" (%1 encrypted cookies skipped)").arg(result.skipped_encrypted_cookies);
+        show_toast(summary);
+    } else if (result.warning.has_value()) {
+        show_toast(qstring_from_ak_string(*result.warning));
+    } else {
+        show_toast(tr("No bookmarks or cookies found to import"));
+    }
 }
 
 }

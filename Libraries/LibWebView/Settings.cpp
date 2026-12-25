@@ -580,10 +580,15 @@ void Settings::load_from_json(JsonValue const& json_value)
             });
         }
 
-        if (auto search_engine_name = search_engine->get_string(SEARCH_ENGINE_SELECTION_KEY); search_engine_name.has_value())
-            m_search_engine_settings.engine = find_search_engine_by_name(*search_engine_name);
+        if (auto selection = search_engine->get(SEARCH_ENGINE_SELECTION_KEY); selection.has_value()) {
+            if (selection->is_null())
+                m_search_engine_settings.engine = {};
+            else if (selection->is_string())
+                m_search_engine_settings.engine = find_search_engine_by_name(selection->as_string());
+        }
 
-        m_search_engine_settings.suggestions = search_engine->get_bool(SEARCH_SUGGESTIONS_ENABLED_KEY).value_or(false);
+        if (auto suggestions = search_engine->get_bool(SEARCH_SUGGESTIONS_ENABLED_KEY); suggestions.has_value())
+            m_search_engine_settings.suggestions = *suggestions;
     }
 
     auto load_site_setting = [&](AutoplaySiteSetting& site_setting, StringView key) {
@@ -881,6 +886,8 @@ void Settings::reset_to_defaults()
 
     m_new_tab_page_url = default_new_tab_page_url();
     m_languages = Web::default_preferred_languages();
+    // Blujay: Default to DuckDuckGo with search suggestions enabled since about:welcome is skipped.
+    m_search_engine_settings = { find_search_engine_by_name("DuckDuckGo"sv), true };
 
     for (auto const& variable : config_variable_definitions()) {
         m_config_variables[static_cast<size_t>(variable.id)] = variable.default_value;
@@ -890,12 +897,13 @@ void Settings::reset_to_defaults()
         General,
         Language,
     };
-    auto add_list = [&](StringView identifier, StringView name, StringView description, StringView url, ListCategory category = ListCategory::General) {
+    auto add_list = [&](StringView identifier, StringView name, StringView description, StringView url, ListCategory category = ListCategory::General, bool enabled_by_default = false) {
         m_content_blocker_lists.append({ MUST(String::from_utf8(identifier)), MUST(String::from_utf8(name)),
-            URL::Parser::basic_parse(url), false, true, category == ListCategory::Language, MUST(String::from_utf8(description)) });
+            URL::Parser::basic_parse(url), enabled_by_default, true, category == ListCategory::Language, MUST(String::from_utf8(description)) });
     };
-    add_list("easyList"sv, "EasyList"sv, "Blocks advertising on English-language websites."sv, "https://easylist.to/easylist/easylist.txt"sv);
-    add_list("easyPrivacy"sv, "EasyPrivacy"sv, "Blocks tracking scripts, pixels, and other tracking requests."sv, "https://easylist.to/easylist/easyprivacy.txt"sv);
+    // Blujay: Enable EasyList and EasyPrivacy by default (matching Ladybird's welcome wizard ad-blocking choice).
+    add_list("easyList"sv, "EasyList"sv, "Blocks advertising on English-language websites."sv, "https://easylist.to/easylist/easylist.txt"sv, ListCategory::General, true);
+    add_list("easyPrivacy"sv, "EasyPrivacy"sv, "Blocks tracking scripts, pixels, and other tracking requests."sv, "https://easylist.to/easylist/easyprivacy.txt"sv, ListCategory::General, true);
     add_list("easyListCookie"sv, "EasyList Cookie List"sv, "Blocks cookie banners and other cookie notices."sv, "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt"sv);
     add_list("fanboyAnnoyances"sv, "Fanboy's Annoyance List"sv, "Blocks pop-ups, social widgets, newsletters, and other annoyances."sv, "https://secure.fanboy.co.nz/fanboy-annoyance.txt"sv);
     add_list("fanboySocial"sv, "Fanboy's Social Blocking List"sv, "Blocks social media widgets and other social content."sv, "https://easylist.to/easylist/fanboy-social.txt"sv);

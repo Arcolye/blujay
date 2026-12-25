@@ -436,6 +436,148 @@ void KeycapHintBar::paintEvent(QPaintEvent*)
     }
 }
 
+BlujayAddressTip::BlujayAddressTip(QWidget* parent)
+    : QWidget(parent)
+    , m_text(tr("for new tab (or click here)"))
+{
+    setObjectName(QStringLiteral("BlujayAddressTip"));
+    setFocusPolicy(Qt::NoFocus);
+    setCursor(Qt::PointingHandCursor);
+    setAttribute(Qt::WA_TranslucentBackground, true);
+    hide();
+}
+
+void BlujayAddressTip::set_colors(BlujayOverlayColors const& colors)
+{
+    m_colors = colors;
+    update();
+}
+
+QSize BlujayAddressTip::sizeHint() const
+{
+    QFont key_font = font();
+    key_font.setPixelSize(12);
+    key_font.setWeight(QFont::Bold);
+    QFontMetrics key_metrics(key_font);
+
+    QFont text_font = font();
+    text_font.setPixelSize(13);
+    text_font.setWeight(QFont::DemiBold);
+    QFontMetrics text_metrics(text_font);
+
+    int key_width = max(24, key_metrics.horizontalAdvance(m_key) + 12);
+    int text_width = text_metrics.horizontalAdvance(m_text);
+    int total_width = HORIZONTAL_PADDING * 2 + key_width + KEYCAP_GAP + text_width + 4;
+    return { total_width, CARET_HEIGHT + BODY_HEIGHT + 2 };
+}
+
+BlujayAddressTip::Placement BlujayAddressTip::compute_placement(QRect const& anchor_rect, QSize const& container_size, QSize const& tip_size)
+{
+    static constexpr int EDGE_MARGIN = 12;
+    static constexpr int ANCHOR_GAP = 4;
+
+    int max_x = max(EDGE_MARGIN, container_size.width() - tip_size.width() - EDGE_MARGIN);
+    int preferred_x = anchor_rect.left() + 12;
+    int x = clamp(preferred_x, EDGE_MARGIN, max_x);
+
+    int max_y = max(EDGE_MARGIN, container_size.height() - tip_size.height() - EDGE_MARGIN);
+    int y = clamp(anchor_rect.bottom() + ANCHOR_GAP, EDGE_MARGIN, max_y);
+
+    // Aim the caret cleanly at the left region of the address bar, clamped inside the bubble's flat top edge.
+    int anchor_target_x = anchor_rect.left() + clamp(anchor_rect.width() / 8, 24, 56);
+    int min_caret_x = CORNER_RADIUS + CARET_HALF_WIDTH + 6;
+    int max_caret_x = max(min_caret_x, tip_size.width() - CORNER_RADIUS - CARET_HALF_WIDTH - 6);
+    int caret_x = clamp(anchor_target_x - x, min_caret_x, max_caret_x);
+
+    return { { x, y }, caret_x };
+}
+
+void BlujayAddressTip::position_below(QRect const& anchor_rect, QSize const& container_size)
+{
+    auto tip_size = sizeHint();
+    resize(tip_size);
+    auto placement = compute_placement(anchor_rect, container_size, tip_size);
+    m_caret_x = placement.caret_x;
+    move(placement.top_left);
+    update();
+}
+
+void BlujayAddressTip::mousePressEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton && on_clicked) {
+        event->accept();
+        on_clicked();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void BlujayAddressTip::paintEvent(QPaintEvent*)
+{
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    auto fill = m_colors.selection.isValid() ? m_colors.selection : palette().color(QPalette::Highlight);
+    auto text_color = m_colors.selection_text.isValid() ? m_colors.selection_text : palette().color(QPalette::HighlightedText);
+    auto border = m_colors.selection_border.isValid()
+        ? m_colors.selection_border
+        : blujay_with_alpha(text_color, 0.32);
+
+    qreal const left = 1.0;
+    qreal const right = width() - 1.0;
+    qreal const top = CARET_HEIGHT + 1.0;
+    qreal const bottom = height() - 1.0;
+    qreal const r = CORNER_RADIUS;
+    qreal const cx = clamp(static_cast<qreal>(m_caret_x), left + r + CARET_HALF_WIDTH + 2.0, right - r - CARET_HALF_WIDTH - 2.0);
+
+    // Draw a single continuous rounded-rect + upward caret path so fill and border meet seamlessly.
+    QPainterPath path;
+    path.moveTo(left + r, top);
+    path.lineTo(cx - CARET_HALF_WIDTH, top);
+    path.lineTo(cx, 1.0);
+    path.lineTo(cx + CARET_HALF_WIDTH, top);
+    path.lineTo(right - r, top);
+    path.arcTo(QRectF(right - 2 * r, top, 2 * r, 2 * r), 90.0, -90.0);
+    path.lineTo(right, bottom - r);
+    path.arcTo(QRectF(right - 2 * r, bottom - 2 * r, 2 * r, 2 * r), 0.0, -90.0);
+    path.lineTo(left + r, bottom);
+    path.arcTo(QRectF(left, bottom - 2 * r, 2 * r, 2 * r), 270.0, -90.0);
+    path.lineTo(left, top + r);
+    path.arcTo(QRectF(left, top, 2 * r, 2 * r), 180.0, -90.0);
+    path.closeSubpath();
+
+    painter.setBrush(fill);
+    painter.setPen(QPen(border, 1.25, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.drawPath(path);
+
+    QFont key_font = font();
+    key_font.setPixelSize(12);
+    key_font.setWeight(QFont::Bold);
+    QFontMetrics key_metrics(key_font);
+
+    QFont text_font = font();
+    text_font.setPixelSize(13);
+    text_font.setWeight(QFont::DemiBold);
+
+    int const key_width = max(24, key_metrics.horizontalAdvance(m_key) + 12);
+    qreal const body_cy = top + (bottom - top) / 2.0;
+    qreal const key_x = left + HORIZONTAL_PADDING;
+    QRectF cap_rect(key_x, body_cy - KEYCAP_HEIGHT / 2.0, key_width, KEYCAP_HEIGHT);
+
+    painter.setBrush(blujay_with_alpha(text_color, 0.16));
+    painter.setPen(QPen(blujay_with_alpha(text_color, 0.36), 1.0));
+    painter.drawRoundedRect(cap_rect, 5.0, 5.0);
+
+    painter.setFont(key_font);
+    painter.setPen(text_color);
+    painter.drawText(cap_rect, Qt::AlignCenter, m_key);
+
+    painter.setFont(text_font);
+    painter.setPen(text_color);
+    QRectF text_rect(cap_rect.right() + KEYCAP_GAP, top, right - (cap_rect.right() + KEYCAP_GAP) - HORIZONTAL_PADDING + 4.0, bottom - top);
+    painter.drawText(text_rect, Qt::AlignVCenter | Qt::AlignLeft, m_text);
+}
+
 PaneHeaderWidget::PaneHeaderWidget(QString title, int left_inset, QWidget* parent)
     : QWidget(parent)
     , m_title(title)

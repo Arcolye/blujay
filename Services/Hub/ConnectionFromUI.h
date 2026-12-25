@@ -90,6 +90,8 @@ private:
     virtual void reset_private_browsing_session() override;
     virtual void clear_session_site_data(WebView::IsPrivate, String session_key) override;
     virtual void delete_isolated_session_storage(String session_key) override;
+    virtual Messages::HubServer::DiscoverImportableBrowsersResponse discover_importable_browsers() override;
+    virtual Messages::HubServer::ImportBrowserDataResponse import_browser_data(String request_json) override;
     virtual void ui_info_changed(Hub::UIInfo info) override;
     virtual Messages::HubServer::ProcessSnapshotsResponse process_snapshots() override;
     virtual Messages::HubServer::TerminateProcessResponse terminate_process(u64 child_id) override;

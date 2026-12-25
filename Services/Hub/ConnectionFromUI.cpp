@@ -14,6 +14,7 @@
 #include <LibHTTP/HeaderList.h>
 #include <LibRequests/RequestClient.h>
 #include <LibWebCommon/Loader/UserAgent.h>
+#include <LibWebView/BrowserImporter.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/CaptureAuthorizer.h>
 #include <LibWebView/CrashReportStore.h>
@@ -1027,6 +1028,32 @@ void ConnectionFromUI::clear_session_site_data(WebView::IsPrivate is_private, St
 void ConnectionFromUI::delete_isolated_session_storage(String session_key)
 {
     Application::the().delete_isolated_session_storage(session_key);
+}
+
+Messages::HubServer::DiscoverImportableBrowsersResponse ConnectionFromUI::discover_importable_browsers()
+{
+    auto profiles = WebView::discover_importable_browsers();
+    return WebView::serialize_importable_profiles_json(profiles);
+}
+
+Messages::HubServer::ImportBrowserDataResponse ConnectionFromUI::import_browser_data(String request_json)
+{
+    auto request = WebView::parse_browser_import_request_json(request_json);
+    if (!request.has_value()) {
+        WebView::BrowserImportResult error_result;
+        error_result.warning = "Invalid browser import request."_string;
+        return WebView::serialize_browser_import_result_json(error_result);
+    }
+
+    auto* cookie_jar = Application::the().default_session().cookie_jar.ptr();
+    auto outcome = WebView::import_browser_data(*request, cookie_jar);
+    if (outcome.is_error()) {
+        WebView::BrowserImportResult error_result;
+        error_result.warning = MUST(String::formatted("Browser import failed: {}", outcome.error()));
+        return WebView::serialize_browser_import_result_json(error_result);
+    }
+
+    return WebView::serialize_browser_import_result_json(outcome.value());
 }
 
 void ConnectionFromUI::ui_info_changed(Hub::UIInfo info)

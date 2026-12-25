@@ -18,6 +18,7 @@
 #include <QCoreApplication>
 #include <QImage>
 #include <QKeyEvent>
+#include <QMouseEvent>
 
 using Ladybird::BlujayBackdrop;
 using Ladybird::BlujayOverlay;
@@ -574,4 +575,38 @@ TEST_CASE(location_edit_routes_move_up_and_down_to_overlay_selection)
     QCoreApplication::sendEvent(&edit, &cmd_delete);
     EXPECT(edit.text() == "hello world!");
 #endif
+}
+
+TEST_CASE(address_tip_positions_below_location_and_triggers_on_click)
+{
+    using Ladybird::BlujayAddressTip;
+
+    QRect anchor(140, 14, 620, 36);
+    QSize container(1000, 700);
+    QSize tip_size(260, 48);
+
+    auto placement = BlujayAddressTip::compute_placement(anchor, container, tip_size);
+    EXPECT(placement.top_left.y() > anchor.bottom());
+    EXPECT(placement.top_left.x() >= anchor.left());
+    EXPECT(placement.top_left.x() + tip_size.width() <= container.width());
+    EXPECT(placement.caret_x >= 24 && placement.caret_x <= tip_size.width() - 24);
+
+    // Narrow container clamps x within margins while keeping caret inside the bubble.
+    auto narrow = BlujayAddressTip::compute_placement(QRect(200, 14, 300, 36), QSize(320, 400), tip_size);
+    EXPECT(narrow.top_left.x() >= 12);
+    EXPECT(narrow.top_left.x() + tip_size.width() <= 320);
+    EXPECT(narrow.caret_x >= 24 && narrow.caret_x <= tip_size.width() - 24);
+
+    QWidget host;
+    host.resize(800, 600);
+    BlujayAddressTip tip(&host);
+    bool clicked = false;
+    tip.on_clicked = [&] { clicked = true; };
+    tip.position_below(anchor, host.size());
+    tip.show();
+    EXPECT(tip.size().width() > 120 && tip.size().height() > 36);
+
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(20, 24), QPointF(20, 24), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&tip, &press);
+    EXPECT(clicked);
 }

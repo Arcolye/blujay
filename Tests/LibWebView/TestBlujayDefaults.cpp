@@ -95,3 +95,45 @@ TEST_CASE(blujay_complete_first_run_notifies_on_persist_for_in_memory_settings)
     EXPECT(settings.first_run_complete());
     EXPECT(persisted_first_run);
 }
+
+TEST_CASE(blujay_onboarding_defaults_search_and_ad_blocking)
+{
+    auto path = settings_path("onboarding-defaults"sv);
+    remove_if_exists(path);
+
+    {
+        auto settings = WebView::Settings::create(path);
+
+        EXPECT(settings.search_engine_settings().engine.has_value());
+        EXPECT_EQ(settings.search_engine_settings().engine->name, "DuckDuckGo"sv);
+        EXPECT(settings.search_engine_settings().suggestions);
+
+        EXPECT(settings.content_blocker_enabled());
+        EXPECT(settings.filter_list_updates_enabled());
+        EXPECT(settings.automatic_filter_list_updates_allowed());
+
+        auto easy_list = settings.content_blocker_list("easyList"sv);
+        auto easy_privacy = settings.content_blocker_list("easyPrivacy"sv);
+        auto cookie_list = settings.content_blocker_list("easyListCookie"sv);
+        EXPECT(easy_list.has_value() && easy_list->enabled);
+        EXPECT(easy_privacy.has_value() && easy_privacy->enabled);
+        EXPECT(cookie_list.has_value() && !cookie_list->enabled);
+
+        // Explicitly disabling each default persists and reloads cleanly.
+        settings.set_search_engine_settings({ {}, false });
+        settings.set_content_blocker_enabled(false);
+        settings.set_filter_list_updates_enabled(false);
+        settings.set_content_blocker_list_enabled("easyList"sv, false);
+        settings.set_content_blocker_list_enabled("easyPrivacy"sv, false);
+    }
+
+    auto reloaded = WebView::Settings::create(path);
+    EXPECT(!reloaded.search_engine_settings().engine.has_value());
+    EXPECT(!reloaded.search_engine_settings().suggestions);
+    EXPECT(!reloaded.content_blocker_enabled());
+    EXPECT(!reloaded.filter_list_updates_enabled());
+    EXPECT(!reloaded.content_blocker_list("easyList"sv)->enabled);
+    EXPECT(!reloaded.content_blocker_list("easyPrivacy"sv)->enabled);
+
+    remove_if_exists(path);
+}

@@ -281,11 +281,12 @@ struct WEBVIEW_API SettingsData {
     CrashReportSending m_crash_report_sending { CrashReportSending::AskMe };
 
     bool m_background_networking_enabled { true };
-    bool m_filter_list_updates_enabled { false };
+    // Blujay: Enable ad/tracker blocking and automatic filter list updates by default since about:welcome is skipped.
+    bool m_filter_list_updates_enabled { true };
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
     bool m_update_checks_enabled { true };
 #endif
-    bool m_content_blocker_enabled { false };
+    bool m_content_blocker_enabled { true };
     HashTable<String> m_content_blocker_disabled_sites;
     Vector<ContentBlockerList> m_content_blocker_lists;
     String m_custom_content_blocker_filters;

@@ -184,6 +184,8 @@ endpoint HubServer
     reset_private_browsing_session() =|
     clear_session_site_data(WebView::IsPrivate is_private, String session_key) =|
     delete_isolated_session_storage(String session_key) =|
+    discover_importable_browsers() => (String profiles_json)
+    import_browser_data(String request_json) => (String result_json)
     ui_info_changed(Hub::UIInfo info) =|
 
     process_snapshots() => (Vector<WebView::ProcessSnapshot> processes)

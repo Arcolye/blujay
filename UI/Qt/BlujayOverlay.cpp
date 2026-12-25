@@ -239,17 +239,21 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     top_row->setContentsMargins(0, 0, 0, 0);
     top_row->setSpacing(8);
 #if defined(AK_OS_MACOS)
-    m_back_button = make_button(top_inner, QStringLiteral("←"), tr("Back (⌘←)"));
-    m_forward_button = make_button(top_inner, QStringLiteral("→"), tr("Forward (⌘→)"));
-    m_reload_button = make_button(top_inner, QStringLiteral("↻"), tr("Reload (⌘R)"));
+    m_back_button = make_button(top_inner, {}, tr("Back (⌘←)"));
+    m_forward_button = make_button(top_inner, {}, tr("Forward (⌘→)"));
+    m_reload_button = make_button(top_inner, {}, tr("Reload (⌘R)"));
 #else
-    m_back_button = make_button(top_inner, QStringLiteral("←"), tr("Back (Ctrl+Left)"));
-    m_forward_button = make_button(top_inner, QStringLiteral("→"), tr("Forward (Ctrl+Right)"));
-    m_reload_button = make_button(top_inner, QStringLiteral("↻"), tr("Reload (F5)"));
+    m_back_button = make_button(top_inner, {}, tr("Back (Ctrl+Left)"));
+    m_forward_button = make_button(top_inner, {}, tr("Forward (Ctrl+Right)"));
+    m_reload_button = make_button(top_inner, {}, tr("Reload (F5)"));
 #endif
+    m_back_button->setAccessibleName(tr("Back"));
+    m_forward_button->setAccessibleName(tr("Forward"));
+    m_reload_button->setAccessibleName(tr("Reload"));
     for (auto* button : { m_back_button, m_forward_button, m_reload_button }) {
         button->setObjectName("BlujayNavButton");
         button->setFixedSize(36, 36);
+        button->setIconSize({ TOOLBAR_ICON_SIZE, TOOLBAR_ICON_SIZE });
         top_row->addWidget(button);
     }
     m_back_button->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -278,9 +282,11 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_location->installEventFilter(this);
     top_row->addWidget(m_location, 1);
 
-    m_new_tab_button = make_button(top_inner, QStringLiteral("+"), tr("New tab (T)"));
+    m_new_tab_button = make_button(top_inner, {}, tr("New tab (T)"));
+    m_new_tab_button->setAccessibleName(tr("New tab"));
     m_new_tab_button->setObjectName("BlujayNavButton");
     m_new_tab_button->setFixedSize(36, 36);
+    m_new_tab_button->setIconSize({ TOOLBAR_ICON_SIZE, TOOLBAR_ICON_SIZE });
     m_new_tab_button->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_new_tab_button, &QWidget::customContextMenuRequested, this, [this](QPoint pos) {
         if (m_mode == Mode::Switcher)
@@ -1181,6 +1187,19 @@ void BlujayOverlay::apply_theme()
     if (m_footer_divider)
         m_footer_divider->setStyleSheet(divider_style);
 
+    auto nav_icon_color = colors.text.isValid() ? colors.text : palette().color(QPalette::ButtonText);
+    auto nav_disabled_icon_color = colors.muted_text.isValid()
+        ? blujay_with_alpha(colors.muted_text, 0.55)
+        : palette().color(QPalette::Disabled, QPalette::ButtonText);
+    if (m_back_button)
+        m_back_button->setIcon(create_chrome_icon(ChromeIcon::Back, nav_icon_color, nav_disabled_icon_color, TOOLBAR_ICON_SIZE));
+    if (m_forward_button)
+        m_forward_button->setIcon(create_chrome_icon(ChromeIcon::Forward, nav_icon_color, nav_disabled_icon_color, TOOLBAR_ICON_SIZE));
+    if (m_reload_button)
+        m_reload_button->setIcon(create_chrome_icon(ChromeIcon::Reload, nav_icon_color, nav_disabled_icon_color, TOOLBAR_ICON_SIZE));
+    if (m_new_tab_button)
+        m_new_tab_button->setIcon(create_chrome_icon(ChromeIcon::NewTab, nav_icon_color, nav_disabled_icon_color, TOOLBAR_ICON_SIZE));
+
     auto footer_icon_color = colors.muted_text.isValid() ? colors.muted_text : palette().color(QPalette::ButtonText);
     if (m_history_button)
         m_history_button->setIcon(create_history_chrome_icon(footer_icon_color));
@@ -1199,7 +1218,7 @@ void BlujayOverlay::apply_theme()
                           selection-background-color: %4; selection-color: %5; }
         #BlujayLocation:focus { border-color: %6; }
         #BlujayRows { font-size: 14px; border: none; background: transparent; outline: none; color: %3; }
-        #BlujayNavButton { font-size: 17px; padding: 0; border-radius: 9px; color: %3; background: transparent; border: none; }
+        #BlujayNavButton { padding: 0; border-radius: 9px; color: %3; background: transparent; border: none; }
         #BlujayNavButton:hover { background: %8; }
         #BlujayNavButton:disabled { color: %7; }
         #BlujayFooterButton { font-size: 12px; font-weight: 600; padding: 0; border-radius: 7px; color: %7; background: transparent; border: none; }

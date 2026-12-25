@@ -1243,8 +1243,10 @@ void Application::will_create_event_loop(Main::Arguments& arguments)
     new PNGMimeConverter;
 #endif
 #if defined(AK_OS_LINUX)
-    // Blujay: Match com.blujaybrowser.Blujay.desktop so Wayland, DefaultBrowserLinux, and desktop rules stay consistent and distinct from Ladybird.
-    QGuiApplication::setDesktopFileName(QStringLiteral("com.blujaybrowser.Blujay"));
+    // Blujay: Match com.blujaybrowser.Blujay in releases and com.blujaybrowser.Blujay.Development in dev builds
+    // so Wayland, launchers, DefaultBrowserLinux, and desktop rules stay consistent and distinct from both Ladybird
+    // and each other (mirroring macOS bundle identifiers).
+    QGuiApplication::setDesktopFileName(QStringLiteral(BROWSER_BUNDLE_IDENTIFIER));
     Ladybird::clip_translucent_windows_that_cannot_blend();
 #endif
 #if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)

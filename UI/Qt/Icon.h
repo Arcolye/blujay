@@ -98,6 +98,8 @@ QIcon create_reload_to_stop_icon(QPalette const&, ChromeStyle::WindowActivity, q
 QIcon create_translate_icon(QPalette const&, bool page_is_translated);
 // The icon in one color, whatever its state.
 QIcon create_chrome_icon(ChromeIcon, QColor const&);
+// The icon in custom normal and disabled colors, at a chosen logical size.
+QIcon create_chrome_icon(ChromeIcon, QColor const& normal_color, QColor const& disabled_color, int logical_size = CHROME_ICON_CANVAS_SIZE);
 QPixmap create_chrome_icon_pixmap(ChromeIcon, QColor, qreal device_pixel_ratio);
 
 QSize physical_size_for_device_pixel_ratio(QSize size, qreal device_pixel_ratio);

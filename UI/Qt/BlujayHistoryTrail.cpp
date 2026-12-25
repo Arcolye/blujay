@@ -339,11 +339,12 @@ public:
         setAttribute(Qt::WA_NoSystemBackground);
 #endif
 
-        auto make_nav_button = [&](QString const& label, QString const& tooltip) -> QToolButton* {
+        auto make_nav_button = [&](QString const& accessible_name, QString const& tooltip) -> QToolButton* {
             auto* button = new QToolButton(this);
             button->setObjectName("BlujayNavPillButton");
-            button->setText(label);
+            button->setAccessibleName(accessible_name);
             button->setToolTip(tooltip);
+            button->setIconSize({ TOOLBAR_ICON_SIZE, TOOLBAR_ICON_SIZE });
             button->setAutoRaise(true);
             button->setFocusPolicy(Qt::NoFocus);
             button->setCursor(Qt::PointingHandCursor);
@@ -352,11 +353,11 @@ public:
         };
 
 #if defined(AK_OS_MACOS)
-        m_back_button = make_nav_button(QStringLiteral("←"), tr("Back (⌘←)"));
-        m_forward_button = make_nav_button(QStringLiteral("→"), tr("Forward (⌘→)"));
+        m_back_button = make_nav_button(tr("Back"), tr("Back (⌘←)"));
+        m_forward_button = make_nav_button(tr("Forward"), tr("Forward (⌘→)"));
 #else
-        m_back_button = make_nav_button(QStringLiteral("←"), tr("Back (Ctrl+Left)"));
-        m_forward_button = make_nav_button(QStringLiteral("→"), tr("Forward (Ctrl+Right)"));
+        m_back_button = make_nav_button(tr("Back"), tr("Back (Ctrl+Left)"));
+        m_forward_button = make_nav_button(tr("Forward"), tr("Forward (Ctrl+Right)"));
 #endif
 
         connect(m_back_button, &QToolButton::clicked, this, [this] {
@@ -402,6 +403,7 @@ public:
             m_back_button->setProperty("closeGate", m_back_is_close_gate);
             m_back_button->style()->unpolish(m_back_button);
             m_back_button->style()->polish(m_back_button);
+            update_button_icons();
             m_back_button->update();
         }
 
@@ -438,9 +440,13 @@ public:
         auto close_gate_bg = with_alpha(close_gate, colors.is_dark ? 42 : 30);
         auto close_gate_hover = with_alpha(close_gate, colors.is_dark ? 72 : 52);
 
+        m_icon_color = text_color;
+        m_disabled_icon_color = muted_color;
+        m_close_gate_icon_color = close_gate;
+        update_button_icons();
+
         setStyleSheet(QStringLiteral(R"(
             #BlujayNavPillButton {
-                font-size: 17px;
                 padding: 0;
                 border-radius: 9px;
                 color: %1;
@@ -590,12 +596,26 @@ protected:
 #endif
 
 private:
+    void update_button_icons()
+    {
+        auto icon_color = m_icon_color.isValid() ? m_icon_color : QColor(Qt::white);
+        auto disabled_color = m_disabled_icon_color.isValid() ? m_disabled_icon_color : with_alpha(icon_color, 130);
+        auto back_color = m_back_is_close_gate && m_close_gate_icon_color.isValid() ? m_close_gate_icon_color : icon_color;
+        if (m_back_button)
+            m_back_button->setIcon(create_chrome_icon(ChromeIcon::Back, back_color, disabled_color, TOOLBAR_ICON_SIZE));
+        if (m_forward_button)
+            m_forward_button->setIcon(create_chrome_icon(ChromeIcon::Forward, icon_color, disabled_color, TOOLBAR_ICON_SIZE));
+    }
+
     QToolButton* m_back_button { nullptr };
     QToolButton* m_forward_button { nullptr };
     QRect m_card_rect;
     BlujayOverlayColors m_colors;
     QColor m_surface_color;
     QColor m_border_color;
+    QColor m_icon_color;
+    QColor m_disabled_icon_color;
+    QColor m_close_gate_icon_color;
     bool m_back_is_close_gate { false };
     bool m_hovered { false };
 #if defined(AK_OS_MACOS)

@@ -143,6 +143,237 @@ void BlujayLocationEdit::contextMenuEvent(QContextMenuEvent* event)
     menu->popup(event->globalPos());
 }
 
+static bool is_vector_keycap_symbol(QChar ch)
+{
+    switch (ch.unicode()) {
+    case 0x2190: // ←
+    case 0x2191: // ↑
+    case 0x2192: // →
+    case 0x2193: // ↓
+    case 0x21B5: // ↵
+    case 0x21C4: // ⇄
+        return true;
+    default:
+        return false;
+    }
+}
+
+static qreal vector_symbol_scale(QFont const& font, QFontMetrics const& metrics)
+{
+    int px = font.pixelSize() > 0 ? font.pixelSize() : metrics.height();
+    return clamp(static_cast<qreal>(px) / 11.0, 0.75, 1.5);
+}
+
+static qreal vector_symbol_advance(QChar ch, qreal scale)
+{
+    switch (ch.unicode()) {
+    case 0x2191: // ↑
+    case 0x2193: // ↓
+        return 8.0 * scale;
+    case 0x21C4: // ⇄
+        return 11.5 * scale;
+    default: // ←, →, ↵
+        return 10.5 * scale;
+    }
+}
+
+static bool contains_vector_keycap_symbol(QString const& text)
+{
+    for (QChar ch : text) {
+        if (is_vector_keycap_symbol(ch))
+            return true;
+    }
+    return false;
+}
+
+static qreal measure_vector_symbol_text(QString const& text, QFont const& font, QFontMetrics const& metrics)
+{
+    if (!contains_vector_keycap_symbol(text))
+        return static_cast<qreal>(metrics.horizontalAdvance(text));
+
+    qreal const scale = vector_symbol_scale(font, metrics);
+    qreal total = 0.0;
+    QString run;
+    bool prev_was_symbol = false;
+
+    auto flush_run = [&]() {
+        if (run.isEmpty())
+            return;
+        if (prev_was_symbol && !run.front().isSpace())
+            total += 1.0 * scale;
+        total += static_cast<qreal>(metrics.horizontalAdvance(run));
+        prev_was_symbol = false;
+        run.clear();
+    };
+
+    for (QChar ch : text) {
+        if (is_vector_keycap_symbol(ch)) {
+            bool had_non_space_text = !run.isEmpty() && !run.back().isSpace();
+            flush_run();
+            if (prev_was_symbol)
+                total += 1.5 * scale;
+            else if (had_non_space_text)
+                total += 1.0 * scale;
+            total += vector_symbol_advance(ch, scale);
+            prev_was_symbol = true;
+        } else {
+            run.append(ch);
+        }
+    }
+    flush_run();
+    return total;
+}
+
+static void draw_vector_keycap_symbol(QPainter& painter, QChar ch, QPointF center, qreal scale, QColor const& color)
+{
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(color, max(1.2, 1.35 * scale), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+
+    qreal const cx = center.x();
+    qreal const cy = center.y();
+
+    switch (ch.unicode()) {
+    case 0x2190: { // ←
+        qreal const dx = 3.8 * scale;
+        qreal const hd = 2.6 * scale;
+        painter.drawLine(QPointF(cx + dx, cy), QPointF(cx - dx, cy));
+        QPainterPath head;
+        head.moveTo(cx - dx + hd, cy - hd);
+        head.lineTo(cx - dx, cy);
+        head.lineTo(cx - dx + hd, cy + hd);
+        painter.drawPath(head);
+        break;
+    }
+    case 0x2192: { // →
+        qreal const dx = 3.8 * scale;
+        qreal const hd = 2.6 * scale;
+        painter.drawLine(QPointF(cx - dx, cy), QPointF(cx + dx, cy));
+        QPainterPath head;
+        head.moveTo(cx + dx - hd, cy - hd);
+        head.lineTo(cx + dx, cy);
+        head.lineTo(cx + dx - hd, cy + hd);
+        painter.drawPath(head);
+        break;
+    }
+    case 0x2191: { // ↑
+        qreal const dy = 3.8 * scale;
+        qreal const hd = 2.3 * scale;
+        painter.drawLine(QPointF(cx, cy + dy), QPointF(cx, cy - dy));
+        QPainterPath head;
+        head.moveTo(cx - hd, cy - dy + hd);
+        head.lineTo(cx, cy - dy);
+        head.lineTo(cx + hd, cy - dy + hd);
+        painter.drawPath(head);
+        break;
+    }
+    case 0x2193: { // ↓
+        qreal const dy = 3.8 * scale;
+        qreal const hd = 2.3 * scale;
+        painter.drawLine(QPointF(cx, cy - dy), QPointF(cx, cy + dy));
+        QPainterPath head;
+        head.moveTo(cx - hd, cy + dy - hd);
+        head.lineTo(cx, cy + dy);
+        head.lineTo(cx + hd, cy + dy - hd);
+        painter.drawPath(head);
+        break;
+    }
+    case 0x21B5: { // ↵
+        qreal const dx = 3.6 * scale;
+        qreal const top_y = cy - 3.0 * scale;
+        qreal const base_y = cy + 1.2 * scale;
+        qreal const hd = 2.3 * scale;
+        QPainterPath stem;
+        stem.moveTo(cx + dx, top_y);
+        stem.lineTo(cx + dx, base_y);
+        stem.lineTo(cx - dx, base_y);
+        painter.drawPath(stem);
+        QPainterPath head;
+        head.moveTo(cx - dx + hd, base_y - hd);
+        head.lineTo(cx - dx, base_y);
+        head.lineTo(cx - dx + hd, base_y + hd);
+        painter.drawPath(head);
+        break;
+    }
+    case 0x21C4: { // ⇄
+        qreal const dx = 3.8 * scale;
+        qreal const dy = 2.2 * scale;
+        qreal const hd = 1.8 * scale;
+        painter.drawLine(QPointF(cx - dx, cy - dy), QPointF(cx + dx, cy - dy));
+        QPainterPath top_head;
+        top_head.moveTo(cx + dx - hd, cy - dy - hd);
+        top_head.lineTo(cx + dx, cy - dy);
+        top_head.lineTo(cx + dx - hd, cy - dy + hd);
+        painter.drawPath(top_head);
+
+        painter.drawLine(QPointF(cx + dx, cy + dy), QPointF(cx - dx, cy + dy));
+        QPainterPath bottom_head;
+        bottom_head.moveTo(cx - dx + hd, cy + dy - hd);
+        bottom_head.lineTo(cx - dx, cy + dy);
+        bottom_head.lineTo(cx - dx + hd, cy + dy + hd);
+        painter.drawPath(bottom_head);
+        break;
+    }
+    default:
+        break;
+    }
+
+    painter.restore();
+}
+
+static void draw_vector_symbol_text(QPainter& painter, QRectF const& rect, Qt::Alignment alignment, QString const& text, QFont const& font, QFontMetrics const& metrics, QColor const& color)
+{
+    painter.setFont(font);
+    painter.setPen(color);
+
+    if (!contains_vector_keycap_symbol(text)) {
+        painter.drawText(rect, alignment, text);
+        return;
+    }
+
+    qreal const scale = vector_symbol_scale(font, metrics);
+    qreal const total_width = measure_vector_symbol_text(text, font, metrics);
+    qreal x = rect.left();
+    if (alignment & Qt::AlignHCenter)
+        x = rect.center().x() - total_width / 2.0;
+    else if (alignment & Qt::AlignRight)
+        x = rect.right() - total_width;
+
+    QString run;
+    bool prev_was_symbol = false;
+
+    auto flush_run = [&]() {
+        if (run.isEmpty())
+            return;
+        if (prev_was_symbol && !run.front().isSpace())
+            x += 1.0 * scale;
+        qreal const run_width = static_cast<qreal>(metrics.horizontalAdvance(run));
+        painter.drawText(QRectF(x, rect.top(), run_width + 2.0, rect.height()), Qt::AlignVCenter | Qt::AlignLeft, run);
+        x += run_width;
+        prev_was_symbol = false;
+        run.clear();
+    };
+
+    for (QChar ch : text) {
+        if (is_vector_keycap_symbol(ch)) {
+            bool had_non_space_text = !run.isEmpty() && !run.back().isSpace();
+            flush_run();
+            if (prev_was_symbol)
+                x += 1.5 * scale;
+            else if (had_non_space_text)
+                x += 1.0 * scale;
+            qreal const adv = vector_symbol_advance(ch, scale);
+            draw_vector_keycap_symbol(painter, ch, QPointF(x + adv / 2.0, rect.center().y()), scale, color);
+            x += adv;
+            prev_was_symbol = true;
+        } else {
+            run.append(ch);
+        }
+    }
+    flush_run();
+}
+
 KeycapHintBar::KeycapHintBar(QWidget* parent)
     : QWidget(parent)
 {
@@ -187,8 +418,8 @@ void KeycapHintBar::paintEvent(QPaintEvent*)
     constexpr int key_height = 20;
 
     for (auto const& hint : m_hints) {
-        int key_width = max(22, key_metrics.horizontalAdvance(hint.key) + 12);
-        int label_width = label_metrics.horizontalAdvance(hint.label);
+        int key_width = max(22, static_cast<int>(std::ceil(measure_vector_symbol_text(hint.key, key_font, key_metrics))) + 12);
+        int label_width = static_cast<int>(std::ceil(measure_vector_symbol_text(hint.label, label_font, label_metrics)));
         int item_width = key_width + 6 + label_width;
         if (x > 0 && x + item_width > width())
             break;
@@ -198,13 +429,8 @@ void KeycapHintBar::paintEvent(QPaintEvent*)
         painter.setBrush(key_bg);
         painter.drawRoundedRect(cap_rect, 5.0, 5.0);
 
-        painter.setFont(key_font);
-        painter.setPen(key_text);
-        painter.drawText(cap_rect, Qt::AlignCenter, hint.key);
-
-        painter.setFont(label_font);
-        painter.setPen(label_text);
-        painter.drawText(QRect(x + key_width + 6, 0, label_width + 2, height()), Qt::AlignVCenter | Qt::AlignLeft, hint.label);
+        draw_vector_symbol_text(painter, cap_rect, Qt::AlignCenter, hint.key, key_font, key_metrics, key_text);
+        draw_vector_symbol_text(painter, QRectF(x + key_width + 6, 0, label_width + 2, height()), Qt::AlignVCenter | Qt::AlignLeft, hint.label, label_font, label_metrics, label_text);
 
         x += item_width + 16;
     }
@@ -1202,7 +1428,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         pill_font.setPixelSize(10);
         pill_font.setWeight(QFont::DemiBold);
         QFontMetrics fm(pill_font);
-        qreal w = max(min_w, static_cast<qreal>(fm.horizontalAdvance(text) + 12));
+        qreal w = max(min_w, std::ceil(measure_vector_symbol_text(text, pill_font, fm)) + 12.0);
         qreal h = 19.0;
         QRectF r(right_edge - w, header_center_y - h / 2.0, w, h);
 
@@ -1213,9 +1439,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         painter.setBrush(bg);
         painter.drawRoundedRect(r, radius, radius);
 
-        painter.setFont(pill_font);
-        painter.setPen(fg);
-        painter.drawText(r, Qt::AlignCenter, text);
+        draw_vector_symbol_text(painter, r, Qt::AlignCenter, text, pill_font, fm, fg);
         right_edge = r.left() - 6.0;
     };
 

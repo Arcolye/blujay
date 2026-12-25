@@ -1243,6 +1243,11 @@ QIcon create_chrome_icon(ChromeIcon icon, QColor const& color)
     return QIcon(new ChromeIconEngine(icon, chrome_icon_painter_path(icon), { color, color, color, color }, CHROME_ICON_CANVAS_SIZE));
 }
 
+QIcon create_chrome_icon(ChromeIcon icon, QColor const& normal_color, QColor const& disabled_color, int logical_size)
+{
+    return QIcon(new ChromeIconEngine(icon, chrome_icon_painter_path(icon), { normal_color, normal_color, disabled_color, normal_color }, logical_size));
+}
+
 QSize physical_size_for_device_pixel_ratio(QSize size, qreal device_pixel_ratio)
 {
     return {

@@ -581,32 +581,45 @@ TEST_CASE(address_tip_positions_below_location_and_triggers_on_click)
 {
     using Ladybird::BlujayAddressTip;
 
-    QRect anchor(140, 14, 620, 36);
-    QSize container(1000, 700);
-    QSize tip_size(260, 48);
+    QRect anchor(180, 14, 720, 36);
+    QSize container(1100, 760);
+    QSize card_size(270, 44);
 
-    auto placement = BlujayAddressTip::compute_placement(anchor, container, tip_size);
-    EXPECT(placement.top_left.y() > anchor.bottom());
-    EXPECT(placement.top_left.x() >= anchor.left());
-    EXPECT(placement.top_left.x() + tip_size.width() <= container.width());
-    EXPECT(placement.caret_x >= 24 && placement.caret_x <= tip_size.width() - 24);
+    auto placement = BlujayAddressTip::compute_placement(anchor, container, card_size);
+    QRect global_card = placement.card_rect.translated(placement.widget_rect.topLeft());
+    QPointF global_tip = placement.arrow_tip + placement.widget_rect.topLeft();
 
-    // Narrow container clamps x within margins while keeping caret inside the bubble.
-    auto narrow = BlujayAddressTip::compute_placement(QRect(200, 14, 300, 36), QSize(320, 400), tip_size);
-    EXPECT(narrow.top_left.x() >= 12);
-    EXPECT(narrow.top_left.x() + tip_size.width() <= 320);
-    EXPECT(narrow.caret_x >= 24 && narrow.caret_x <= tip_size.width() - 24);
+    // Card sits closer to the horizontal center and well below the address bar so a sweeping arrow extends up to it.
+    EXPECT(global_card.top() >= anchor.bottom() + 80);
+    EXPECT(global_card.left() > anchor.left());
+    EXPECT(global_card.right() <= container.width());
+    EXPECT(global_tip.y() <= anchor.bottom() + 12.0);
+    EXPECT(global_tip.x() >= anchor.left() && global_tip.x() <= anchor.right());
+    EXPECT(global_tip.x() < global_card.center().x());
+
+    // Narrow container keeps the widget and card clamped inside bounds.
+    auto narrow = BlujayAddressTip::compute_placement(QRect(40, 14, 240, 36), QSize(340, 420), card_size);
+    QRect narrow_card = narrow.card_rect.translated(narrow.widget_rect.topLeft());
+    EXPECT(narrow_card.left() >= 16);
+    EXPECT(narrow_card.right() <= 340);
 
     QWidget host;
-    host.resize(800, 600);
+    host.resize(1100, 760);
     BlujayAddressTip tip(&host);
     bool clicked = false;
     tip.on_clicked = [&] { clicked = true; };
     tip.position_below(anchor, host.size());
     tip.show();
-    EXPECT(tip.size().width() > 120 && tip.size().height() > 36);
 
-    QMouseEvent press(QEvent::MouseButtonPress, QPointF(20, 24), QPointF(20, 24), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-    QCoreApplication::sendEvent(&tip, &press);
+    auto live_placement = BlujayAddressTip::compute_placement(anchor, host.size(), tip.card_size_hint());
+    // Clicking outside the card in the transparent arrow region does not trigger on_clicked.
+    QMouseEvent outside_press(QEvent::MouseButtonPress, QPointF(4, 4), QPointF(4, 4), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&tip, &outside_press);
+    EXPECT(!clicked);
+
+    // Clicking inside the hint card triggers on_clicked.
+    QPointF inside = live_placement.card_rect.center();
+    QMouseEvent inside_press(QEvent::MouseButtonPress, inside, inside, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&tip, &inside_press);
     EXPECT(clicked);
 }

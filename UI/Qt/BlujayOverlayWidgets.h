@@ -143,14 +143,16 @@ private:
     BlujayOverlayColors m_colors;
 };
 
-// First-run callout bubble with an upward-pointing caret anchored beneath the address bar: "[T] for new tab (or click here)".
+// First-run callout card near the upper-center of the overlay with a large, curved hand-drawn arrow pointing to the
+// address bar: "[T] for new tab (or click here)".
 class BlujayAddressTip final : public QWidget {
 public:
     AK_ALLOC_WITH_KMALLOC;
 
     struct Placement {
-        QPoint top_left;
-        int caret_x { 0 };
+        QRect widget_rect;
+        QRect card_rect;        // In widget-local coordinates.
+        QPointF arrow_tip;      // In widget-local coordinates (pointing at the address bar).
     };
 
     explicit BlujayAddressTip(QWidget* parent = nullptr);
@@ -160,26 +162,28 @@ public:
     void set_colors(BlujayOverlayColors const&);
     void position_below(QRect const& anchor_rect, QSize const& container_size);
 
-    static Placement compute_placement(QRect const& anchor_rect, QSize const& container_size, QSize const& tip_size);
+    static Placement compute_placement(QRect const& anchor_rect, QSize const& container_size, QSize const& card_size);
+    QSize card_size_hint() const;
 
     virtual QSize sizeHint() const override;
 
 protected:
     virtual void paintEvent(QPaintEvent*) override;
+    virtual void mouseMoveEvent(QMouseEvent*) override;
     virtual void mousePressEvent(QMouseEvent*) override;
 
 private:
-    static constexpr int CARET_HEIGHT = 8;
-    static constexpr int CARET_HALF_WIDTH = 8;
-    static constexpr int CORNER_RADIUS = 10;
-    static constexpr int BODY_HEIGHT = 38;
-    static constexpr int HORIZONTAL_PADDING = 14;
-    static constexpr int KEYCAP_HEIGHT = 22;
-    static constexpr int KEYCAP_GAP = 8;
+    static constexpr int CORNER_RADIUS = 12;
+    static constexpr int CARD_HEIGHT = 44;
+    static constexpr int HORIZONTAL_PADDING = 16;
+    static constexpr int KEYCAP_HEIGHT = 24;
+    static constexpr int KEYCAP_GAP = 9;
+    static constexpr int PAINT_MARGIN = 26;
 
     QString m_key { QStringLiteral("T") };
     QString m_text;
-    int m_caret_x { 28 };
+    QRect m_card_rect;
+    QPointF m_arrow_tip;
     BlujayOverlayColors m_colors;
 };
 

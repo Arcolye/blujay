@@ -17,6 +17,7 @@
 
 #include <QColor>
 #include <QListWidget>
+#include <QPainterPath>
 #include <QPoint>
 #include <QRect>
 #include <QString>
@@ -145,17 +146,18 @@ private:
 
 // First-run callout card near the upper-center of the overlay with a large, curved hand-drawn arrow pointing to the
 // address bar: "[T] for new tab (or click here)".
-class BlujayAddressTip final : public QWidget {
+class BlujayNewTabTip final : public QWidget {
 public:
     AK_ALLOC_WITH_KMALLOC;
 
     struct Placement {
         QRect widget_rect;
-        QRect card_rect;        // In widget-local coordinates.
-        QPointF arrow_tip;      // In widget-local coordinates (pointing at the address bar).
+        QRect card_rect;    // In widget-local coordinates.
+        QPointF arrow_tip;  // In widget-local coordinates, just below the new tab button.
+        QPainterPath arrow; // The inked outline of the arrow, in widget-local coordinates.
     };
 
-    explicit BlujayAddressTip(QWidget* parent = nullptr);
+    explicit BlujayNewTabTip(QWidget* parent = nullptr);
 
     Function<void()> on_clicked;
 
@@ -183,7 +185,7 @@ private:
     QString m_key { QStringLiteral("T") };
     QString m_text;
     QRect m_card_rect;
-    QPointF m_arrow_tip;
+    QPainterPath m_arrow;
     BlujayOverlayColors m_colors;
 };
 

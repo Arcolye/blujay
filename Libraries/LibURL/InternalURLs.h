@@ -20,9 +20,11 @@ namespace URL {
     __URL_ENUMERATE(downloads)   \
     __URL_ENUMERATE(extensions)  \
     __URL_ENUMERATE(history)     \
+    __URL_ENUMERATE(import)      \
     __URL_ENUMERATE(licenses)    \
     __URL_ENUMERATE(newtab)      \
     __URL_ENUMERATE(settings)    \
+    __URL_ENUMERATE(shortcuts)   \
     __URL_ENUMERATE(support)     \
     __URL_ENUMERATE(version)     \
     __URL_ENUMERATE(welcome)

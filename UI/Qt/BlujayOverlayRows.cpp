@@ -679,8 +679,6 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
             empty->setFlags(Qt::NoItemFlags);
             empty->setData(ROW_IS_EMPTY_STATE_ROLE, true);
         }
-        if (m_empty_shelf_import_bar)
-            m_empty_shelf_import_bar->hide();
         return best_match;
     }
 
@@ -750,14 +748,11 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
     };
     walk_tree(walk_tree, root_items, 0, {}, BlujayTabTree::FolderMode::Default);
 
-    bool const shelf_is_empty = m_shelf_rows->count() == 0;
-    if (shelf_is_empty) {
+    if (m_shelf_rows->count() == 0) {
         auto* empty = new QListWidgetItem(tr("Your Shelf is empty.\nDrag a tab here, press S to save, or G for a folder."), m_shelf_rows);
         empty->setFlags(Qt::NoItemFlags);
         empty->setData(ROW_IS_EMPTY_STATE_ROLE, true);
     }
-    if (m_empty_shelf_import_bar)
-        m_empty_shelf_import_bar->setVisible(shelf_is_empty && !is_switcher);
     return best_match;
 }
 

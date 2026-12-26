@@ -73,8 +73,9 @@ struct BlujayBinding {
     BlujayCommand command;
     // Which Shelf item GoToShelfItem opens, counting from 1.
     int argument { 0 };
-    // How about:shortcuts shows the key, one entry per key to press together. Empty for a second key that does the same
-    // as a listed one, such as = for +.
+    // How about:shortcuts shows the key: the keys to press together separated by spaces, and other ways to press it, or
+    // the keys of closely related commands, separated by |. Empty for a key that another binding lists, or that does the
+    // same as a listed one, such as = for +.
     StringView keys;
     StringView description;
 };
@@ -99,7 +100,7 @@ Optional<BlujayGlobalAction> blujay_global_action_for(QKeyEvent const&);
 // Commands handled while editing the address field or cycling the Switcher (shared by ShortcutOverride and KeyPress).
 Optional<BlujayCommand> blujay_editing_command_for(QKeyEvent const&);
 
-// Every key Blujay adds, by where it works, for about:shortcuts.
+// Every key Blujay adds, by where it works and what it is for, for about:shortcuts.
 JsonValue blujay_shortcuts_as_json();
 
 }

@@ -61,6 +61,7 @@
 #include <LibWebView/WebCompatReport.h>
 #include <LibWebView/WebContentPage.h>
 #include <UI/Qt/Application.h>
+#include <UI/Qt/BlujayImportPage.h>
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BlujayShortcutsPage.h>
 #include <UI/Qt/BookmarkDialog.h>
@@ -1200,6 +1201,10 @@ void Application::initialize_platform_actions(PageOptions const& options)
     // Blujay: about:shortcuts lists the keys Blujay adds, which the overlay's ? opens.
     m_web_ui_pages->register_page("shortcuts"_string, "Keyboard Shortcuts"_string, [](u64 web_ui_id, WebView::IsPrivate) -> NonnullOwnPtr<WebUIPage> {
         return make<BlujayShortcutsPage>(web_ui_id);
+    });
+    // Blujay: about:import discovers other browsers and imports bookmarks & cookies.
+    m_web_ui_pages->register_page("import"_string, "Import from Another Browser"_string, [](u64 web_ui_id, WebView::IsPrivate) -> NonnullOwnPtr<WebUIPage> {
+        return make<BlujayImportPage>(web_ui_id);
     });
 
     if (m_application) {

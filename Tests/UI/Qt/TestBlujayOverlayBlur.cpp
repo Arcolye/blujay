@@ -478,26 +478,48 @@ TEST_CASE(keymap_unifies_global_actions_and_editing_commands)
     EXPECT(!Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_I, Qt::ControlModifier | Qt::ShiftModifier)).has_value());
     EXPECT(!Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier)).has_value());
 
-    // about:shortcuts lists Ctrl+P and Ctrl+I (⌘+P / ⌘+I on macOS) in the "On the page" section.
+    // about:shortcuts lists Ctrl+P and Ctrl+I (⌘+P / ⌘+I on macOS) among the keys that work on the page.
     {
         auto shortcuts_json = Ladybird::blujay_shortcuts_as_json();
-        VERIFY(shortcuts_json.is_array());
-        bool found_page_private = false;
-        bool found_page_isolated = false;
-        for (auto const& section_value : shortcuts_json.as_array().values()) {
-            auto const& section = section_value.as_object();
-            if (section.get_string("title"sv) != "On the page"sv)
-                continue;
-            for (auto const& shortcut_value : section.get_array("shortcuts"sv)->values()) {
-                auto const& keys = shortcut_value.as_object().get_array("keys"sv)->values();
-                if (keys.size() == 2 && keys[1].as_string() == "P"sv)
-                    found_page_private = true;
-                if (keys.size() == 2 && keys[1].as_string() == "I"sv)
-                    found_page_isolated = true;
+        auto const& shortcuts = shortcuts_json.as_object();
+
+        auto count_listed = [&](StringView section, StringView last_key, size_t key_count) {
+            size_t count = 0;
+            for (auto const& group : shortcuts.get_array(section)->values()) {
+                for (auto const& shortcut : group.as_object().get_array("shortcuts"sv)->values()) {
+                    for (auto const& combination : shortcut.as_object().get_array("keys"sv)->values()) {
+                        auto const& keys = combination.as_array().values();
+                        if (keys.size() == key_count && keys.last().as_string() == last_key)
+                            ++count;
+                    }
+                }
             }
+            return count;
+        };
+        EXPECT_EQ(count_listed("page"sv, "P"sv, 2), 1u);
+        EXPECT_EQ(count_listed("page"sv, "I"sv, 2), 1u);
+
+        // Keys that share a row are still listed, as other ways to press it.
+        EXPECT_EQ(count_listed("overlay"sv, "T"sv, 1), 1u);
+        EXPECT_EQ(count_listed("overlay"sv, "/"sv, 1), 1u);
+        EXPECT_EQ(count_listed("overlay"sv, "0"sv, 1), 1u);
+
+        // Every listed binding is in exactly one group, next to the group of address bar keys.
+        size_t listed_bindings = 0;
+        for (auto const& binding : Ladybird::blujay_command_bindings()) {
+            if (!binding.keys.is_empty())
+                ++listed_bindings;
         }
-        EXPECT(found_page_private);
-        EXPECT(found_page_isolated);
+        size_t grouped_bindings = 0;
+        for (auto const& group : shortcuts.get_array("overlay"sv)->values()) {
+            auto const& group_shortcuts = group.as_object().get_array("shortcuts"sv)->values();
+            EXPECT(!group_shortcuts.is_empty());
+            if (group.as_object().get_string("id"sv) != "address"sv)
+                grouped_bindings += group_shortcuts.size();
+        }
+        EXPECT_EQ(grouped_bindings, listed_bindings);
+
+        EXPECT_EQ(shortcuts.get_array("starters"sv)->size(), 3u);
     }
 
     // Editing commands cover navigation, Esc, Enter, Tab, Ctrl+W, Ctrl+R, F5, and ignore plain typing.
@@ -577,42 +599,54 @@ TEST_CASE(location_edit_routes_move_up_and_down_to_overlay_selection)
 #endif
 }
 
-TEST_CASE(address_tip_positions_below_location_and_triggers_on_click)
+TEST_CASE(new_tab_tip_points_at_new_tab_button_and_triggers_on_click)
 {
-    using Ladybird::BlujayAddressTip;
+    using Ladybird::BlujayNewTabTip;
 
-    QRect anchor(180, 14, 720, 36);
+    QRect anchor(1024, 14, 36, 36);
     QSize container(1100, 760);
     QSize card_size(270, 44);
 
-    auto placement = BlujayAddressTip::compute_placement(anchor, container, card_size);
+    auto placement = BlujayNewTabTip::compute_placement(anchor, container, card_size);
     QRect global_card = placement.card_rect.translated(placement.widget_rect.topLeft());
     QPointF global_tip = placement.arrow_tip + placement.widget_rect.topLeft();
+    QRectF global_arrow = placement.arrow.boundingRect().translated(placement.widget_rect.topLeft());
 
-    // Card sits closer to the horizontal center and well below the address bar so a sweeping arrow extends up to it.
+    // The card sits below and to the left of the button, and the arrow ends just under the button without touching it.
     EXPECT(global_card.top() >= anchor.bottom() + 80);
-    EXPECT(global_card.left() > anchor.left());
-    EXPECT(global_card.right() <= container.width());
-    EXPECT(global_tip.y() <= anchor.bottom() + 12.0);
+    EXPECT(global_card.right() < anchor.left());
     EXPECT(global_tip.x() >= anchor.left() && global_tip.x() <= anchor.right());
-    EXPECT(global_tip.x() < global_card.center().x());
+    EXPECT(global_tip.y() <= anchor.bottom() + 12.0);
+    EXPECT(global_arrow.top() > anchor.bottom());
+    EXPECT(global_arrow.right() <= container.width());
+    EXPECT(!global_arrow.intersects(global_card));
 
-    // Narrow container keeps the widget and card clamped inside bounds.
-    auto narrow = BlujayAddressTip::compute_placement(QRect(40, 14, 240, 36), QSize(340, 420), card_size);
+    // Narrow container keeps the card and the arrow inside bounds.
+    QRect narrow_anchor(276, 14, 36, 36);
+    auto narrow = BlujayNewTabTip::compute_placement(narrow_anchor, QSize(340, 420), card_size);
     QRect narrow_card = narrow.card_rect.translated(narrow.widget_rect.topLeft());
+    QRectF narrow_arrow = narrow.arrow.boundingRect().translated(narrow.widget_rect.topLeft());
     EXPECT(narrow_card.left() >= 16);
     EXPECT(narrow_card.right() <= 340);
+    EXPECT(narrow_arrow.right() <= 340);
+    EXPECT(narrow_arrow.top() > narrow_anchor.bottom());
+    EXPECT(!narrow_arrow.intersects(narrow_card));
 
     QWidget host;
     host.resize(1100, 760);
-    BlujayAddressTip tip(&host);
+    BlujayNewTabTip tip(&host);
     bool clicked = false;
     tip.on_clicked = [&] { clicked = true; };
     tip.position_below(anchor, host.size());
     tip.show();
 
-    auto live_placement = BlujayAddressTip::compute_placement(anchor, host.size(), tip.card_size_hint());
-    // Clicking outside the card in the transparent arrow region does not trigger on_clicked.
+    auto live_placement = BlujayNewTabTip::compute_placement(anchor, host.size(), tip.card_size_hint());
+    // The transparent area around the card and the arrow lets clicks through, above all to the button itself.
+    EXPECT(!tip.mask().contains(anchor.center() - live_placement.widget_rect.topLeft()));
+    EXPECT(!tip.mask().contains(QPoint(anchor.center().x(), anchor.bottom()) - live_placement.widget_rect.topLeft()));
+    EXPECT(tip.mask().contains(live_placement.card_rect));
+
+    // Clicking outside the card does not trigger on_clicked.
     QMouseEvent outside_press(QEvent::MouseButtonPress, QPointF(4, 4), QPointF(4, 4), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
     QCoreApplication::sendEvent(&tip, &outside_press);
     EXPECT(!clicked);

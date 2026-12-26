@@ -157,6 +157,26 @@ static Vector<BookmarkItem> create_default_bookmarks()
             .date_added = now,
             .last_modified = now,
             .data = BookmarkItem::Bookmark {
+                .url = URL::Parser::basic_parse("about:shortcuts"sv).release_value(),
+                .title = "Keyboard Shortcuts"_string,
+                .favicon_hash = {},
+            },
+        },
+        {
+            .id = generate_random_uuid(),
+            .date_added = now,
+            .last_modified = now,
+            .data = BookmarkItem::Bookmark {
+                .url = URL::Parser::basic_parse("about:import"sv).release_value(),
+                .title = "Import from Another Browser"_string,
+                .favicon_hash = {},
+            },
+        },
+        {
+            .id = generate_random_uuid(),
+            .date_added = now,
+            .last_modified = now,
+            .data = BookmarkItem::Bookmark {
                 .url = URL::Parser::basic_parse("https://blujaybrowser.com/"sv).release_value(),
                 .title = "Blujay"_string,
                 .favicon_hash = {},

@@ -49,11 +49,13 @@ set(ABOUT_PAGES
     downloads.html
     extensions.html
     history.html
+    import.html
     licenses.html
     logomark-bright.svg
     logomark-dark.svg
     newtab.html
     settings.html
+    shortcuts-lake.webp
     shortcuts.html
     support.html
     version.html

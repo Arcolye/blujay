@@ -8,64 +8,65 @@
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/Platform.h>
+#include <AK/Vector.h>
 #include <UI/Qt/BlujayKeymap.h>
 
 #include <QKeyEvent>
 
 namespace Ladybird {
 
-// NB: In `keys`, the keys to press together are separated by spaces.
+// NB: In `keys`, the keys to press together are separated by spaces, and different ways to press it by |.
 static constexpr auto s_command_bindings = to_array<BlujayBinding>({
-    { Qt::Key_L, Qt::NoModifier, BlujayCommand::EditAddress, 0, "L"sv, "Edit the address of the selected tab"sv },
-    { Qt::Key_T, Qt::NoModifier, BlujayCommand::NewTabAddress, 0, "T"sv, "Jump to a tab or Shelf item, or open a new tab"sv },
-    { Qt::Key_P, Qt::NoModifier, BlujayCommand::NewPrivateTab, 0, "P"sv, "Open a new Private tab"sv },
-    { Qt::Key_I, Qt::NoModifier, BlujayCommand::NewIsolatedTab, 0, "I"sv, "Open a new Isolated tab"sv },
-    { Qt::Key_Slash, Qt::NoModifier, BlujayCommand::NewTabAddress, 0, "/"sv, "Same as T: jump to a tab, Shelf item, or open a new tab"sv },
-    { Qt::Key_Tab, Qt::NoModifier, BlujayCommand::SwitchPane, 0, "Tab"sv, "Switch focus between Desk and Shelf"sv },
+    { Qt::Key_T, Qt::NoModifier, BlujayCommand::NewTabAddress, 0, "T|/"sv, "Find or open a tab"sv },
+    { Qt::Key_L, Qt::NoModifier, BlujayCommand::EditAddress, 0, "L"sv, "Edit address"sv },
+    { Qt::Key_P, Qt::NoModifier, BlujayCommand::NewPrivateTab, 0, "P"sv, "New Private tab"sv },
+    { Qt::Key_I, Qt::NoModifier, BlujayCommand::NewIsolatedTab, 0, "I"sv, "New Isolated tab"sv },
+    { Qt::Key_Slash, Qt::NoModifier, BlujayCommand::NewTabAddress, 0, {}, {} },
+    { Qt::Key_Up, Qt::NoModifier, BlujayCommand::SelectPrevious, 0, "↑|↓"sv, "Previous or next row"sv },
+    { Qt::Key_Down, Qt::NoModifier, BlujayCommand::SelectNext, 0, {}, {} },
+    { Qt::Key_Tab, Qt::NoModifier, BlujayCommand::SwitchPane, 0, "Tab"sv, "Switch between Desk and Shelf"sv },
     { Qt::Key_Backtab, Qt::ShiftModifier, BlujayCommand::SwitchPane, 0, {}, {} },
-    { Qt::Key_Space, Qt::NoModifier, BlujayCommand::ToggleCollapse, 0, "Space"sv, "Expand or collapse the selected tab or folder"sv },
-    { Qt::Key_Right, Qt::NoModifier, BlujayCommand::NavigateIn, 0, "→"sv, "Expand a collapsed row, or step into a Desk folder"sv },
-    { Qt::Key_Left, Qt::NoModifier, BlujayCommand::NavigateOut, 0, "←"sv, "Step out of a Desk folder, or collapse / jump to parent"sv },
-    { Qt::Key_Backspace, Qt::NoModifier, BlujayCommand::NavigateOut, 0, "Backspace"sv, "Step out of a Desk folder"sv },
-    { Qt::Key_S, Qt::NoModifier, BlujayCommand::SaveToShelf, 0, "S"sv, "Save the selected Desk tab or folder to the Shelf"sv },
-    { Qt::Key_S, Qt::ShiftModifier, BlujayCommand::SaveBranchToShelf, 0, "Shift S"sv, "Save the selected tab and its children as a Shelf folder"sv },
-    { Qt::Key_G, Qt::NoModifier, BlujayCommand::NewFolder, 0, "G"sv, "Create a new folder on the Desk or Shelf"sv },
-    { Qt::Key_E, Qt::NoModifier, BlujayCommand::RenameItem, 0, "E"sv, "Rename the selected tab, folder, or Shelf item"sv },
-    { Qt::Key_E, Qt::ShiftModifier, BlujayCommand::EditShelfAddress, 0, "Shift E"sv, "Edit the address of the selected Shelf item"sv },
+    { Qt::Key_Space, Qt::NoModifier, BlujayCommand::ToggleCollapse, 0, "Space"sv, "Expand or collapse"sv },
+    { Qt::Key_Right, Qt::NoModifier, BlujayCommand::NavigateIn, 0, "→"sv, "Expand, or step into a tab or folder"sv },
+    { Qt::Key_Left, Qt::NoModifier, BlujayCommand::NavigateOut, 0, "←|Backspace"sv, "Collapse, or step out of a folder"sv },
+    { Qt::Key_Backspace, Qt::NoModifier, BlujayCommand::NavigateOut, 0, {}, {} },
+    { Qt::Key_S, Qt::NoModifier, BlujayCommand::SaveToShelf, 0, "S"sv, "Save to Shelf"sv },
+    { Qt::Key_S, Qt::ShiftModifier, BlujayCommand::SaveBranchToShelf, 0, "Shift S"sv, "Save with child tabs, as a folder"sv },
+    { Qt::Key_G, Qt::NoModifier, BlujayCommand::NewFolder, 0, "G"sv, "New folder"sv },
+    { Qt::Key_E, Qt::NoModifier, BlujayCommand::RenameItem, 0, "E"sv, "Rename"sv },
+    { Qt::Key_E, Qt::ShiftModifier, BlujayCommand::EditShelfAddress, 0, "Shift E"sv, "Edit Shelf item address"sv },
     { Qt::Key_F2, Qt::NoModifier, BlujayCommand::RenameItem, 0, {}, {} },
-    { Qt::Key_W, Qt::NoModifier, BlujayCommand::CloseTab, 0, "W"sv, "Close the selected tab or folder, or remove the selected Shelf item"sv },
-    { Qt::Key_W, Qt::ShiftModifier, BlujayCommand::CloseBranch, 0, "Shift W"sv, "Close the selected tab and its children"sv },
-    { Qt::Key_U, Qt::NoModifier, BlujayCommand::Undo, 0, "U"sv, "Undo the last close, Shelf edit, or rename"sv },
-    { Qt::Key_T, Qt::ShiftModifier, BlujayCommand::ReopenClosedTab, 0, "Shift T"sv, "Reopen the last closed tab"sv },
-    { Qt::Key_R, Qt::NoModifier, BlujayCommand::Reload, 0, "R"sv, "Reload the selected tab"sv },
-    { Qt::Key_R, Qt::ShiftModifier, BlujayCommand::HardReload, 0, "Shift R"sv, "Reload the selected tab, bypassing the cache"sv },
+    { Qt::Key_W, Qt::NoModifier, BlujayCommand::CloseTab, 0, "W"sv, "Close, or remove from Shelf"sv },
+    { Qt::Key_W, Qt::ShiftModifier, BlujayCommand::CloseBranch, 0, "Shift W"sv, "Close with child tabs"sv },
+    { Qt::Key_U, Qt::NoModifier, BlujayCommand::Undo, 0, "U"sv, "Undo"sv },
+    { Qt::Key_T, Qt::ShiftModifier, BlujayCommand::ReopenClosedTab, 0, "Shift T"sv, "Reopen closed tab"sv },
+    { Qt::Key_R, Qt::NoModifier, BlujayCommand::Reload, 0, "R"sv, "Reload"sv },
+    { Qt::Key_R, Qt::ShiftModifier, BlujayCommand::HardReload, 0, "Shift R"sv, "Reload without cache"sv },
     { Qt::Key_F5, Qt::NoModifier, BlujayCommand::Reload, 0, {}, {} },
-    { Qt::Key_C, Qt::NoModifier, BlujayCommand::CopyUrl, 0, "C"sv, "Copy the address of the selected tab or Shelf item"sv },
-    { Qt::Key_C, Qt::ShiftModifier, BlujayCommand::CopyMarkdown, 0, "Shift C"sv, "Copy the selected tab, branch, or folder as Markdown"sv },
-    { Qt::Key_X, Qt::NoModifier, BlujayCommand::ExportMarkdown, 0, "X"sv, "Export Desk and Shelf as Markdown"sv },
-    { Qt::Key_X, Qt::ShiftModifier, BlujayCommand::SaveMarkdownFile, 0, "Shift X"sv, "Save Desk and Shelf to a Markdown file"sv },
-    { Qt::Key_V, Qt::NoModifier, BlujayCommand::PasteAddress, 0, "V"sv, "Paste an address, or import Markdown / links onto the Desk"sv },
+    { Qt::Key_C, Qt::NoModifier, BlujayCommand::CopyUrl, 0, "C"sv, "Copy address"sv },
+    { Qt::Key_C, Qt::ShiftModifier, BlujayCommand::CopyMarkdown, 0, "Shift C"sv, "Copy as Markdown"sv },
+    { Qt::Key_X, Qt::NoModifier, BlujayCommand::ExportMarkdown, 0, "X"sv, "Copy everything as Markdown"sv },
+    { Qt::Key_X, Qt::ShiftModifier, BlujayCommand::SaveMarkdownFile, 0, "Shift X"sv, "Save everything to a Markdown file"sv },
+    { Qt::Key_V, Qt::NoModifier, BlujayCommand::PasteAddress, 0, "V"sv, "Paste an address, links, or Markdown"sv },
     { Qt::Key_F, Qt::NoModifier, BlujayCommand::FindInPage, 0, "F"sv, "Find in page"sv },
     { Qt::Key_H, Qt::NoModifier, BlujayCommand::History, 0, "H"sv, "History"sv },
     { Qt::Key_J, Qt::NoModifier, BlujayCommand::Downloads, 0, "J"sv, "Downloads"sv },
     { Qt::Key_Comma, Qt::NoModifier, BlujayCommand::Settings, 0, ","sv, "Settings"sv },
     { Qt::Key_N, Qt::NoModifier, BlujayCommand::NewWindow, 0, "N"sv, "New window"sv },
     { Qt::Key_N, Qt::ShiftModifier, BlujayCommand::NewPrivateFolder, 0, "Shift N"sv, "New Private folder"sv },
-    { Qt::Key_Plus, Qt::NoModifier, BlujayCommand::ZoomIn, 0, "+"sv, "Zoom in"sv },
+    { Qt::Key_Plus, Qt::NoModifier, BlujayCommand::ZoomIn, 0, "+|-|0"sv, "Zoom in, out, or reset"sv },
     { Qt::Key_Equal, Qt::NoModifier, BlujayCommand::ZoomIn, 0, {}, {} },
-    { Qt::Key_Minus, Qt::NoModifier, BlujayCommand::ZoomOut, 0, "-"sv, "Zoom out"sv },
-    { Qt::Key_0, Qt::NoModifier, BlujayCommand::ResetZoom, 0, "0"sv, "Reset zoom"sv },
+    { Qt::Key_Minus, Qt::NoModifier, BlujayCommand::ZoomOut, 0, {}, {} },
+    { Qt::Key_0, Qt::NoModifier, BlujayCommand::ResetZoom, 0, {}, {} },
 #if !defined(AK_OS_MACOS)
-    { Qt::Key_Left, Qt::AltModifier, BlujayCommand::Back, 0, "Alt ←"sv, "Page back"sv },
-    { Qt::Key_Right, Qt::AltModifier, BlujayCommand::Forward, 0, "Alt →"sv, "Page forward"sv },
+    { Qt::Key_Left, Qt::AltModifier, BlujayCommand::Back, 0, "Alt ←|Alt →"sv, "Back or forward"sv },
+    { Qt::Key_Right, Qt::AltModifier, BlujayCommand::Forward, 0, {}, {} },
 #endif
-    { Qt::Key_Down, Qt::NoModifier, BlujayCommand::SelectNext, 0, "↓"sv, "Select the next row"sv },
-    { Qt::Key_Up, Qt::NoModifier, BlujayCommand::SelectPrevious, 0, "↑"sv, "Select the previous row"sv },
     { Qt::Key_PageDown, Qt::NoModifier, BlujayCommand::SelectPageDown, 0, {}, {} },
     { Qt::Key_PageUp, Qt::NoModifier, BlujayCommand::SelectPageUp, 0, {}, {} },
-    { Qt::Key_Return, Qt::NoModifier, BlujayCommand::Activate, 0, "Enter"sv, "Open the selected tab, Shelf item, or folder"sv },
+    { Qt::Key_Return, Qt::NoModifier, BlujayCommand::Activate, 0, "Enter"sv, "Open"sv },
     { Qt::Key_Enter, Qt::KeypadModifier, BlujayCommand::Activate, 0, {}, {} },
-    { Qt::Key_1, Qt::NoModifier, BlujayCommand::GoToShelfItem, 1, "1–9"sv, "Open that Shelf item, or drill into a Shelf folder"sv },
+    { Qt::Key_1, Qt::NoModifier, BlujayCommand::GoToShelfItem, 1, "1–9"sv, "Open Shelf item"sv },
     { Qt::Key_2, Qt::NoModifier, BlujayCommand::GoToShelfItem, 2, {}, {} },
     { Qt::Key_3, Qt::NoModifier, BlujayCommand::GoToShelfItem, 3, {}, {} },
     { Qt::Key_4, Qt::NoModifier, BlujayCommand::GoToShelfItem, 4, {}, {} },
@@ -74,8 +75,8 @@ static constexpr auto s_command_bindings = to_array<BlujayBinding>({
     { Qt::Key_7, Qt::NoModifier, BlujayCommand::GoToShelfItem, 7, {}, {} },
     { Qt::Key_8, Qt::NoModifier, BlujayCommand::GoToShelfItem, 8, {}, {} },
     { Qt::Key_9, Qt::NoModifier, BlujayCommand::GoToShelfItem, 9, {}, {} },
-    { Qt::Key_M, Qt::NoModifier, BlujayCommand::ToggleMute, 0, "M"sv, "Mute or unmute the selected tab"sv },
-    { Qt::Key_Question, Qt::NoModifier, BlujayCommand::ShowShortcuts, 0, "?"sv, "This list of keyboard shortcuts"sv },
+    { Qt::Key_M, Qt::NoModifier, BlujayCommand::ToggleMute, 0, "M"sv, "Mute or unmute"sv },
+    { Qt::Key_Question, Qt::NoModifier, BlujayCommand::ShowShortcuts, 0, "?"sv, "This page"sv },
     { Qt::Key_Escape, Qt::NoModifier, BlujayCommand::Close, 0, "Esc"sv, "Back to the page"sv },
 });
 
@@ -219,66 +220,165 @@ Optional<BlujayCommand> blujay_editing_command_for(QKeyEvent const& event)
     }
 }
 
+// What a key is for. about:shortcuts shows each group as a card, under the group's own color and icon.
+enum class ShortcutGroup : u8 {
+    Open,
+    Organize,
+    Move,
+    Page,
+    Close,
+    Copy,
+    Browser,
+    Address,
+    Recent,
+};
+
+struct ListedGroup {
+    ShortcutGroup group;
+    // How the page picks the group's color and icon.
+    StringView id;
+    StringView title;
+};
+
+// In the order the page lists them, two to a row, so neighbors are about as long as each other.
+static constexpr auto s_overlay_groups = to_array<ListedGroup>({
+    { ShortcutGroup::Open, "open"sv, "Open"sv },
+    { ShortcutGroup::Organize, "organize"sv, "Organize"sv },
+    { ShortcutGroup::Move, "move"sv, "Move around"sv },
+    { ShortcutGroup::Page, "page"sv, "Page"sv },
+    { ShortcutGroup::Close, "close"sv, "Close and undo"sv },
+    { ShortcutGroup::Copy, "copy"sv, "Copy and export"sv },
+    { ShortcutGroup::Browser, "browser"sv, "Browser"sv },
+    { ShortcutGroup::Address, "address"sv, "Typing an address"sv },
+});
+
+static constexpr auto s_page_groups = to_array<ListedGroup>({
+    { ShortcutGroup::Open, "open"sv, "Open"sv },
+    { ShortcutGroup::Recent, "move"sv, "History, tabs and links"sv },
+});
+
+// NB: This has no default case, so that a new command does not compile until it has a group.
+static ShortcutGroup group_for(BlujayCommand command)
+{
+    switch (command) {
+    case BlujayCommand::NewTabAddress:
+    case BlujayCommand::NewPrivateTab:
+    case BlujayCommand::NewIsolatedTab:
+    case BlujayCommand::EditAddress:
+    case BlujayCommand::PasteAddress:
+        return ShortcutGroup::Open;
+    case BlujayCommand::SaveToShelf:
+    case BlujayCommand::SaveBranchToShelf:
+    case BlujayCommand::NewFolder:
+    case BlujayCommand::RenameItem:
+    case BlujayCommand::EditShelfAddress:
+        return ShortcutGroup::Organize;
+    case BlujayCommand::SelectNext:
+    case BlujayCommand::SelectPrevious:
+    case BlujayCommand::SelectPageDown:
+    case BlujayCommand::SelectPageUp:
+    case BlujayCommand::Activate:
+    case BlujayCommand::GoToShelfItem:
+    case BlujayCommand::SwitchPane:
+    case BlujayCommand::ToggleCollapse:
+    case BlujayCommand::NavigateIn:
+    case BlujayCommand::NavigateOut:
+    case BlujayCommand::Close:
+        return ShortcutGroup::Move;
+    case BlujayCommand::Reload:
+    case BlujayCommand::HardReload:
+    case BlujayCommand::FindInPage:
+    case BlujayCommand::ZoomIn:
+    case BlujayCommand::ZoomOut:
+    case BlujayCommand::ResetZoom:
+    case BlujayCommand::Back:
+    case BlujayCommand::Forward:
+    case BlujayCommand::ToggleMute:
+        return ShortcutGroup::Page;
+    case BlujayCommand::CloseTab:
+    case BlujayCommand::CloseBranch:
+    case BlujayCommand::Undo:
+    case BlujayCommand::ReopenClosedTab:
+        return ShortcutGroup::Close;
+    case BlujayCommand::CopyUrl:
+    case BlujayCommand::CopyMarkdown:
+    case BlujayCommand::ExportMarkdown:
+    case BlujayCommand::SaveMarkdownFile:
+        return ShortcutGroup::Copy;
+    case BlujayCommand::History:
+    case BlujayCommand::Downloads:
+    case BlujayCommand::Settings:
+    case BlujayCommand::NewWindow:
+    case BlujayCommand::NewPrivateFolder:
+    case BlujayCommand::ShowShortcuts:
+        return ShortcutGroup::Browser;
+    }
+    VERIFY_NOT_REACHED();
+}
+
 struct ListedShortcut {
+    ShortcutGroup group;
     StringView keys;
     StringView description;
 };
 
 #if defined(AK_OS_MACOS)
 #    define BLUJAY_PRIMARY_MOD "⌘"
-#    define BLUJAY_PRIMARY_MOD_COMBINED "⌘"
 #    define BLUJAY_CTRL_MOD "⌃"
-#    define BLUJAY_TAP_MOD_NAME "Command"
 #else
 #    define BLUJAY_PRIMARY_MOD "Ctrl"
-#    define BLUJAY_PRIMARY_MOD_COMBINED "Ctrl+"
 #    define BLUJAY_CTRL_MOD "Ctrl"
-#    define BLUJAY_TAP_MOD_NAME "left Ctrl"
 #endif
 
-// Keys that work while looking at the page, outside the overlay.
+// Keys that work while looking at the page, outside the overlay. A no-break space joins the words of one key.
 static constexpr auto s_page_shortcuts = to_array<ListedShortcut>({
-    { BLUJAY_PRIMARY_MOD ""sv, "Tap " BLUJAY_TAP_MOD_NAME " to open or close the overlay"sv },
-    { BLUJAY_PRIMARY_MOD " L"sv, "Edit the address of this page"sv },
-    { BLUJAY_PRIMARY_MOD " T"sv, "Jump to a tab or Shelf item, or open a new tab"sv },
-    { BLUJAY_PRIMARY_MOD " P"sv, "Open a new Private tab"sv },
-    { BLUJAY_PRIMARY_MOD " I"sv, "Open a new Isolated tab"sv },
-    { BLUJAY_PRIMARY_MOD " /"sv, "Same as " BLUJAY_PRIMARY_MOD " T"sv },
-    { BLUJAY_PRIMARY_MOD " ←"sv, "Back (hold " BLUJAY_PRIMARY_MOD " to see the history trail; ignored while editing text)"sv },
-    { BLUJAY_PRIMARY_MOD " →"sv, "Forward (hold " BLUJAY_PRIMARY_MOD " to see the history trail; ignored while editing text)"sv },
-    { BLUJAY_PRIMARY_MOD " 1–9"sv, "Open that Shelf item, or hold " BLUJAY_PRIMARY_MOD " to drill into Shelf folders"sv },
-    { BLUJAY_CTRL_MOD " Tab"sv, "Recent tabs: keep holding Ctrl and press Tab to move, let go to switch"sv },
-    { BLUJAY_CTRL_MOD " Shift Tab"sv, "Recent tabs, starting from the least recent"sv },
-    { BLUJAY_PRIMARY_MOD " Shift C"sv, "Copy the address of this page"sv },
-    { BLUJAY_PRIMARY_MOD " Shift N"sv, "New Private folder"sv },
-    { BLUJAY_PRIMARY_MOD " Click"sv, "Open a link in a background tab (so does a middle click)"sv },
-    { BLUJAY_PRIMARY_MOD " Shift Click"sv, "Open a link in a new tab, and go to it"sv },
+    { ShortcutGroup::Open, BLUJAY_PRIMARY_MOD " L"sv, "Edit address"sv },
+    { ShortcutGroup::Open, BLUJAY_PRIMARY_MOD " T|" BLUJAY_PRIMARY_MOD " /"sv, "Find or open a tab"sv },
+    { ShortcutGroup::Open, BLUJAY_PRIMARY_MOD " P"sv, "New Private tab"sv },
+    { ShortcutGroup::Open, BLUJAY_PRIMARY_MOD " I"sv, "New Isolated tab"sv },
+    { ShortcutGroup::Open, BLUJAY_PRIMARY_MOD " Shift N"sv, "New Private folder"sv },
+    { ShortcutGroup::Open, BLUJAY_PRIMARY_MOD " 1–9"sv, "Open Shelf item. Hold for folders"sv },
+    { ShortcutGroup::Recent, BLUJAY_PRIMARY_MOD " ←|" BLUJAY_PRIMARY_MOD " →"sv, "Back or forward. Hold for history"sv },
+    { ShortcutGroup::Recent, BLUJAY_CTRL_MOD " Tab"sv, "Recent tabs. Let go to switch"sv },
+    { ShortcutGroup::Recent, BLUJAY_CTRL_MOD " Shift Tab"sv, "Recent tabs, in reverse"sv },
+    { ShortcutGroup::Recent, BLUJAY_PRIMARY_MOD " Click|Middle click"sv, "Open link in background"sv },
+    { ShortcutGroup::Recent, BLUJAY_PRIMARY_MOD " Shift Click"sv, "Open link and switch to it"sv },
+    { ShortcutGroup::Recent, BLUJAY_PRIMARY_MOD " Shift C"sv, "Copy address"sv },
 });
 
 // Keys that work while typing in the overlay's address bar.
 static constexpr auto s_address_shortcuts = to_array<ListedShortcut>({
-    { "Enter"sv, "Go to the selected row: the address, a tab, a Shelf item, or a page from history"sv },
-    { BLUJAY_PRIMARY_MOD " Enter"sv, "The same, in a new tab"sv },
-    { "↑ ↓"sv, "Select a row"sv },
-    { "Esc"sv, "Stop typing, and use single keys again"sv },
+    { ShortcutGroup::Address, "Enter"sv, "Go"sv },
+    { ShortcutGroup::Address, BLUJAY_PRIMARY_MOD " Enter"sv, "Go, in a new tab"sv },
+    { ShortcutGroup::Address, "↑|↓"sv, "Previous or next row"sv },
+    { ShortcutGroup::Address, "Esc"sv, "Stop typing"sv },
 });
 
+struct StarterShortcut {
+    BlujayCommand command;
+    StringView title;
+    StringView detail;
+};
+
+// The overlay keys to learn first, which the page shows above the full list.
+static constexpr auto s_starter_shortcuts = to_array<StarterShortcut>({
+    { BlujayCommand::NewTabAddress, "Go somewhere"sv, "Find a tab, or open a new one."sv },
+    { BlujayCommand::CloseTab, "Close the tab"sv, "U brings it back."sv },
+    { BlujayCommand::NavigateIn, "Step in"sv, "Focus on one tab or folder. ← steps out."sv },
+});
+
+// The ways to press a shortcut, each an array of the keys to press together.
 static JsonArray keys_as_json(StringView keys)
 {
-    JsonArray array;
-    keys.for_each_split_view(' ', SplitBehavior::Nothing, [&](StringView key) {
-        array.must_append(MUST(String::from_utf8(key)));
+    JsonArray alternatives;
+    keys.for_each_split_view('|', SplitBehavior::Nothing, [&](StringView alternative) {
+        JsonArray combination;
+        alternative.for_each_split_view(' ', SplitBehavior::Nothing, [&](StringView key) {
+            combination.must_append(MUST(String::from_utf8(key)));
+        });
+        alternatives.must_append(move(combination));
     });
-    return array;
-}
-
-static JsonObject section_as_json(StringView title, StringView description, JsonArray shortcuts)
-{
-    JsonObject section;
-    section.set("title"sv, MUST(String::from_utf8(title)));
-    section.set("description"sv, MUST(String::from_utf8(description)));
-    section.set("shortcuts"sv, move(shortcuts));
-    return section;
+    return alternatives;
 }
 
 static JsonObject shortcut_as_json(StringView keys, StringView description)
@@ -289,30 +389,65 @@ static JsonObject shortcut_as_json(StringView keys, StringView description)
     return shortcut;
 }
 
+static StringView overlay_group_id(ShortcutGroup group)
+{
+    for (auto const& overlay_group : s_overlay_groups) {
+        if (overlay_group.group == group)
+            return overlay_group.id;
+    }
+    VERIFY_NOT_REACHED();
+}
+
+static JsonArray groups_as_json(ReadonlySpan<ListedGroup> groups, ReadonlySpan<ListedShortcut> shortcuts)
+{
+    JsonArray array;
+    for (auto const& group : groups) {
+        JsonArray group_shortcuts;
+        for (auto const& shortcut : shortcuts) {
+            if (shortcut.group == group.group)
+                group_shortcuts.must_append(shortcut_as_json(shortcut.keys, shortcut.description));
+        }
+        JsonObject object;
+        object.set("id"sv, MUST(String::from_utf8(group.id)));
+        object.set("title"sv, MUST(String::from_utf8(group.title)));
+        object.set("shortcuts"sv, move(group_shortcuts));
+        array.must_append(move(object));
+    }
+    return array;
+}
+
 JsonValue blujay_shortcuts_as_json()
 {
-    JsonArray command_shortcuts;
+    Vector<ListedShortcut> overlay_shortcuts;
     for (auto const& binding : s_command_bindings) {
         if (!binding.keys.is_empty())
-            command_shortcuts.must_append(shortcut_as_json(binding.keys, binding.description));
+            overlay_shortcuts.append({ group_for(binding.command), binding.keys, binding.description });
     }
-    JsonArray page_shortcuts;
-    for (auto const& shortcut : s_page_shortcuts)
-        page_shortcuts.must_append(shortcut_as_json(shortcut.keys, shortcut.description));
-    JsonArray address_shortcuts;
-    for (auto const& shortcut : s_address_shortcuts)
-        address_shortcuts.must_append(shortcut_as_json(shortcut.keys, shortcut.description));
+    overlay_shortcuts.append(s_address_shortcuts.data(), s_address_shortcuts.size());
 
-    JsonArray sections;
-    sections.must_append(section_as_json("In the overlay"sv, "Tap " BLUJAY_PRIMARY_MOD ", then one key. Most are the letter of the " BLUJAY_PRIMARY_MOD " shortcut that does the same: tap " BLUJAY_PRIMARY_MOD ", then W, is " BLUJAY_PRIMARY_MOD_COMBINED "W."sv, move(command_shortcuts)));
-    sections.must_append(section_as_json("On the page"sv, {}, move(page_shortcuts)));
-    sections.must_append(section_as_json("Typing in the address bar"sv, {}, move(address_shortcuts)));
-    return sections;
+    JsonArray starters;
+    for (auto const& starter : s_starter_shortcuts) {
+        // The first way to press the first key listed for the command.
+        for (auto const& binding : s_command_bindings) {
+            if (binding.command != starter.command || binding.keys.is_empty())
+                continue;
+            auto shortcut = shortcut_as_json(binding.keys.split_view('|').first(), starter.title);
+            shortcut.set("group"sv, MUST(String::from_utf8(overlay_group_id(group_for(starter.command)))));
+            shortcut.set("detail"sv, MUST(String::from_utf8(starter.detail)));
+            starters.must_append(move(shortcut));
+            break;
+        }
+    }
+
+    JsonObject shortcuts;
+    shortcuts.set("modifier"sv, BLUJAY_PRIMARY_MOD ""_string);
+    shortcuts.set("starters"sv, move(starters));
+    shortcuts.set("overlay"sv, groups_as_json(s_overlay_groups, overlay_shortcuts));
+    shortcuts.set("page"sv, groups_as_json(s_page_groups, s_page_shortcuts));
+    return shortcuts;
 
 #undef BLUJAY_PRIMARY_MOD
-#undef BLUJAY_PRIMARY_MOD_COMBINED
 #undef BLUJAY_CTRL_MOD
-#undef BLUJAY_TAP_MOD_NAME
 }
 
 }

@@ -436,24 +436,24 @@ void KeycapHintBar::paintEvent(QPaintEvent*)
     }
 }
 
-BlujayAddressTip::BlujayAddressTip(QWidget* parent)
+BlujayNewTabTip::BlujayNewTabTip(QWidget* parent)
     : QWidget(parent)
     , m_text(tr("for new tab (or click here)"))
 {
-    setObjectName(QStringLiteral("BlujayAddressTip"));
+    setObjectName(QStringLiteral("BlujayNewTabTip"));
     setFocusPolicy(Qt::NoFocus);
     setMouseTracking(true);
     setAttribute(Qt::WA_TranslucentBackground, true);
     hide();
 }
 
-void BlujayAddressTip::set_colors(BlujayOverlayColors const& colors)
+void BlujayNewTabTip::set_colors(BlujayOverlayColors const& colors)
 {
     m_colors = colors;
     update();
 }
 
-QSize BlujayAddressTip::card_size_hint() const
+QSize BlujayNewTabTip::card_size_hint() const
 {
     QFont key_font = font();
     key_font.setPixelSize(13);
@@ -471,66 +471,115 @@ QSize BlujayAddressTip::card_size_hint() const
     return { total_width, CARD_HEIGHT };
 }
 
-QSize BlujayAddressTip::sizeHint() const
+QSize BlujayNewTabTip::sizeHint() const
 {
     auto card = card_size_hint();
     return { card.width() + PAINT_MARGIN * 2, card.height() + PAINT_MARGIN * 2 };
 }
 
-BlujayAddressTip::Placement BlujayAddressTip::compute_placement(QRect const& anchor_rect, QSize const& container_size, QSize const& card_size)
+// Fills in a line as a pen would ink it, with a width that changes along the way.
+template<typename HalfWidth>
+static QPainterPath ink_stroke(QPainterPath const& line, HalfWidth half_width)
 {
-    static constexpr int EDGE_MARGIN = 16;
+    static constexpr int STEPS = 48;
+    QPolygonF outline;
+    QPolygonF other_side;
+    for (int i = 0; i <= STEPS; ++i) {
+        qreal t = static_cast<qreal>(i) / STEPS;
+        auto normal = QLineF::fromPolar(half_width(t), line.angleAtPercent(t) + 90.0).p2();
+        outline.append(line.pointAtPercent(t) + normal);
+        other_side.prepend(line.pointAtPercent(t) - normal);
+    }
+    outline += other_side;
 
-    // Position the hint card closer to the center of the overlay so a large curved arrow can sweep up to the address bar.
-    int vertical_drop = clamp(container_size.height() / 6, 86, 148);
-    int max_card_y = max(EDGE_MARGIN, container_size.height() - card_size.height() - EDGE_MARGIN);
-    int card_y = clamp(anchor_rect.bottom() + vertical_drop, EDGE_MARGIN, max_card_y);
-
-    int max_card_x = max(EDGE_MARGIN, container_size.width() - card_size.width() - EDGE_MARGIN);
-    int centered_x = (container_size.width() - card_size.width()) / 2 + 28;
-    int card_x = clamp(centered_x, EDGE_MARGIN, max_card_x);
-    QRect global_card(card_x, card_y, card_size.width(), card_size.height());
-
-    // Aim the arrow tip at the left-inner region of the address bar (where the URL/placeholder starts).
-    int tip_offset = clamp(anchor_rect.width() / 4, 48, 170);
-    int tip_x = clamp(anchor_rect.left() + tip_offset, EDGE_MARGIN + 8, max(EDGE_MARGIN + 8, anchor_rect.right() - 24));
-    int tip_y = clamp(anchor_rect.bottom() + 6, EDGE_MARGIN, max(EDGE_MARGIN, card_y - 24));
-    QPoint global_tip(tip_x, tip_y);
-
-    // Extra breathing room to the left for the sweeping hand-drawn curve.
-    int curve_bulge_left = max(36, abs(global_card.left() - global_tip.x()) / 3);
-    int min_x = min(global_card.left(), global_tip.x() - curve_bulge_left) - PAINT_MARGIN;
-    int min_y = min(global_card.top(), global_tip.y()) - PAINT_MARGIN;
-    int max_x = max(global_card.right(), global_tip.x()) + PAINT_MARGIN;
-    int max_y = max(global_card.bottom(), global_tip.y()) + PAINT_MARGIN;
-
-    int clamped_left = max(0, min_x);
-    int clamped_top = max(0, min_y);
-    int clamped_right = min(max(clamped_left + card_size.width(), container_size.width()), max_x);
-    int clamped_bottom = min(max(clamped_top + card_size.height(), container_size.height()), max_y);
-    QRect widget_rect(QPoint(clamped_left, clamped_top), QPoint(clamped_right, clamped_bottom));
-
-    QRect local_card = global_card.translated(-widget_rect.topLeft());
-    QPointF local_tip = QPointF(global_tip - widget_rect.topLeft());
-    return { widget_rect, local_card, local_tip };
+    QPainterPath ink;
+    ink.addPolygon(outline);
+    ink.closeSubpath();
+    for (qreal end : { 0.0, 1.0 }) {
+        QPainterPath cap;
+        cap.addEllipse(line.pointAtPercent(end), half_width(end), half_width(end));
+        ink = ink.united(cap);
+    }
+    return ink;
 }
 
-void BlujayAddressTip::position_below(QRect const& anchor_rect, QSize const& container_size)
+// A curved arrow in one confident stroke: it starts light, swells through the bend, and ends in two flicks of the pen.
+static QPainterPath ink_arrow(QPointF start, QPointF control1, QPointF control2, QPointF tip)
+{
+    QPainterPath shaft(start);
+    shaft.cubicTo(control1, control2, tip);
+    auto arrow = ink_stroke(shaft, [](qreal t) { return 0.8 + 1.6 * std::sin(t * 2.7); });
+
+    // The head follows where the last stretch of the curve is going, as its exact direction at the tip looks twisted.
+    auto near_tip = shaft.pointAtPercent(shaft.percentAtLength(shaft.length() - 14.0));
+    auto backwards = QLineF(tip, near_tip).angle();
+    struct Flick {
+        qreal angle;
+        qreal length;
+    };
+    for (auto [angle, length] : { Flick { 40.0, 25.0 }, Flick { -40.0, 22.0 } }) {
+        // Each flick leaves the tip close to the shaft and opens outwards.
+        QPainterPath flick(tip);
+        flick.quadTo(tip + QLineF::fromPolar(length * 0.5, backwards + angle * 0.78).p2(), tip + QLineF::fromPolar(length, backwards + angle).p2());
+        arrow = arrow.united(ink_stroke(flick, [](qreal t) { return 2.1 - 0.9 * t; }));
+    }
+    return arrow;
+}
+
+BlujayNewTabTip::Placement BlujayNewTabTip::compute_placement(QRect const& anchor_rect, QSize const& container_size, QSize const& card_size)
+{
+    static constexpr int EDGE_MARGIN = 16;
+    // Far enough down to clear the first Shelf rows, and far enough left for the arrow to bend.
+    static constexpr int CARD_DROP = 160;
+    static constexpr int CARD_OFFSET = 92;
+
+    int card_x = max(EDGE_MARGIN, anchor_rect.center().x() - CARD_OFFSET - card_size.width());
+    int card_y = clamp(anchor_rect.bottom() + CARD_DROP, EDGE_MARGIN, max(EDGE_MARGIN, container_size.height() - card_size.height() - EDGE_MARGIN));
+    QRectF card(card_x, card_y, card_size.width(), card_size.height());
+
+    // The arrow comes up on the outer side of the button, clear of the Shelf's "+ Folder" below it.
+    QPointF tip(anchor_rect.center().x() + 6.0, anchor_rect.bottom() + 8.0);
+    qreal rise = max(40.0, card.center().y() - tip.y());
+    qreal bend_x = min(tip.x() + 38.0, container_size.width() - 10.0);
+    QPointF control2(bend_x, tip.y() + rise * 0.42);
+
+    QPointF start(card.right() + 9.0, card.center().y());
+    QPointF control1(tip.x() + 4.0, card.center().y() + 10.0);
+    if (tip.x() - card.right() < 48.0) {
+        // In a narrow window the card is right below the button, so the arrow leaves from its top instead.
+        start = QPointF(min(card.right() - 28.0, tip.x() - 34.0), card.top() - 9.0);
+        control1 = QPointF(start.x() + 8.0, start.y() - rise * 0.3);
+    }
+    auto arrow = ink_arrow(start, control1, control2, tip);
+
+    auto widget_rect = card.united(arrow.boundingRect()).toAlignedRect().marginsAdded(QMargins(PAINT_MARGIN, PAINT_MARGIN, PAINT_MARGIN, PAINT_MARGIN));
+    widget_rect &= QRect(QPoint(0, 0), container_size);
+
+    QPointF origin = widget_rect.topLeft();
+    return { widget_rect, card.translated(-origin).toRect(), tip - origin, arrow.translated(-origin) };
+}
+
+void BlujayNewTabTip::position_below(QRect const& anchor_rect, QSize const& container_size)
 {
     auto placement = compute_placement(anchor_rect, container_size, card_size_hint());
     m_card_rect = placement.card_rect;
-    m_arrow_tip = placement.arrow_tip;
+    m_arrow = placement.arrow;
     setGeometry(placement.widget_rect);
+
+    // Only what is drawn takes clicks, so that the button the arrow points at, and what lies in its bend, still work.
+    QPainterPathStroker around_arrow(QPen(Qt::black, 8.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    auto arrow_area = m_arrow.united(around_arrow.createStroke(m_arrow));
+    setMask(QRegion(arrow_area.toFillPolygon().toPolygon(), Qt::WindingFill) + m_card_rect.adjusted(-4, -4, 4, 8));
     update();
 }
 
-void BlujayAddressTip::mouseMoveEvent(QMouseEvent* event)
+void BlujayNewTabTip::mouseMoveEvent(QMouseEvent* event)
 {
     setCursor(m_card_rect.contains(event->pos()) ? Qt::PointingHandCursor : Qt::ArrowCursor);
     QWidget::mouseMoveEvent(event);
 }
 
-void BlujayAddressTip::mousePressEvent(QMouseEvent* event)
+void BlujayNewTabTip::mousePressEvent(QMouseEvent* event)
 {
     if (event->button() == Qt::LeftButton && m_card_rect.contains(event->pos()) && on_clicked) {
         event->accept();
@@ -540,7 +589,7 @@ void BlujayAddressTip::mousePressEvent(QMouseEvent* event)
     event->ignore();
 }
 
-void BlujayAddressTip::paintEvent(QPaintEvent*)
+void BlujayNewTabTip::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
@@ -556,83 +605,12 @@ void BlujayAddressTip::paintEvent(QPaintEvent*)
         ? QRectF(m_card_rect)
         : QRectF(PAINT_MARGIN, PAINT_MARGIN, width() - PAINT_MARGIN * 2, height() - PAINT_MARGIN * 2);
 
-    // 1. Hand-drawn sweeping curved arrow from the hint card up to the address bar.
-    if (m_card_rect.isValid() && m_arrow_tip.y() < card.top() - 10.0) {
-        bool const tip_is_to_left = m_arrow_tip.x() < card.left() + 28.0;
-        QPointF start = tip_is_to_left
-            ? QPointF(card.left() - 10.0, card.top() + card.height() * 0.48)
-            : QPointF(card.left() + min(card.width() * 0.22, 54.0), card.top() - 8.0);
-        QPointF end = m_arrow_tip;
-
-        qreal const dx = start.x() - end.x();
-        qreal const dy = start.y() - end.y();
-
-        QPointF c1;
-        QPointF c2;
-        if (tip_is_to_left) {
-            // Natural wrist-swept arc: swings gently left-and-slightly-down from the card, then rises smoothly to the address bar.
-            c1 = QPointF(start.x() - max(42.0, dx * 0.64), start.y() + 14.0);
-            c2 = QPointF(end.x() - max(18.0, dx * 0.16), end.y() + dy * 0.46);
-        } else {
-            // Narrow-window fallback: gentle S-curve rising directly above the left side of the card.
-            c1 = QPointF(start.x() - 28.0, start.y() - dy * 0.36);
-            c2 = QPointF(end.x() + 18.0, end.y() + dy * 0.42);
-        }
-
-        QPainterPath shaft;
-        shaft.moveTo(start);
-        shaft.cubicTo(c1, c2, end);
-
-        // Subtle second organic pass slightly offset for a hand-sketched felt-tip pen texture.
-        QPainterPath sketch_pass;
-        sketch_pass.moveTo(start + QPointF(0.6, 0.9));
-        sketch_pass.cubicTo(c1 + QPointF(-1.4, 1.3), c2 + QPointF(1.2, -0.8), end + QPointF(0.4, 0.5));
-
-        // Compute arrival tangent at the tip to orient an organic, slightly asymmetric hand-drawn arrowhead.
-        QPointF tangent = end - c2;
-        qreal t_len = std::hypot(tangent.x(), tangent.y());
-        if (t_len < 1e-3) {
-            tangent = QPointF(0.0, -1.0);
-            t_len = 1.0;
-        }
-        QPointF dir(tangent.x() / t_len, tangent.y() / t_len);
-        QPointF perp(-dir.y(), dir.x());
-
-        QPointF left_wing_end = end - dir * 18.5 + perp * 11.5;
-        QPointF left_wing_ctrl = end - dir * 9.5 + perp * 4.2;
-        QPointF right_wing_end = end - dir * 16.0 - perp * 12.5;
-        QPointF right_wing_ctrl = end - dir * 8.2 - perp * 5.6;
-
-        QPainterPath head;
-        head.moveTo(left_wing_end);
-        head.quadTo(left_wing_ctrl, end);
-        head.quadTo(right_wing_ctrl, right_wing_end);
-
-        // Soft contrast halo so the arrow reads cleanly over any blurred page background.
-        QColor shadow_color = m_colors.is_dark ? QColor(0, 0, 0, 105) : QColor(15, 23, 42, 48);
-        painter.save();
-        painter.translate(0.0, 2.0);
-        painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(shadow_color, 6.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter.drawPath(shaft);
-        painter.drawPath(head);
-        painter.restore();
-
-        // Main hand-drawn ink stroke.
-        QColor arrow_ink = m_colors.is_dark
-            ? accent.lighter(128)
-            : accent.darker(112);
-        arrow_ink.setAlpha(242);
-
-        painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(arrow_ink, 3.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter.drawPath(shaft);
-        painter.setPen(QPen(blujay_with_alpha(arrow_ink, 0.52), 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter.drawPath(sketch_pass);
-
-        painter.setPen(QPen(arrow_ink, 3.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter.drawPath(head);
-    }
+    // 1. The arrow, over a faint shadow that keeps it readable on any blurred page.
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(m_colors.is_dark ? QColor(0, 0, 0, 90) : QColor(15, 23, 42, 30));
+    painter.drawPath(m_arrow.translated(0.0, 1.6));
+    painter.setBrush(m_colors.is_dark ? accent : accent.darker(112));
+    painter.drawPath(m_arrow);
 
     // 2. Soft layered drop shadow beneath the floating hint card.
     QColor card_shadow = m_colors.is_dark ? QColor(0, 0, 0, 88) : QColor(15, 23, 42, 34);

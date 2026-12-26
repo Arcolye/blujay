@@ -8,61 +8,361 @@
         <link rel="stylesheet" type="text/css" href="resource://ladybird/ladybird.css" />
         <link rel="stylesheet" type="text/css" href="resource://ladybird/about-pages/webui.css" />
         <style>
-            .section-description {
-                color: var(--muted);
-                margin: -4px 4px 10px;
+            /* The page takes its colors from the lake at the top: paper and ink in light, the lake at night in dark. */
+            :root {
+                --ground: #fffaf0;
+                --panel: #ffffff;
+                --panel-edge: rgba(9, 39, 71, 0.13);
+                --rule: rgba(9, 39, 71, 0.09);
+                --ink: #092747;
+                --ink-soft: #43586f;
+
+                --open: #095abb;
+                --organize: #8a4b00;
+                --move: #0a6b60;
+                --page-group: #a83a14;
+                --close: #b3243f;
+                --copy: #5f35c0;
+                --browser: #3a6612;
+                --address: #44586e;
             }
 
-            .card-body {
-                padding: 6px 20px;
+            @media (prefers-color-scheme: dark) {
+                :root {
+                    --ground: #0a1a2c;
+                    --panel: #11263d;
+                    --panel-edge: rgba(160, 200, 240, 0.16);
+                    --rule: rgba(160, 200, 240, 0.1);
+                    --ink: #f1f5fa;
+                    --ink-soft: #a9bdd2;
+
+                    --open: #7cc0ff;
+                    --organize: #ffc46e;
+                    --move: #5fd9c4;
+                    --page-group: #ffa585;
+                    --close: #ff9aa9;
+                    --copy: #c9b5ff;
+                    --browser: #a5d886;
+                    --address: #b9c9db;
+                }
             }
 
-            .shortcut {
-                display: flex;
-                align-items: baseline;
-                gap: 16px;
-                padding: 9px 0;
-                border-bottom: 1px solid var(--separator-soft);
+            body {
+                max-width: none;
+                padding: 0;
+                color: var(--ink);
+                background-color: var(--ground);
+                line-height: 1.45;
             }
 
-            .shortcut:last-child {
-                border-bottom: none;
+            .wrap {
+                max-width: 1080px;
+                margin: 0 auto;
+                padding: 0 28px;
             }
 
-            .keys {
-                flex: 0 0 150px;
-                display: flex;
-                flex-wrap: wrap;
-                gap: 4px;
+            /* The left of the picture is in the shade of the trees, which the text sits on in both color schemes. */
+            .hero {
+                padding: 84px 0 164px;
+                color: #ffffff;
+                background:
+                    linear-gradient(to bottom, transparent 76%, var(--ground)),
+                    linear-gradient(to right, rgba(5, 21, 39, 0.86), rgba(5, 21, 39, 0.62) max(38%, 480px), transparent max(72%, 860px)),
+                    url("resource://ladybird/about-pages/shortcuts-lake.webp") center 42% / cover #123259;
+            }
+
+            .hero h1 {
+                font-size: 15px;
+                font-weight: 600;
+                color: #ffc894;
+            }
+
+            .hero .idea {
+                max-width: 460px;
+                margin-top: 10px;
+                font-size: 38px;
+                font-weight: 600;
+                line-height: 1.12;
+                letter-spacing: -0.02em;
             }
 
             kbd {
                 display: inline-block;
-                min-width: 1.6em;
+                min-width: 1.9em;
                 padding: 2px 7px;
-                border: 1px solid var(--edge);
+                border: 1px solid;
                 border-bottom-width: 2px;
-                border-radius: 6px;
-                background-color: var(--tile);
-                color: var(--text);
+                border-radius: 5px;
                 font: inherit;
-                font-size: 13px;
+                font-size: 12px;
+                font-weight: 600;
                 text-align: center;
+                white-space: nowrap;
             }
 
-            .description {
-                flex: 1;
-                color: var(--body);
+            .hero .idea kbd {
+                padding: 5px 14px;
+                border-color: #bccbdb;
+                border-bottom-width: 4px;
+                border-radius: 10px;
+                font-size: 28px;
+                letter-spacing: 0;
+                vertical-align: 3px;
+                color: #092747;
+                background-color: #fffaf0;
+            }
+
+            .panel {
+                border: 1px solid var(--panel-edge);
+                border-radius: var(--card-radius);
+                background-color: var(--panel);
+            }
+
+            /* The keys to learn first overlap the foot of the picture. */
+            .starters {
+                position: relative;
+                margin-top: -84px;
+                padding: 20px 22px 22px;
+                box-shadow: var(--popover-shadow);
+            }
+
+            h2 {
+                font-size: 22px;
+                font-weight: 600;
+                letter-spacing: -0.01em;
+            }
+
+            .starters h2 {
+                font-size: 15px;
+                letter-spacing: 0;
+            }
+
+            #starters {
+                display: grid;
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+                gap: 28px;
+                margin-top: 16px;
+            }
+
+            .starter {
+                display: flex;
+                align-items: center;
+                gap: 16px;
+            }
+
+            .starter kbd {
+                min-width: 56px;
+                padding: 11px 14px;
+                border-bottom-width: 4px;
+                border-radius: 10px;
+                font-size: 19px;
+            }
+
+            .starter h3 {
+                font-size: 15px;
+                font-weight: 600;
+            }
+
+            .starter p {
+                color: var(--ink-soft);
+            }
+
+            .words {
+                display: grid;
+                grid-template-columns: repeat(4, 1fr);
+                gap: 24px;
+                margin: 28px 2px 0;
+            }
+
+            .words dt {
+                font-weight: 600;
+            }
+
+            .words dd {
+                color: var(--ink-soft);
+            }
+
+            section {
+                margin-top: 44px;
+            }
+
+            .section-description {
+                margin-top: 4px;
+                font-size: 14px;
+                color: var(--ink-soft);
+            }
+
+            .groups {
+                display: grid;
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                gap: 16px;
+                margin-top: 18px;
+            }
+
+            .group {
+                padding: 14px 18px 8px;
+            }
+
+            .group h3 {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                margin-bottom: 6px;
+                font-size: 15px;
+                font-weight: 600;
+            }
+
+            .group h3 svg {
+                box-sizing: border-box;
+                width: 30px;
+                height: 30px;
+                padding: 6px;
+                border-radius: 8px;
+                fill: none;
+                stroke: currentColor;
+                stroke-width: 1.8;
+                stroke-linecap: round;
+                stroke-linejoin: round;
+                color: var(--hue);
+                background-color: color-mix(in srgb, var(--hue) 15%, transparent);
+            }
+
+            .shortcut {
+                display: grid;
+                grid-template-columns: var(--keys-width) minmax(0, 1fr);
+                gap: 14px;
+                align-items: baseline;
+                padding: 8px 0;
+                border-top: 1px solid var(--rule);
+            }
+
+            #overlay {
+                --keys-width: 176px;
+            }
+
+            #page {
+                --keys-width: 216px;
+            }
+
+            .keys {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 5px;
+            }
+
+            .combination {
+                display: inline-flex;
+                gap: 3px;
+            }
+
+            .or {
+                font-size: 12px;
+                color: var(--ink-soft);
+            }
+
+            .starter kbd,
+            .shortcut kbd {
+                border-color: color-mix(in srgb, var(--hue) 45%, transparent);
+                color: var(--hue);
+                background-color: color-mix(in srgb, var(--hue) 10%, transparent);
+            }
+
+            footer {
+                height: 56px;
+            }
+
+            @media (max-width: 820px) {
+                .groups {
+                    grid-template-columns: minmax(0, 1fr);
+                }
+
+                #starters {
+                    grid-template-columns: minmax(0, 1fr);
+                    gap: 20px;
+                }
+
+                .words {
+                    grid-template-columns: repeat(2, 1fr);
+                    gap: 16px 24px;
+                }
+            }
+
+            @media (max-width: 480px) {
+                .wrap {
+                    padding: 0 16px;
+                }
+
+                .hero .idea {
+                    font-size: 30px;
+                }
+
+                .shortcut {
+                    grid-template-columns: minmax(0, 1fr);
+                    gap: 5px;
+                }
             }
         </style>
     </head>
     <body>
-        <header>
-            <h1>Keyboard Shortcuts</h1>
-        </header>
-        <div id="sections"></div>
+        <div class="hero">
+            <div class="wrap">
+                <h1>Keyboard shortcuts</h1>
+                <p class="idea">Tap <kbd class="modifier"></kbd><br />for tabs and controls</p>
+            </div>
+        </div>
+
+        <main class="wrap">
+            <div class="panel starters">
+                <h2>Three keys to learn first</h2>
+                <div id="starters"></div>
+            </div>
+
+            <dl class="words">
+                <div>
+                    <dt>Desk</dt>
+                    <dd>Open tabs</dd>
+                </div>
+                <div>
+                    <dt>Shelf</dt>
+                    <dd>Saved pages</dd>
+                </div>
+                <div>
+                    <dt>Isolated</dt>
+                    <dd>Separate cookies and sign-ins</dd>
+                </div>
+                <div>
+                    <dt>Private</dt>
+                    <dd>Forgotten when closed</dd>
+                </div>
+            </dl>
+
+            <section>
+                <h2>Tap <span class="modifier"></span>, then a key</h2>
+                <p class="section-description">Many letters match shortcuts you already know.</p>
+                <div id="overlay" class="groups"></div>
+            </section>
+
+            <section>
+                <h2>Hold <span class="modifier"></span> on any page</h2>
+                <div id="page" class="groups"></div>
+            </section>
+        </main>
+        <footer></footer>
 
         <script type="module">
+            // The color and icon of each group of shortcuts, by the group's id.
+            const GROUPS = {
+                open: { hue: "--open", icon: "M12 5v14M5 12h14" },
+                organize: { hue: "--organize", icon: "M3 7q0-2 2-2h4l2 3h8q2 0 2 2v7q0 2-2 2H5q-2 0-2-2z" },
+                move: { hue: "--move", icon: "M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3" },
+                page: { hue: "--page-group", icon: "M6 3h8l5 5v11q0 2-2 2H6q-2 0-2-2V5q0-2 2-2zM14 3v5h5" },
+                close: { hue: "--close", icon: "M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" },
+                copy: { hue: "--copy", icon: "M10 8h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2v-9q0-2 2-2zM5 16q-2 0-2-2V5q0-2 2-2h9q2 0 2 2" },
+                browser: { hue: "--browser", icon: "M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2zM3 9h18" },
+                address: { hue: "--address", icon: "M7 4h3v16H7M13 4h-3v16h3M16 8h3q2 0 2 2v4q0 2-2 2h-3M5 8q-2 0-2 2v4q0 2 2 2" },
+            };
+
             function element(tag, className, text) {
                 const node = document.createElement(tag);
                 if (className) node.className = className;
@@ -70,26 +370,61 @@
                 return node;
             }
 
-            function renderShortcuts(sections) {
-                const container = document.querySelector("#sections");
-                container.replaceChildren();
+            function icon(path) {
+                const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+                svg.setAttribute("viewBox", "0 0 24 24");
+                svg.setAttribute("aria-hidden", "true");
+                const shape = document.createElementNS("http://www.w3.org/2000/svg", "path");
+                shape.setAttribute("d", path);
+                svg.append(shape);
+                return svg;
+            }
 
-                for (const section of sections) {
-                    container.append(element("h2", "card-title", section.title));
-                    if (section.description) container.append(element("p", "section-description", section.description));
+            function renderKeys(alternatives) {
+                const keys = element("dt", "keys");
+                alternatives.forEach((combination, index) => {
+                    if (index > 0) keys.append(element("span", "or", "or"));
+                    const together = element("span", "combination");
+                    for (const key of combination) together.append(element("kbd", null, key), " ");
+                    keys.append(together);
+                });
+                return keys;
+            }
 
-                    const card = element("div", "card");
-                    const body = element("div", "card-body");
-                    for (const shortcut of section.shortcuts) {
-                        const row = element("div", "shortcut");
-                        const keys = element("div", "keys");
-                        for (const key of shortcut.keys) keys.append(element("kbd", null, key));
-                        row.append(keys, element("div", "description", shortcut.description));
-                        body.append(row);
-                    }
-                    card.append(body);
-                    container.append(card);
+            function renderGroup(group) {
+                const { hue, icon: path } = GROUPS[group.id];
+                const card = element("div", "panel group");
+                card.style.setProperty("--hue", `var(${hue})`);
+
+                const title = element("h3");
+                title.append(icon(path), group.title);
+
+                const list = element("dl");
+                for (const shortcut of group.shortcuts) {
+                    const row = element("div", "shortcut");
+                    row.append(renderKeys(shortcut.keys), element("dd", null, shortcut.description));
+                    list.append(row);
                 }
+                card.append(title, list);
+                return card;
+            }
+
+            function renderStarter(starter) {
+                const tile = element("div", "starter");
+                tile.style.setProperty("--hue", `var(${GROUPS[starter.group].hue})`);
+
+                const about = element("div");
+                about.append(element("h3", null, starter.description), element("p", null, starter.detail));
+                tile.append(element("kbd", null, starter.keys[0].join(" ")), about);
+                return tile;
+            }
+
+            function renderShortcuts(shortcuts) {
+                for (const node of document.querySelectorAll(".modifier")) node.textContent = shortcuts.modifier;
+
+                document.querySelector("#starters").replaceChildren(...shortcuts.starters.map(renderStarter));
+                document.querySelector("#overlay").replaceChildren(...shortcuts.overlay.map(renderGroup));
+                document.querySelector("#page").replaceChildren(...shortcuts.page.map(renderGroup));
             }
 
             document.addEventListener("WebUILoaded", () => {

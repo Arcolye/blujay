@@ -436,9 +436,6 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
             });
         }
         menu->addSeparator();
-        connect(menu->addAction(tr("Import from Another Browser…")), &QAction::triggered, this, [this, folder_id] {
-            import_from_browser(folder_id);
-        });
         connect(menu->addAction(tr("Import into Folder…")), &QAction::triggered, this, [this, folder_id] {
             import_shelf_from_file(folder_id);
         });
@@ -530,7 +527,7 @@ void BlujayOverlay::show_header_context_menu(Pane pane, QPoint global_pos)
         menu->addSeparator();
         auto* import_menu = menu->addMenu(tr("Import"));
         connect(import_menu->addAction(tr("From Another Browser…")), &QAction::triggered, this, [this] {
-            import_from_browser();
+            open_page("about:import"sv);
         });
         import_menu->addSeparator();
         connect(import_menu->addAction(tr("From File (HTML / Markdown)…")), &QAction::triggered, this, [this] {

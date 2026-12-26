@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="color-scheme" content="light dark" />
+        <title>Import from Another Browser</title>
+        <link rel="icon" type="image/png" href="resource://icons/48x48/app-browser.png" />
+        <link rel="stylesheet" type="text/css" href="resource://ladybird/ladybird.css" />
+        <link rel="stylesheet" type="text/css" href="resource://ladybird/about-pages/webui.css" />
+        <style>
+            .subtitle {
+                color: var(--muted);
+                margin: -8px 0 22px;
+            }
+
+            .profiles {
+                display: flex;
+                flex-direction: column;
+                gap: 8px;
+            }
+
+            .profile-card {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 12px;
+                padding: 12px 14px;
+            }
+
+            .profile-info {
+                display: flex;
+                flex-direction: column;
+                gap: 2px;
+                min-width: 0;
+            }
+
+            .profile-name {
+                font-weight: 500;
+                color: var(--text);
+            }
+
+            .profile-meta {
+                font-size: 12.5px;
+                color: var(--muted);
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+
+            .badges {
+                display: flex;
+                gap: 6px;
+                flex-shrink: 0;
+            }
+
+            .badge {
+                padding: 3px 8px;
+                border-radius: 999px;
+                font-size: 12px;
+                color: var(--muted);
+                background-color: var(--tile);
+                border: 1px solid var(--separator);
+            }
+
+            .option-row {
+                display: flex;
+                align-items: flex-start;
+                gap: 12px;
+                padding: 10px 4px;
+            }
+
+            .option-row input[type="checkbox"] {
+                margin-top: 3px;
+            }
+
+            .option-row.disabled {
+                opacity: 0.5;
+            }
+
+            .option-title {
+                font-weight: 500;
+                color: var(--text);
+            }
+
+            .option-desc {
+                font-size: 13px;
+                color: var(--muted);
+                margin-top: 2px;
+            }
+
+            .note {
+                margin: 12px 4px 0;
+                font-size: 12.5px;
+                color: var(--muted);
+            }
+
+            .actions {
+                display: flex;
+                align-items: center;
+                justify-content: flex-end;
+                gap: 10px;
+                margin-top: 18px;
+            }
+
+            .btn {
+                padding: 8px 16px;
+                border-radius: 8px;
+                border: 1px solid var(--edge);
+                background-color: var(--control);
+                color: var(--text);
+                font: inherit;
+                font-size: 13.5px;
+                font-weight: 500;
+                cursor: pointer;
+            }
+
+            .btn:hover:not(:disabled) {
+                background-color: var(--control-hover);
+            }
+
+            .btn:disabled {
+                opacity: 0.5;
+                cursor: default;
+            }
+
+            .btn-primary {
+                border-color: var(--choice);
+                background-color: var(--choice);
+                color: #ffffff;
+            }
+
+            .btn-primary:hover:not(:disabled) {
+                filter: brightness(1.06);
+                background-color: var(--choice);
+            }
+
+            .status-banner {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 12px;
+                padding: 14px 16px;
+                border-radius: 10px;
+                border: 1px solid var(--choice);
+                background-color: var(--choice-fill);
+                margin-bottom: 18px;
+            }
+
+            .status-banner.warning {
+                border-color: var(--edge);
+                background-color: var(--tile);
+            }
+
+            .status-text {
+                color: var(--text);
+                font-size: 13.5px;
+                line-height: 1.45;
+            }
+
+            .empty-state {
+                color: var(--muted);
+                line-height: 1.55;
+            }
+
+            .footer-note {
+                color: var(--muted);
+                font-size: 12.5px;
+                margin: 0 4px;
+            }
+
+            .hidden {
+                display: none !important;
+            }
+        </style>
+    </head>
+    <body>
+        <header>
+            <h1>Import from Another Browser</h1>
+            <button id="refresh" class="btn" type="button">Refresh</button>
+        </header>
+        <p class="subtitle">Bring your bookmarks into the Shelf and copy cookies so you stay signed in.</p>
+
+        <div id="status-banner" class="status-banner hidden" role="status">
+            <div id="status-text" class="status-text"></div>
+            <button id="remove-from-shelf" class="btn hidden" type="button">Remove from Shelf</button>
+        </div>
+
+        <h2 class="card-title">Detected browser profiles</h2>
+        <div class="card">
+            <div class="card-body">
+                <div id="profiles" class="profiles"></div>
+                <p id="empty-state" class="empty-state hidden">
+                    No Chrome, Chromium, Firefox, Brave, Zen, Arc, Vivaldi, or Edge profiles were found on this device.
+                </p>
+            </div>
+        </div>
+
+        <div id="options-section" class="hidden">
+            <h2 class="card-title">What to import</h2>
+            <div class="card">
+                <div class="card-body">
+                    <label id="bookmarks-row" class="option-row">
+                        <input id="import-bookmarks" type="checkbox" checked />
+                        <span>
+                            <div class="option-title">Bookmarks</div>
+                            <div class="option-desc">Saved into your Shelf inside an “Imported from …” folder.</div>
+                        </span>
+                    </label>
+                    <label id="cookies-row" class="option-row">
+                        <input id="import-cookies" type="checkbox" checked />
+                        <span>
+                            <div class="option-title">Cookies</div>
+                            <div class="option-desc">Copy active cookies so you stay signed in to sites.</div>
+                        </span>
+                    </label>
+                    <p id="keyring-note" class="note hidden"></p>
+                    <div class="actions">
+                        <button id="import-button" class="btn btn-primary" type="button">Import</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <p class="footer-note">
+            You can also import a Bookmarks HTML or Markdown file anytime by right-clicking the Shelf header in the overlay.
+        </p>
+
+        <script type="module">
+            const profilesContainer = document.querySelector("#profiles");
+            const emptyState = document.querySelector("#empty-state");
+            const optionsSection = document.querySelector("#options-section");
+            const bookmarksRow = document.querySelector("#bookmarks-row");
+            const cookiesRow = document.querySelector("#cookies-row");
+            const bookmarksCheckbox = document.querySelector("#import-bookmarks");
+            const cookiesCheckbox = document.querySelector("#import-cookies");
+            const keyringNote = document.querySelector("#keyring-note");
+            const importButton = document.querySelector("#import-button");
+            const refreshButton = document.querySelector("#refresh");
+            const statusBanner = document.querySelector("#status-banner");
+            const statusText = document.querySelector("#status-text");
+            const removeFromShelfButton = document.querySelector("#remove-from-shelf");
+
+            let profiles = [];
+            let selectedIndex = 0;
+            let platform = "linux";
+            let isOnShelf = false;
+            let isImporting = false;
+
+            function updateImportButtonState() {
+                const canImport =
+                    !isImporting &&
+                    profiles.length > 0 &&
+                    ((bookmarksCheckbox.checked && !bookmarksCheckbox.disabled) ||
+                        (cookiesCheckbox.checked && !cookiesCheckbox.disabled));
+                importButton.disabled = !canImport;
+                importButton.textContent = isImporting ? "Importing…" : "Import";
+            }
+
+            function updateSelectionControls() {
+                const profile = profiles[selectedIndex];
+                if (!profile) {
+                    optionsSection.classList.add("hidden");
+                    return;
+                }
+                optionsSection.classList.remove("hidden");
+
+                bookmarksCheckbox.disabled = !profile.hasBookmarks;
+                bookmarksCheckbox.checked = profile.hasBookmarks;
+                bookmarksRow.classList.toggle("disabled", !profile.hasBookmarks);
+
+                cookiesCheckbox.disabled = !profile.hasCookies;
+                cookiesCheckbox.checked = profile.hasCookies;
+                cookiesRow.classList.toggle("disabled", !profile.hasCookies);
+
+                if (profile.family === "chromium" && profile.hasCookies) {
+                    keyringNote.textContent =
+                        platform === "macos"
+                            ? `macOS may ask for Keychain access to decrypt ${profile.browserName} cookies.`
+                            : `Encrypted ${profile.browserName} cookies use your desktop keyring when unlocked.`;
+                    keyringNote.classList.remove("hidden");
+                } else {
+                    keyringNote.classList.add("hidden");
+                }
+
+                updateImportButtonState();
+            }
+
+            function renderProfiles() {
+                profilesContainer.replaceChildren();
+                if (profiles.length === 0) {
+                    emptyState.classList.remove("hidden");
+                    optionsSection.classList.add("hidden");
+                    return;
+                }
+                emptyState.classList.add("hidden");
+
+                if (selectedIndex >= profiles.length) selectedIndex = 0;
+
+                profiles.forEach((profile, index) => {
+                    const card = document.createElement("label");
+                    card.className = "choice-card profile-card";
+
+                    const radio = document.createElement("input");
+                    radio.type = "radio";
+                    radio.name = "browser-profile";
+                    radio.checked = index === selectedIndex;
+                    radio.addEventListener("change", () => {
+                        if (!radio.checked) return;
+                        selectedIndex = index;
+                        updateSelectionControls();
+                    });
+
+                    const info = document.createElement("div");
+                    info.className = "profile-info";
+
+                    const title = document.createElement("div");
+                    title.className = "profile-name";
+                    const showProfile =
+                        profile.profileName &&
+                        profile.profileName.toLowerCase() !== profile.browserName.toLowerCase();
+                    title.textContent = showProfile
+                        ? `${profile.browserName} — ${profile.profileName}`
+                        : profile.browserName;
+
+                    const meta = document.createElement("div");
+                    meta.className = "profile-meta";
+                    meta.textContent = profile.profilePath;
+
+                    info.append(title, meta);
+
+                    const badges = document.createElement("div");
+                    badges.className = "badges";
+                    if (profile.hasBookmarks) {
+                        const b = document.createElement("span");
+                        b.className = "badge";
+                        b.textContent = "Bookmarks";
+                        badges.append(b);
+                    }
+                    if (profile.hasCookies) {
+                        const c = document.createElement("span");
+                        c.className = "badge";
+                        c.textContent = "Cookies";
+                        badges.append(c);
+                    }
+
+                    card.append(radio, info, badges);
+                    profilesContainer.append(card);
+                });
+
+                updateSelectionControls();
+            }
+
+            function showStatus(text, isWarning = false) {
+                statusText.textContent = text;
+                statusBanner.classList.toggle("warning", isWarning);
+                statusBanner.classList.remove("hidden");
+                removeFromShelfButton.classList.toggle("hidden", !isOnShelf || isWarning);
+            }
+
+            bookmarksCheckbox.addEventListener("change", updateImportButtonState);
+            cookiesCheckbox.addEventListener("change", updateImportButtonState);
+
+            refreshButton.addEventListener("click", () => {
+                ladybird.sendMessage("loadProfiles");
+            });
+
+            importButton.addEventListener("click", () => {
+                const profile = profiles[selectedIndex];
+                if (!profile || isImporting) return;
+                isImporting = true;
+                updateImportButtonState();
+                ladybird.sendMessage("importProfile", {
+                    profilePath: profile.profilePath,
+                    family: profile.family,
+                    browserName: profile.browserName,
+                    storageKeyName: profile.storageKeyName ?? "",
+                    importBookmarks: bookmarksCheckbox.checked && !bookmarksCheckbox.disabled,
+                    importCookies: cookiesCheckbox.checked && !cookiesCheckbox.disabled,
+                });
+            });
+
+            removeFromShelfButton.addEventListener("click", () => {
+                ladybird.sendMessage("removeFromShelf");
+            });
+
+            document.addEventListener("WebUILoaded", () => {
+                ladybird.sendMessage("loadProfiles");
+            });
+
+            document.addEventListener("WebUIMessage", event => {
+                const { name, data } = event.detail;
+                if (name === "profilesLoaded") {
+                    profiles = data.profiles ?? [];
+                    platform = data.platform ?? "linux";
+                    isOnShelf = Boolean(data.isOnShelf);
+                    renderProfiles();
+                } else if (name === "importFinished") {
+                    isImporting = false;
+                    isOnShelf = Boolean(data.isOnShelf);
+                    updateImportButtonState();
+
+                    const parts = [];
+                    if (data.importedBookmarks > 0)
+                        parts.push(
+                            data.importedBookmarks === 1
+                                ? "1 bookmark"
+                                : `${data.importedBookmarks} bookmarks`
+                        );
+                    if (data.importedCookies > 0)
+                        parts.push(
+                            data.importedCookies === 1 ? "1 cookie" : `${data.importedCookies} cookies`
+                        );
+
+                    if (parts.length > 0) {
+                        let message = `Imported ${parts.join(" and ")} from ${data.browserName || "browser"}.`;
+                        if (data.skippedEncryptedCookies > 0)
+                            message += ` (${data.skippedEncryptedCookies} encrypted cookies skipped.)`;
+                        showStatus(message, false);
+                    } else if (data.warning) {
+                        showStatus(data.warning, true);
+                    } else {
+                        showStatus("No bookmarks or cookies were found to import.", true);
+                    }
+                } else if (name === "shelfStatusChanged") {
+                    isOnShelf = Boolean(data.isOnShelf);
+                    removeFromShelfButton.classList.toggle("hidden", !isOnShelf);
+                }
+            });
+        </script>
+    </body>
+</html>

@@ -68,7 +68,7 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
     - **Solid vertical accent bar** = currently displayed in *this* window (or inside a collapsed Desk folder).
     - **Dotted vertical accent bar** (3 vertical dots spanning the same 17px height) = currently displayed in *another* window (or inside a collapsed Desk folder).
   - **Status accessories (right-aligned):** hover close (`×`) button on Desk tabs, `↵` keycap on the active match while filtering, `Private` (violet) / `Isolated` (teal) mode pills, folder/branch descendant count pills, session-aware "live on Desk" dot on Shelf items, `♪ Playing` / `Muted` audio pills, and `● Mic` indicator.
-  - **Unloaded/deferred tabs** render slightly faded (`0.54` opacity) until loaded.
+  - **Full-contrast Desk rows:** All Desk tabs and folders render at full opacity (including deferred/discarded tabs) so older tabs recede by recency order rather than low-contrast dimming.
   - **Tree indentation** draws crisp 1px vertical guide lines up to `MAX_VISUAL_TREE_DEPTH = 4`.
 - **Full Mouse & Drag-and-Drop Support:**
   - Single-click activates (toggles collapse on chevrons, closes on hover `×`, steps into a Desk folder, or switches to a Desk tab); middle-click closes a Desk tab or opens a Shelf/history item in a new tab; right-click opens themed context menus (with concise unified labels such as `Rename…`, `Edit Address…`, `Expand`/`Collapse`, `Copy Address`, `Close`/`Remove`, and Shelf `Import` / `Export` submenus) for Desk tabs, Desk folders, Shelf items, Shelf folders, history rows, and pane headers.

@@ -201,7 +201,6 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
 
         auto title = display_title_for_desk_folder(folder_id);
 
-        bool any_loaded = false;
         bool contains_current = false;
         bool contains_other_window_current = false;
         int audio_state = AUDIO_STATE_NONE;
@@ -218,7 +217,6 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
             else if (is_tab_visible_in_other_window(tab))
                 contains_other_window_current = true;
             if (tab->is_loaded()) {
-                any_loaded = true;
                 if (tab->view().tab_indicator_visible(WebView::TabIndicator::PlayingAudio))
                     audio_state = AUDIO_STATE_PLAYING;
                 else if (audio_state == AUDIO_STATE_NONE && tab->view().page_mute_state() == Web::HTML::MuteState::Muted)
@@ -242,7 +240,6 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         item->setData(ROW_IS_COLLAPSED_ROLE, is_collapsed);
         item->setData(ROW_IS_CURRENT_ROLE, is_collapsed && contains_current);
         item->setData(ROW_IN_OTHER_WINDOW_ROLE, is_collapsed && !contains_current && contains_other_window_current);
-        item->setData(ROW_IS_FADED_ROLE, !any_loaded);
         item->setData(ROW_AUDIO_ROLE, is_collapsed ? audio_state : AUDIO_STATE_NONE);
         item->setData(ROW_MIC_ACTIVE_ROLE, is_collapsed && mic_active);
         auto display_mode = show_effective_mode ? m_tab_tree.folder_mode(folder_id) : m_tab_tree.own_folder_mode(folder_id);
@@ -283,7 +280,6 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
             item->setData(ROW_PARENT_PREFIX_ROLE, parent_prefix_for(tab));
         item->setData(ROW_IS_CURRENT_ROLE, tab == m_tab_under_overlay);
         item->setData(ROW_IN_OTHER_WINDOW_ROLE, in_other_window);
-        item->setData(ROW_IS_FADED_ROLE, !tab->is_loaded());
         item->setData(ROW_AUDIO_ROLE, audio_state);
         item->setData(ROW_MIC_ACTIVE_ROLE, mic_active);
         item->setData(ROW_DESCENDANT_COUNT_ROLE, shows_tree ? static_cast<int>(entry.descendant_count) : 0);

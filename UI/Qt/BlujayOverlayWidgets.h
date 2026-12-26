@@ -73,7 +73,6 @@ inline constexpr int ROW_NUMBER_ROLE = Qt::UserRole + 8;
 inline constexpr int ROW_IS_CURRENT_ROLE = Qt::UserRole + 9;
 inline constexpr int ROW_AUDIO_ROLE = Qt::UserRole + 10;
 inline constexpr int ROW_IS_EMPTY_STATE_ROLE = Qt::UserRole + 11;
-inline constexpr int ROW_IS_FADED_ROLE = Qt::UserRole + 12;
 inline constexpr int ROW_MIC_ACTIVE_ROLE = Qt::UserRole + 14;
 inline constexpr int ROW_DESCENDANT_COUNT_ROLE = Qt::UserRole + 15;
 inline constexpr int ROW_IS_COLLAPSED_ROLE = Qt::UserRole + 16;
@@ -275,7 +274,7 @@ private:
     BlujayOverlayColors m_colors;
 };
 
-// Custom-paints section headers, nested tree connectors, collapsible chevrons, faded states, live badges,
+// Custom-paints section headers, nested tree connectors, collapsible chevrons, live badges,
 // favicon badges, title typography, and Shelf 1-9 shortcut keycaps.
 class OverlayRowDelegate final : public QStyledItemDelegate {
 public:

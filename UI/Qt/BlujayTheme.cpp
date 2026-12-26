@@ -156,8 +156,8 @@ BlujayOverlayColors blujay_colors_from_omarchy(OmarchyThemeColors const& omarchy
         ? omarchy.muted
         : blend_colors(omarchy.foreground, omarchy.background, 0.30);
 
-    // Blend foreground toward background so secondary/hint text stays readable on every light or dark theme.
-    auto muted_text = blend_colors(omarchy.foreground, omarchy.background, 0.62);
+    // Blend foreground toward background so secondary/hint text stays clearly readable on every light or dark theme.
+    auto muted_text = blend_colors(omarchy.foreground, omarchy.background, 0.70);
     auto guide = omarchy.muted.isValid() ? omarchy.muted : muted_text;
 
     return BlujayOverlayColors {
@@ -210,7 +210,7 @@ static BlujayOverlayColors neutral_overlay_surfaces(bool is_dark)
             .selection_border = {},
             .selection_text = {},
             .text = text,
-            .muted_text = blend_colors(text, backdrop, 0.62),
+            .muted_text = blend_colors(text, backdrop, 0.70),
             .hover = QColor(0x1f, 0x1f, 0x24),
             .guide = QColor(0x42, 0x42, 0x4d),
             .is_dark = true,
@@ -228,7 +228,7 @@ static BlujayOverlayColors neutral_overlay_surfaces(bool is_dark)
         .selection_border = {},
         .selection_text = {},
         .text = text,
-        .muted_text = blend_colors(text, backdrop, 0.62),
+        .muted_text = blend_colors(text, backdrop, 0.70),
         .hover = QColor(0xe4, 0xe4, 0xea),
         .guide = QColor(0xb6, 0xb6, 0xc0),
         .is_dark = false,

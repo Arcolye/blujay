@@ -1435,7 +1435,6 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     bool const is_selected = raw_selected && m_is_active_pane;
     bool const is_hovered = (option.state & QStyle::State_MouseOver) != 0;
     bool const is_current = index.data(ROW_IS_CURRENT_ROLE).toBool();
-    bool const is_faded = index.data(ROW_IS_FADED_ROLE).toBool();
     bool const mic_active = index.data(ROW_MIC_ACTIVE_ROLE).toBool();
     bool const is_collapsed = index.data(ROW_IS_COLLAPSED_ROLE).toBool();
     bool const is_live_on_desk = index.data(ROW_IS_LIVE_ON_DESK_ROLE).toBool();
@@ -1545,10 +1544,8 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         painter.drawEllipse(QPointF(cx, cy + 6.5), r, r);
     }
 
-    qreal const content_opacity = (is_faded && !is_selected) ? 0.54 : 1.0;
-
-    auto primary_color = is_selected ? m_colors.selection_text : blujay_with_alpha(m_colors.text, content_opacity);
-    auto secondary_color = is_selected ? blujay_with_alpha(m_colors.selection_text, 0.74) : blujay_with_alpha(m_colors.muted_text, is_faded ? 0.65 : 1.0);
+    auto primary_color = is_selected ? m_colors.selection_text : m_colors.text;
+    auto secondary_color = is_selected ? blujay_with_alpha(m_colors.selection_text, 0.78) : m_colors.muted_text;
 
     qreal cursor_x = pill.left() + 10.0;
 
@@ -1575,8 +1572,6 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     painter.drawRoundedRect(badge_rect, badge_radius, badge_radius);
 
     painter.save();
-    if (is_faded && !is_selected)
-        painter.setOpacity(0.54);
     auto icon = index.data(Qt::DecorationRole).value<QIcon>();
     if (!icon.isNull() && !is_folder_row) {
         QPainterPath badge_clip;

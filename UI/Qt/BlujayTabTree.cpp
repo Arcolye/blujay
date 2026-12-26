@@ -506,10 +506,10 @@ bool BlujayTabTree::revert_promoted_folder(DeskFolderId folder_id, void* origina
         return false;
     if (has_children(original_root))
         return false;
-    if (folder->root_tabs.size() != 1 + original_direct_children.size() || folder->root_tabs[0] != original_root)
+    if (folder->root_tabs.size() != 1 + original_direct_children.size() || !folder->root_tabs.contains_slow(original_root))
         return false;
-    for (size_t i = 0; i < original_direct_children.size(); ++i) {
-        if (folder->root_tabs[i + 1] != original_direct_children[i])
+    for (auto* child : original_direct_children) {
+        if (!folder->root_tabs.contains_slow(child))
             return false;
     }
     if (folder_tabs_leaves_first(folder_id).size() != expected_tab_count)
@@ -724,6 +724,19 @@ bool BlujayTabTree::is_tab_in_folder(void* tab, DeskFolderId folder_id) const
     if (!direct.has_value())
         return false;
     return *direct == folder_id || is_folder_ancestor(folder_id, *direct);
+}
+
+bool BlujayTabTree::is_sole_item_in_folder(void* tab) const
+{
+    if (!tab || parent_of(tab) != nullptr)
+        return false;
+    auto folder_id = folder_of(tab);
+    if (!folder_id.has_value())
+        return false;
+    auto const* folder = find_folder(*folder_id);
+    if (!folder)
+        return false;
+    return folder->root_tabs.size() <= 1 && folder->child_folders.is_empty();
 }
 
 Optional<String> BlujayTabTree::folder_title(DeskFolderId folder_id) const

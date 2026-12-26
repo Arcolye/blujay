@@ -885,3 +885,73 @@ TEST_CASE(blujay_revert_promoted_folder_untouched_and_modified)
         EXPECT(tree.has_folder(folder_id));
     }
 }
+
+TEST_CASE(sole_item_in_folder_guard_and_stacked_ephemeral_revert)
+{
+    int tabs[5] {};
+    auto* root = &tabs[0];
+    auto* child1 = &tabs[1];
+    auto* child2 = &tabs[2];
+    auto* grandchild = &tabs[3];
+    auto* sibling = &tabs[4];
+
+    // Loose tab at Desk root is never the sole item in a folder.
+    {
+        BlujayTabTree tree;
+        EXPECT(!tree.is_sole_item_in_folder(root));
+        auto f1 = tree.convert_to_folder(root, MUST(String::from_utf8("Leaf"sv)));
+        EXPECT(tree.is_sole_item_in_folder(root));
+
+        // Adding a sibling tab or a child subfolder means root is no longer the sole item.
+        tree.add_to_folder(sibling, f1);
+        EXPECT(!tree.is_sole_item_in_folder(root));
+        tree.remove(sibling);
+        EXPECT(tree.is_sole_item_in_folder(root));
+
+        auto sub = tree.create_empty_folder(MUST(String::from_utf8("Sub"sv)), BlujayTabTree::FolderMode::Default, {}, f1);
+        EXPECT(!tree.is_sole_item_in_folder(root));
+        tree.prune_folder_if_empty(sub);
+        EXPECT(tree.is_sole_item_in_folder(root));
+    }
+
+    // A nested child tab inside a folder is NOT the sole item (promoting it leaves its parent tab in the folder).
+    {
+        BlujayTabTree tree;
+        tree.attach_child(child1, root, BlujayTabTree::InsertPosition::Last);
+        tree.attach_child(grandchild, child1, BlujayTabTree::InsertPosition::Last);
+        Array<void*, 1> roots { root };
+        (void)tree.create_folder(MUST(String::from_utf8("Work"sv)), roots);
+        EXPECT(tree.is_sole_item_in_folder(root));
+        EXPECT(!tree.is_sole_item_in_folder(child1));
+    }
+
+    // Stacked ad-hoc promotion (branch -> F1, then sibling child1 -> F2) reverts both levels cleanly in reverse order.
+    {
+        BlujayTabTree tree;
+        tree.attach_child(child1, root, BlujayTabTree::InsertPosition::Last);
+        tree.attach_child(child2, root, BlujayTabTree::InsertPosition::Last);
+
+        auto f1_title = MUST(String::from_utf8("Parent"sv));
+        auto f1 = tree.convert_to_folder(root, f1_title);
+        auto f1_count = tree.folder_tabs_leaves_first(f1).size();
+        EXPECT(!tree.is_sole_item_in_folder(child1));
+
+        auto f2_title = MUST(String::from_utf8("Child1"sv));
+        auto f2 = tree.convert_to_folder(child1, f2_title);
+        auto f2_count = tree.folder_tabs_leaves_first(f2).size();
+        EXPECT_EQ(tree.parent_folder_of(f2), Optional<BlujayTabTree::DeskFolderId> { f1 });
+        EXPECT(tree.is_sole_item_in_folder(child1));
+
+        // Unwinding F2 first restores child1 into F1, allowing F1 to unwind cleanly back to root -> [child1, child2].
+        EXPECT(tree.revert_promoted_folder(f2, child1, {}, nullptr, f2_title, BlujayTabTree::FolderMode::Default, f2_count));
+        EXPECT(!tree.has_folder(f2));
+        EXPECT_EQ(tree.folder_of(child1), Optional<BlujayTabTree::DeskFolderId> { f1 });
+
+        Array<void*, 2> original_children { child1, child2 };
+        EXPECT(tree.revert_promoted_folder(f1, root, original_children, nullptr, f1_title, BlujayTabTree::FolderMode::Default, f1_count));
+        EXPECT(!tree.has_folder(f1));
+        EXPECT(!tree.folder_of(root).has_value());
+        EXPECT_EQ(tree.parent_of(child1), root);
+        EXPECT_EQ(tree.parent_of(child2), root);
+    }
+}

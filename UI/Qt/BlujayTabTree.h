@@ -148,6 +148,8 @@ public:
     Vector<DeskFolderId> folder_ancestors_and_self(DeskFolderId folder_id) const;
     bool is_folder_ancestor(DeskFolderId maybe_ancestor, DeskFolderId folder_id) const;
     bool is_tab_in_folder(void* tab, DeskFolderId folder_id) const;
+    // Returns true if tab is a direct root tab of a Desk folder that has no other direct tabs or subfolders.
+    bool is_sole_item_in_folder(void* tab) const;
     Optional<String> folder_title(DeskFolderId folder_id) const;
     // Effective session mode / key (walks ancestors when a subfolder inherits with FolderMode::Default).
     FolderMode folder_mode(DeskFolderId folder_id) const;

@@ -473,6 +473,13 @@ private:
     void stop_editing();
 
     void toggle_collapse_selected();
+    enum class DeskNavigateInAction : u8 {
+        None,
+        Expand,
+        StepIn,
+    };
+    DeskNavigateInAction desk_navigate_in_action() const;
+    bool can_promote_tab_to_folder(Tab const* root, bool from_navigation_key) const;
     void navigate_in();
     void navigate_out();
     void step_into_selected_folder(bool allow_auto_revert = true);
@@ -580,7 +587,7 @@ private:
     Optional<BlujayTabTree::DeskFolderId> m_scoped_desk_folder_id;
     // Active Shelf folder drill-down for 1–9 / Ctrl+1–9 shortcuts (empty = Shelf root).
     ShelfNumberScope m_shelf_number_scope;
-    // Tracks a tab/branch ad-hoc promoted via → so ← cleanly reverts it if untouched.
+    // Stack of ad-hoc promoted folders via → so ← cleanly reverts each untouched level in reverse order.
     struct EphemeralPromotedFolder {
         BlujayTabTree::DeskFolderId folder_id { 0 };
         QPointer<Tab> original_root;
@@ -590,7 +597,7 @@ private:
         BlujayTabTree::FolderMode initial_own_mode { BlujayTabTree::FolderMode::Default };
         size_t initial_tab_count { 0 };
     };
-    Optional<EphemeralPromotedFolder> m_ephemeral_promoted_folder;
+    Vector<EphemeralPromotedFolder> m_ephemeral_promoted_folders;
     // The address the overlay filled in for the selected row. Until the user changes it, it filters nothing.
     QString m_filled_address;
     // Title supplied by a pasted single Markdown link, applied if the user navigates to that URL.

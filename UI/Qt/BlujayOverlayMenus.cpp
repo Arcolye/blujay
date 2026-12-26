@@ -290,13 +290,15 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
         connect(menu->addAction(tr("Rename…")), &QAction::triggered, this, [this] { rename_selected_item(); });
 
         auto enclosing_folder = m_tab_tree.folder_of(tab);
-        auto promote_label = enclosing_folder.has_value()
-            ? (has_children ? tr("Move Branch Into Subfolder") : tr("Move Into Subfolder"))
-            : (has_children ? tr("Move Branch Into Desk Folder") : tr("Move Into Desk Folder"));
-        connect(menu->addAction(promote_label), &QAction::triggered, this, [this, tab_ptr = QPointer<Tab>(tab)] {
-            if (tab_ptr && is_live_desk_tab(tab_ptr))
-                promote_tab_to_folder(tab_ptr, false);
-        });
+        if (can_promote_tab_to_folder(tab, false)) {
+            auto promote_label = enclosing_folder.has_value()
+                ? (has_children ? tr("Move Branch Into Subfolder") : tr("Move Into Subfolder"))
+                : (has_children ? tr("Move Branch Into Desk Folder") : tr("Move Into Desk Folder"));
+            connect(menu->addAction(promote_label), &QAction::triggered, this, [this, tab_ptr = QPointer<Tab>(tab)] {
+                if (tab_ptr && is_live_desk_tab(tab_ptr))
+                    promote_tab_to_folder(tab_ptr, false);
+            });
+        }
         if (has_children) {
             connect(menu->addAction(is_collapsed ? tr("Expand Children") : tr("Collapse Children")), &QAction::triggered, this, [this] {
                 toggle_collapse_selected();

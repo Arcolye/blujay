@@ -790,10 +790,11 @@ void BlujayOverlay::set_desk_scope_folder(Optional<BlujayTabTree::DeskFolderId> 
 {
     if (folder_id.has_value() && !m_tab_tree.has_folder(*folder_id))
         folder_id.clear();
-    if (m_ephemeral_promoted_folder.has_value()) {
-        auto ephemeral_id = m_ephemeral_promoted_folder->folder_id;
-        if (!folder_id.has_value() || (*folder_id != ephemeral_id && !m_tab_tree.is_folder_ancestor(ephemeral_id, *folder_id)))
-            m_ephemeral_promoted_folder.clear();
+    while (!m_ephemeral_promoted_folders.is_empty()) {
+        auto ephemeral_id = m_ephemeral_promoted_folders.last().folder_id;
+        if (folder_id.has_value() && (*folder_id == ephemeral_id || m_tab_tree.is_folder_ancestor(ephemeral_id, *folder_id)))
+            break;
+        m_ephemeral_promoted_folders.take_last();
     }
     m_scoped_desk_folder_id = folder_id;
     apply_theme();
@@ -1748,7 +1749,11 @@ void BlujayOverlay::update_hint()
             auto has_parent = m_tab_tree.parent_folder_of(*m_scoped_desk_folder_id).has_value();
             hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NavigateOut)), has_parent ? tr("Up") : tr("All tabs") });
         }
-        hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NavigateIn)), tr("Step in") });
+        auto nav_in_action = desk_navigate_in_action();
+        if (nav_in_action == DeskNavigateInAction::Expand)
+            hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NavigateIn)), tr("Expand") });
+        else if (nav_in_action == DeskNavigateInAction::StepIn)
+            hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NavigateIn)), tr("Step in") });
         hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::SaveToShelf)), tr("Save to Shelf") });
         hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::CloseTab)), tr("Close") });
         if (!m_undo_stack.is_empty())
@@ -2122,20 +2127,15 @@ void BlujayOverlay::did_replace_tab(Tab& old_tab, Tab& new_tab)
     }
     if (m_edit_target_tab == &old_tab)
         m_edit_target_tab = &new_tab;
-    if (m_ephemeral_promoted_folder.has_value()) {
-        bool references_old = m_ephemeral_promoted_folder->original_root == &old_tab
-            || m_ephemeral_promoted_folder->original_parent_tab == &old_tab;
-        if (!references_old) {
-            for (auto const& child : m_ephemeral_promoted_folder->original_direct_children) {
-                if (child == &old_tab) {
-                    references_old = true;
-                    break;
-                }
-            }
+    m_ephemeral_promoted_folders.remove_all_matching([&](auto const& ephemeral) {
+        if (ephemeral.original_root == &old_tab || ephemeral.original_parent_tab == &old_tab)
+            return true;
+        for (auto const& child : ephemeral.original_direct_children) {
+            if (child == &old_tab)
+                return true;
         }
-        if (references_old)
-            m_ephemeral_promoted_folder.clear();
-    }
+        return false;
+    });
     for (auto& closed : m_closed_tab_parents) {
         if (closed.parent == &old_tab)
             closed.parent = &new_tab;
@@ -2787,8 +2787,10 @@ void BlujayOverlay::select_row(BlujayOverlayList* list, int row)
         return;
     list->setCurrentRow(row);
     list->scrollToItem(list->item(row));
-    if (list == active_list())
+    if (list == active_list()) {
         sync_location_to_selection();
+        update_hint();
+    }
 }
 
 void BlujayOverlay::select_row(int row)
@@ -3819,6 +3821,55 @@ void BlujayOverlay::navigate_out()
         select_desk_folder(*folder_id);
 }
 
+bool BlujayOverlay::can_promote_tab_to_folder(Tab const* root, bool from_navigation_key) const
+{
+    if (!root || !is_live_desk_tab(root))
+        return false;
+
+    auto* mutable_root = const_cast<Tab*>(root);
+    auto enclosing_folder = m_tab_tree.folder_of(mutable_root);
+    if (!enclosing_folder.has_value())
+        return true;
+
+    // Never wrap a tab in a subfolder if its enclosing folder has no other direct tabs or subfolders.
+    if (m_tab_tree.is_sole_item_in_folder(mutable_root))
+        return false;
+
+    // For ad-hoc `→` promotion, don't re-promote the exact root tab that just spawned the current
+    // untouched ephemeral folder into a redundant same-named subfolder (`P › P`).
+    if (from_navigation_key && !m_ephemeral_promoted_folders.is_empty()) {
+        auto const& top = m_ephemeral_promoted_folders.last();
+        if (top.folder_id == *enclosing_folder && top.original_root == root)
+            return false;
+    }
+
+    return true;
+}
+
+BlujayOverlay::DeskNavigateInAction BlujayOverlay::desk_navigate_in_action() const
+{
+    if (m_active_pane != Pane::Desk)
+        return DeskNavigateInAction::None;
+
+    if (auto folder_id = selected_desk_folder_id(); folder_id.has_value() && m_tab_tree.has_folder(*folder_id))
+        return m_tab_tree.is_folder_collapsed(*folder_id) ? DeskNavigateInAction::Expand : DeskNavigateInAction::StepIn;
+
+    auto* tab = selected_tab();
+    if (!tab)
+        return DeskNavigateInAction::None;
+
+    if (m_tab_tree.has_children(tab) && m_tab_tree.is_collapsed(tab))
+        return DeskNavigateInAction::Expand;
+
+    if (auto existing_folder = m_tab_tree.folder_of(tab); existing_folder.has_value() && m_scoped_desk_folder_id != existing_folder)
+        return DeskNavigateInAction::StepIn;
+
+    Tab* root = m_tab_tree.has_children(tab) ? tab : static_cast<Tab*>(m_tab_tree.root_of(tab));
+    if (!root)
+        root = tab;
+    return can_promote_tab_to_folder(root, true) ? DeskNavigateInAction::StepIn : DeskNavigateInAction::None;
+}
+
 void BlujayOverlay::step_into_selected_folder(bool allow_auto_revert)
 {
     if (m_active_pane != Pane::Desk)
@@ -3852,12 +3903,14 @@ void BlujayOverlay::step_into_selected_folder(bool allow_auto_revert)
     Tab* root = m_tab_tree.has_children(tab) ? tab : static_cast<Tab*>(m_tab_tree.root_of(tab));
     if (!root)
         root = tab;
+    if (!can_promote_tab_to_folder(root, allow_auto_revert))
+        return;
     promote_tab_to_folder(root, allow_auto_revert);
 }
 
 void BlujayOverlay::promote_tab_to_folder(Tab* root, bool allow_auto_revert)
 {
-    if (!root || !is_live_desk_tab(root))
+    if (!can_promote_tab_to_folder(root, allow_auto_revert))
         return;
 
     auto* original_parent_tab = parent_tab_of(root);
@@ -3881,7 +3934,7 @@ void BlujayOverlay::promote_tab_to_folder(Tab* root, bool allow_auto_revert)
         return;
 
     if (allow_auto_revert) {
-        m_ephemeral_promoted_folder = EphemeralPromotedFolder {
+        m_ephemeral_promoted_folders.append(EphemeralPromotedFolder {
             .folder_id = folder_id,
             .original_root = root,
             .original_parent_tab = original_parent_tab,
@@ -3889,9 +3942,9 @@ void BlujayOverlay::promote_tab_to_folder(Tab* root, bool allow_auto_revert)
             .initial_title = AK::move(folder_title),
             .initial_own_mode = root_mode,
             .initial_tab_count = m_tab_tree.folder_tabs_leaves_first(folder_id).size(),
-        };
+        });
     } else {
-        m_ephemeral_promoted_folder.clear();
+        m_ephemeral_promoted_folders.clear();
     }
 
     set_desk_scope_folder(folder_id);
@@ -3932,9 +3985,8 @@ void BlujayOverlay::step_out_to_folder(Optional<BlujayTabTree::DeskFolderId> tar
     while (current.has_value() && current != target_scope) {
         auto next_parent = m_tab_tree.parent_folder_of(*current);
         exited_child = *current;
-        if (m_ephemeral_promoted_folder.has_value() && m_ephemeral_promoted_folder->folder_id == *current) {
-            auto ephemeral = AK::move(*m_ephemeral_promoted_folder);
-            m_ephemeral_promoted_folder.clear();
+        if (!m_ephemeral_promoted_folders.is_empty() && m_ephemeral_promoted_folders.last().folder_id == *current) {
+            auto ephemeral = m_ephemeral_promoted_folders.take_last();
             Vector<void*> original_children;
             bool all_children_live = true;
             for (auto const& child : ephemeral.original_direct_children) {

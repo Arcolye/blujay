@@ -387,6 +387,7 @@ private:
     void sync_backdrop_to_selection();
     void activate_selected_row(bool in_new_tab);
     void handle_item_clicked(Pane, QListWidgetItem&, QPoint click_pos);
+    void handle_hover_moved(Pane, QPoint pos);
     void handle_middle_click(Pane, QListWidgetItem&);
     void show_row_context_menu(Pane, QListWidgetItem&, QPoint global_pos);
     void show_header_context_menu(Pane, QPoint global_pos);
@@ -556,6 +557,7 @@ private:
     // Whether keys type into the address field, rather than run single-key commands.
     bool m_is_editing { false };
     bool m_selection_manually_moved_for_query { false };
+    Optional<QPoint> m_last_hover_global_pos;
     bool m_rows_refresh_is_pending { false };
     bool m_tab_change_refresh_is_pending { false };
     bool& m_tab_tree_persist_is_pending;

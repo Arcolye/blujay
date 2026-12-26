@@ -1777,6 +1777,7 @@ BlujayOverlayList::BlujayOverlayList(BlujayOverlayPane pane, QWidget* parent)
     setFocusPolicy(Qt::NoFocus);
     setUniformItemSizes(false);
     setMouseTracking(true);
+    viewport()->setMouseTracking(true);
     viewport()->setAttribute(Qt::WA_Hover, true);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);

@@ -44,6 +44,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QCursor>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -530,8 +531,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_desk_rows->on_item_middle_clicked = [this](QListWidgetItem& item) { handle_middle_click(Pane::Desk, item); };
     m_desk_rows->on_item_context_menu = [this](QListWidgetItem& item, QPoint global_pos) { show_row_context_menu(Pane::Desk, item, global_pos); };
     m_desk_rows->on_hover_moved = [this](QPoint pos) {
-        m_desk_delegate->set_hovered_pos(pos);
-        m_desk_rows->viewport()->update();
+        handle_hover_moved(Pane::Desk, pos);
     };
     m_desk_rows->on_desk_drop = [this](quintptr tab_ptr, QListWidgetItem* target, DropPlacement zone) {
         handle_desk_drop_on_desk(tab_ptr, target, zone);
@@ -549,6 +549,9 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_shelf_rows->on_item_clicked = [this](QListWidgetItem& item, QPoint pos) { handle_item_clicked(Pane::Shelf, item, pos); };
     m_shelf_rows->on_item_middle_clicked = [this](QListWidgetItem& item) { handle_middle_click(Pane::Shelf, item); };
     m_shelf_rows->on_item_context_menu = [this](QListWidgetItem& item, QPoint global_pos) { show_row_context_menu(Pane::Shelf, item, global_pos); };
+    m_shelf_rows->on_hover_moved = [this](QPoint pos) {
+        handle_hover_moved(Pane::Shelf, pos);
+    };
     m_shelf_rows->on_desk_drop = [this](quintptr tab_ptr, QListWidgetItem* target, DropPlacement zone) {
         handle_desk_drop_on_shelf(tab_ptr, target, zone);
     };
@@ -633,6 +636,7 @@ void BlujayOverlay::switch_pane()
 {
     if (m_mode == Mode::Switcher)
         return;
+    m_last_hover_global_pos = QCursor::pos();
     set_active_pane(m_active_pane == Pane::Desk ? Pane::Shelf : Pane::Desk, true);
 }
 
@@ -1334,6 +1338,7 @@ void BlujayOverlay::open(Mode mode, Focus focus, BlujayTabTree::FolderMode new_t
     m_active_pane = Pane::Desk;
     m_edit_target_tab = nullptr;
     m_selection_manually_moved_for_query = false;
+    m_last_hover_global_pos = QCursor::pos();
     m_is_editing = mode == Mode::NewTab || (mode == Mode::CurrentTab && focus == Focus::Address);
     setGeometry(m_window.rect());
     if (!isVisible())
@@ -2745,6 +2750,7 @@ bool BlujayOverlay::move_selection(int delta)
     for (int i = 0; i < count; ++i) {
         row = row < 0 ? (delta > 0 ? 0 : count - 1) : (row + delta + count) % count;
         if (list->item(row)->flags() & Qt::ItemIsSelectable) {
+            m_last_hover_global_pos = QCursor::pos();
             if (m_is_editing)
                 m_selection_manually_moved_for_query = true;
             select_row(list, row);
@@ -2865,6 +2871,48 @@ void BlujayOverlay::activate_selected_row(bool in_new_tab)
         }
         return;
     }
+}
+
+void BlujayOverlay::handle_hover_moved(Pane pane, QPoint pos)
+{
+    auto* list = list_for_pane(pane);
+    auto* delegate = pane == Pane::Desk ? m_desk_delegate : m_shelf_delegate;
+    delegate->set_hovered_pos(pos);
+    list->viewport()->update();
+
+    if (pos.x() < 0 || pos.y() < 0 || !isVisible())
+        return;
+    if (m_mode == Mode::Switcher || m_inline_edit_kind != InlineEditKind::None)
+        return;
+    if ((m_context_menu && m_context_menu->isVisible())
+        || (m_extension_popover && m_extension_popover->isVisible()))
+        return;
+    if (QApplication::mouseButtons() != Qt::NoButton)
+        return;
+
+    auto global_pos = list->viewport()->mapToGlobal(pos);
+    if (m_last_hover_global_pos.has_value() && *m_last_hover_global_pos == global_pos)
+        return;
+    m_last_hover_global_pos = global_pos;
+
+    auto* item = list->itemAt(pos);
+    if (!item || !(item->flags() & Qt::ItemIsSelectable))
+        return;
+
+    int target_row = list->row(item);
+    bool pane_changed = pane != m_active_pane;
+    if (!pane_changed && list->currentRow() == target_row)
+        return;
+
+    if (pane_changed)
+        set_active_pane(pane, false);
+    list->setCurrentRow(target_row);
+    if (m_is_editing)
+        m_selection_manually_moved_for_query = true;
+    update_hint();
+    sync_location_to_selection();
+    m_desk_rows->viewport()->update();
+    m_shelf_rows->viewport()->update();
 }
 
 void BlujayOverlay::handle_item_clicked(Pane pane, QListWidgetItem& item, QPoint click_pos)

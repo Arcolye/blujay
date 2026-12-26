@@ -182,6 +182,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     , m_is_restoring_undo(m_shared.is_restoring_undo)
     , m_collapsed_shelf_folders(m_shared.collapsed_shelf_folders)
     , m_shelf_item_sessions(m_shared.shelf_item_sessions)
+    , m_shelf_collapsed(m_shared.shelf_collapsed)
     , m_next_private_session_counter(m_shared.next_private_session_counter)
     , m_toast(m_window, this)
     , m_backdrop(*this, m_window)
@@ -347,10 +348,10 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_inline_edit_bar->hide();
     center_vbox->addWidget(m_inline_edit_bar);
 
-    auto* split_layout = new QHBoxLayout();
-    split_layout->setContentsMargins(0, 0, 0, 0);
-    split_layout->setSpacing(18);
-    center_vbox->addLayout(split_layout, 1);
+    m_split_layout = new QHBoxLayout();
+    m_split_layout->setContentsMargins(0, 0, 0, 0);
+    m_split_layout->setSpacing(18);
+    center_vbox->addLayout(m_split_layout, 1);
 
     // Left column: DESK
     m_desk_column = new QWidget(center_inner);
@@ -387,12 +388,12 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_desk_rows->setItemDelegate(m_desk_delegate);
     desk_layout->addWidget(m_desk_rows, 1);
 
-    split_layout->addWidget(m_desk_column, 11);
+    m_split_layout->addWidget(m_desk_column, 11);
 
     // Center hairline divider between Desk and Shelf.
     m_center_divider = new QWidget(center_inner);
     m_center_divider->setFixedWidth(1);
-    split_layout->addWidget(m_center_divider);
+    m_split_layout->addWidget(m_center_divider);
 
     // Right column: SHELF
     m_shelf_column = new QWidget(center_inner);
@@ -403,6 +404,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
 
     m_shelf_header = new PaneHeaderWidget(tr("Shelf"), LEFT_NUMBER_GUTTER_PX, m_shelf_column);
     m_shelf_header->on_clicked = [this] { set_active_pane(Pane::Shelf); };
+    m_shelf_header->on_collapse_clicked = [this] { toggle_shelf_collapsed(); };
     m_shelf_header->on_action_clicked = [this] {
         start_new_folder_edit(Pane::Shelf);
     };
@@ -415,7 +417,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     m_shelf_rows->setItemDelegate(m_shelf_delegate);
     shelf_layout->addWidget(m_shelf_rows, 1);
 
-    split_layout->addWidget(m_shelf_column, 9);
+    m_split_layout->addWidget(m_shelf_column, 9);
 
     layout->addWidget(center_band, 1);
 
@@ -637,7 +639,81 @@ void BlujayOverlay::switch_pane()
     if (m_mode == Mode::Switcher)
         return;
     m_last_hover_global_pos = QCursor::pos();
-    set_active_pane(m_active_pane == Pane::Desk ? Pane::Shelf : Pane::Desk, true);
+    auto next_pane = m_active_pane == Pane::Desk ? Pane::Shelf : Pane::Desk;
+    if (m_shelf_collapsed)
+        m_shelf_temp_expanded = (next_pane == Pane::Shelf);
+    set_active_pane(next_pane, true);
+}
+
+bool BlujayOverlay::is_shelf_compact() const
+{
+    if (m_mode == Mode::Switcher || !m_shelf_collapsed || m_shelf_temp_expanded)
+        return false;
+    auto text = m_location ? m_location->text().trimmed() : QString {};
+    bool is_filtering = m_is_editing && !text.isEmpty() && text != m_filled_address;
+    if (is_filtering)
+        return false;
+    if (m_inline_edit_kind == InlineEditKind::NewShelfFolder
+        || m_inline_edit_kind == InlineEditKind::RenameShelfItem
+        || m_inline_edit_kind == InlineEditKind::EditShelfItemAddress) {
+        return false;
+    }
+    return true;
+}
+
+int BlujayOverlay::max_visible_shelf_depth() const
+{
+    if (!m_shelf_rows)
+        return 0;
+    int max_depth = 0;
+    for (int row = 0; row < m_shelf_rows->count(); ++row) {
+        auto* item = m_shelf_rows->item(row);
+        if (!item || !(item->flags() & Qt::ItemIsSelectable))
+            continue;
+        max_depth = max(max_depth, item->data(ROW_DEPTH_ROLE).toInt());
+    }
+    return clamp(max_depth, 0, MAX_VISUAL_TREE_DEPTH);
+}
+
+void BlujayOverlay::update_shelf_layout()
+{
+    if (!m_split_layout || !m_desk_column || !m_shelf_column || !m_shelf_header || !m_shelf_delegate)
+        return;
+    if (m_mode == Mode::Switcher) {
+        m_shelf_delegate->set_compact_mode(false);
+        return;
+    }
+
+    bool compact = is_shelf_compact();
+    m_shelf_delegate->set_compact_mode(compact);
+    m_shelf_header->set_collapse_toggle(true, compact);
+    if (compact) {
+        int compact_width = OverlayRowDelegate::compact_shelf_width_for_depth(max_visible_shelf_depth());
+        m_shelf_column->setFixedWidth(compact_width);
+        m_split_layout->setStretchFactor(m_desk_column, 1);
+        m_split_layout->setStretchFactor(m_shelf_column, 0);
+    } else {
+        m_shelf_column->setMinimumWidth(0);
+        m_shelf_column->setMaximumWidth(QWIDGETSIZE_MAX);
+        m_split_layout->setStretchFactor(m_desk_column, 11);
+        m_split_layout->setStretchFactor(m_shelf_column, 9);
+    }
+    m_shelf_rows->viewport()->update();
+}
+
+void BlujayOverlay::toggle_shelf_collapsed()
+{
+    if (m_shelf_collapsed && m_shelf_temp_expanded) {
+        m_shelf_temp_expanded = false;
+        if (m_active_pane == Pane::Shelf)
+            set_active_pane(Pane::Desk, false);
+        update_shelf_layout();
+        return;
+    }
+    m_shelf_collapsed = !m_shelf_collapsed;
+    m_shelf_temp_expanded = false;
+    persist_shelf_state();
+    update_shelf_layout();
 }
 
 BlujayTabTree::FolderMode BlujayOverlay::mode_of_tab(Tab const* tab)
@@ -1108,6 +1184,7 @@ void BlujayOverlay::update_pane_headers()
             m_new_tab_button->setToolTip(tr("New tab (T)"));
     }
     m_shelf_header->set_action(tr("Folder"), tr("Create a new folder on the Shelf (G)"));
+    update_shelf_layout();
 }
 
 #if defined(AK_OS_MACOS)
@@ -1336,6 +1413,7 @@ void BlujayOverlay::open(Mode mode, Focus focus, BlujayTabTree::FolderMode new_t
     m_mode = mode;
     m_pending_new_tab_mode = (mode == Mode::NewTab) ? new_tab_mode : BlujayTabTree::FolderMode::Default;
     m_active_pane = Pane::Desk;
+    m_shelf_temp_expanded = false;
     m_edit_target_tab = nullptr;
     m_selection_manually_moved_for_query = false;
     m_last_hover_global_pos = QCursor::pos();
@@ -1671,6 +1749,7 @@ void BlujayOverlay::close()
     cancel_inline_edit();
     clear_pending_pasted_link();
     reset_shelf_number_scope(false);
+    m_shelf_temp_expanded = false;
     m_pending_new_tab_mode = BlujayTabTree::FolderMode::Default;
     m_autocomplete->cancel_pending_query();
     m_private_autocomplete->cancel_pending_query();
@@ -2177,6 +2256,8 @@ void BlujayOverlay::load_shelf_state()
         return;
     if (json.value().get_integer<i64>("version"sv) != 1)
         return;
+    if (auto shelf_collapsed = json.value().get_bool("shelf_collapsed"sv); shelf_collapsed.has_value())
+        m_shelf_collapsed = *shelf_collapsed;
     if (auto collapsed = json.value().get_array("collapsed_folders"sv); collapsed.has_value()) {
         collapsed->for_each([&](JsonValue const& value) {
             if (value.is_string())
@@ -2235,6 +2316,8 @@ void BlujayOverlay::persist_shelf_state()
     }
     JsonObject root;
     root.set("version"sv, 1);
+    if (m_shelf_collapsed)
+        root.set("shelf_collapsed"sv, true);
     root.set("collapsed_folders"sv, AK::move(collapsed));
     if (!folder_modes.is_empty())
         root.set("folder_modes"sv, AK::move(folder_modes));
@@ -2948,7 +3031,7 @@ void BlujayOverlay::handle_item_clicked(Pane pane, QListWidgetItem& item, QPoint
         reset_shelf_number_scope(false);
     };
 
-    if (OverlayRowDelegate::row_has_chevron(index)) {
+    if (!delegate->is_compact_mode() && OverlayRowDelegate::row_has_chevron(index)) {
         auto chevron_rect = delegate->chevron_rect_for(list->visualItemRect(&item), item.data(ROW_DEPTH_ROLE).toInt());
         if (chevron_rect.contains(click_pos)) {
             release_folder_from_temp_expand(item);
@@ -4144,6 +4227,7 @@ void BlujayOverlay::start_inline_edit(InlineEditKind kind, QString const& prompt
     m_inline_edit_bar->show();
     m_inline_edit->setFocus(Qt::ShortcutFocusReason);
     m_inline_edit->selectAll();
+    update_shelf_layout();
     apply_theme();
     update_hint();
 }
@@ -4180,6 +4264,13 @@ void BlujayOverlay::start_in_place_rename_for_current_row(InlineEditKind kind, Q
     if (!item || !(item->flags() & Qt::ItemIsSelectable))
         return;
 
+    if (list == m_shelf_rows && is_shelf_compact()) {
+        m_inline_edit_kind = kind;
+        update_shelf_layout();
+        if (layout())
+            layout()->activate();
+    }
+
     list->scrollToItem(item);
     auto* delegate = list == m_desk_rows ? m_desk_delegate : m_shelf_delegate;
     auto index = list->indexFromItem(item);
@@ -4195,6 +4286,13 @@ void BlujayOverlay::start_in_place_address_edit_for_current_row(InlineEditKind k
     auto* item = list->currentItem();
     if (!item || !(item->flags() & Qt::ItemIsSelectable))
         return;
+
+    if (list == m_shelf_rows && is_shelf_compact()) {
+        m_inline_edit_kind = kind;
+        update_shelf_layout();
+        if (layout())
+            layout()->activate();
+    }
 
     auto row = list->row(item);
     auto* delegate = list == m_desk_rows ? m_desk_delegate : m_shelf_delegate;
@@ -4431,6 +4529,7 @@ void BlujayOverlay::cancel_inline_edit()
     m_desk_header->set_editing_scope(false);
     m_desk_rows->viewport()->update();
     m_shelf_rows->viewport()->update();
+    update_shelf_layout();
     apply_theme();
     update_hint();
     if (isVisible())

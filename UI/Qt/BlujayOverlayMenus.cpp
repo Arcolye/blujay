@@ -521,6 +521,10 @@ void BlujayOverlay::show_header_context_menu(Pane pane, QPoint global_pos)
             Application::the().open_new_window(WebView::IsPrivate::No);
         });
     } else {
+        connect(menu->addAction(is_shelf_compact() ? tr("Expand Shelf") : tr("Collapse Shelf")), &QAction::triggered, this, [this] {
+            toggle_shelf_collapsed();
+        });
+        menu->addSeparator();
         connect(menu->addAction(tr("New Folder…")), &QAction::triggered, this, [this] {
             start_new_folder_edit(Pane::Shelf);
         });

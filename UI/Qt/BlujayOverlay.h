@@ -31,6 +31,7 @@
 #include <QPointer>
 #include <QWidget>
 
+class QHBoxLayout;
 class QKeyEvent;
 class QLabel;
 class QLineEdit;
@@ -314,6 +315,7 @@ private:
         Vector<UndoEntry> undo_stack;
         HashTable<String> collapsed_shelf_folders;
         HashMap<String, ShelfItemSession> shelf_item_sessions;
+        bool shelf_collapsed { false };
         bool shelf_state_loaded { false };
         bool tab_tree_persist_is_pending { false };
         bool suppress_single_tab_undo_capture { false };
@@ -336,6 +338,10 @@ private:
     void set_active_pane(Pane, bool ensure_selection = true);
     void switch_pane();
     void update_pane_headers();
+    bool is_shelf_compact() const;
+    int max_visible_shelf_depth() const;
+    void update_shelf_layout();
+    void toggle_shelf_collapsed();
 
     struct BestFilterMatch {
         int row { -1 };
@@ -594,6 +600,8 @@ private:
     bool& m_is_restoring_undo;
     HashTable<String>& m_collapsed_shelf_folders;
     HashMap<String, ShelfItemSession>& m_shelf_item_sessions;
+    bool& m_shelf_collapsed;
+    bool m_shelf_temp_expanded { false };
     u64& m_next_private_session_counter;
     BlujayTabTree::FolderMode m_pending_new_tab_mode { BlujayTabTree::FolderMode::Default };
 
@@ -613,6 +621,7 @@ private:
     QWidget* m_top_divider { nullptr };
     QWidget* m_bottom_divider { nullptr };
     QWidget* m_center_divider { nullptr };
+    QHBoxLayout* m_split_layout { nullptr };
     QWidget* m_desk_column { nullptr };
     QWidget* m_shelf_column { nullptr };
     PaneHeaderWidget* m_desk_header { nullptr };

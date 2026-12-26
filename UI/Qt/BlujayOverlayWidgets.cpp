@@ -717,6 +717,21 @@ void PaneHeaderWidget::set_action(QString const& label, QString const& tooltip)
     update();
 }
 
+void PaneHeaderWidget::set_collapse_toggle(bool enabled, bool is_collapsed)
+{
+    if (m_has_collapse_toggle == enabled && m_is_collapsed == is_collapsed)
+        return;
+    m_has_collapse_toggle = enabled;
+    m_is_collapsed = is_collapsed;
+    if (!m_has_collapse_toggle && m_hovered_region == HitRegion::Collapse) {
+        m_hovered_region = HitRegion::None;
+        setToolTip({});
+    } else if (m_hovered_region == HitRegion::Collapse) {
+        update_tooltip_for(HitRegion::Collapse, -1);
+    }
+    update();
+}
+
 void PaneHeaderWidget::set_colors(BlujayOverlayColors const& colors)
 {
     m_colors = colors;
@@ -766,6 +781,13 @@ void PaneHeaderWidget::mousePressEvent(QMouseEvent* event)
         case HitRegion::Action:
             if (on_action_clicked) {
                 on_action_clicked();
+                event->accept();
+                return;
+            }
+            break;
+        case HitRegion::Collapse:
+            if (on_collapse_clicked) {
+                on_collapse_clicked();
                 event->accept();
                 return;
             }
@@ -838,7 +860,11 @@ void PaneHeaderWidget::paintEvent(QPaintEvent*)
         painter.drawLine(QPointF(sep.x() + 1.8, sep.y()), QPointF(sep.x() - 1.8, sep.y() + 3.2));
     };
 
-    if (m_scope_path.is_empty()) {
+    if (m_has_collapse_toggle && m_is_collapsed) {
+        // Compact Shelf header: show only the crisp expand button centered over the icon column.
+        accent_bar_left = 0;
+        accent_bar_right = 0;
+    } else if (m_scope_path.is_empty()) {
         auto title_color = m_active
             ? m_colors.accent
             : (m_hovered_region == HitRegion::Header ? blujay_with_alpha(m_colors.text, 0.86) : m_colors.muted_text);
@@ -960,6 +986,29 @@ void PaneHeaderWidget::paintEvent(QPaintEvent*)
         painter.drawText(layout.action_rect.adjusted(20, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft, m_action_label);
     }
 
+    // Optional collapse/expand double-chevron button (used on the Shelf header).
+    if (layout.collapse_rect.isValid()) {
+        bool collapse_hovered = m_hovered_region == HitRegion::Collapse;
+        if (collapse_hovered) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(hover_fill);
+            painter.drawRoundedRect(layout.collapse_rect, 6.5, 6.5);
+        }
+        auto chev_color = collapse_hovered
+            ? m_colors.text
+            : (m_active ? blujay_with_alpha(m_colors.accent, 0.88) : blujay_with_alpha(m_colors.muted_text, 0.82));
+        painter.setPen(QPen(chev_color, 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        qreal cx = layout.collapse_rect.center().x();
+        qreal cy = layout.collapse_rect.center().y() + 0.5;
+        qreal dir = m_is_collapsed ? -1.0 : 1.0; // « to expand left, » to collapse right
+        for (qreal offset : { -2.6, 2.2 }) {
+            qreal tip_x = cx + offset + dir * 2.0;
+            qreal base_x = cx + offset - dir * 2.0;
+            painter.drawLine(QPointF(base_x, cy - 3.6), QPointF(tip_x, cy));
+            painter.drawLine(QPointF(tip_x, cy), QPointF(base_x, cy + 3.6));
+        }
+    }
+
     // Unified full-width baseline hairline spanning the exact column pill width.
     qreal line_y = height() - 1.5;
     qreal line_right = width() - 4.0;
@@ -1022,11 +1071,26 @@ PaneHeaderWidget::Layout PaneHeaderWidget::compute_layout() const
     int cy = l.band.center().y();
 
     int right_limit = l.band.right();
+    if (m_has_collapse_toggle && m_is_collapsed) {
+        int btn_w = 26;
+        int btn_h = 24;
+        int btn_x = l.band.left() + max(0, (l.band.width() - btn_w) / 2);
+        l.collapse_rect = QRect(btn_x, cy - btn_h / 2, btn_w, btn_h);
+        return l;
+    }
+
+    if (m_has_collapse_toggle) {
+        int btn_w = 24;
+        int btn_h = 24;
+        l.collapse_rect = QRect(l.band.right() - btn_w, cy - btn_h / 2, btn_w, btn_h);
+        right_limit = l.collapse_rect.left() - 4;
+    }
+
     if (!m_action_label.isEmpty()) {
         QFontMetrics am(make_action_font());
         int action_w = 20 + am.horizontalAdvance(m_action_label) + 9;
         int action_h = 24;
-        l.action_rect = QRect(l.band.right() - action_w, cy - action_h / 2, action_w, action_h);
+        l.action_rect = QRect(right_limit - action_w, cy - action_h / 2, action_w, action_h);
         right_limit = l.action_rect.left() - 8;
     }
 
@@ -1147,6 +1211,8 @@ PaneHeaderWidget::HitRegion PaneHeaderWidget::hit_test(QPoint const& pos, int& o
 {
     out_ancestor_index = -1;
     auto layout = compute_layout();
+    if (layout.collapse_rect.isValid() && layout.collapse_rect.contains(pos))
+        return HitRegion::Collapse;
     if (layout.action_rect.isValid() && layout.action_rect.contains(pos))
         return HitRegion::Action;
     if (!m_scope_path.is_empty()) {
@@ -1171,6 +1237,9 @@ void PaneHeaderWidget::update_tooltip_for(HitRegion region, int ancestor_index)
     switch (region) {
     case HitRegion::Action:
         setToolTip(m_action_tooltip);
+        break;
+    case HitRegion::Collapse:
+        setToolTip(m_is_collapsed ? tr("Expand Shelf") : tr("Collapse Shelf"));
         break;
     case HitRegion::Back:
         setToolTip(m_scope_path.size() > 1 ? tr("Back to all Desk tabs") : tr("Back to all Desk tabs (← or Backspace)"));
@@ -1272,6 +1341,13 @@ static void draw_chevron(QPainter& painter, QPointF center, bool collapsed, QCol
         painter.drawLine(QPointF(center.x(), center.y() + 2.2), QPointF(center.x() + 3.6, center.y() - 1.8));
     }
     painter.restore();
+}
+
+int OverlayRowDelegate::compact_shelf_width_for_depth(int max_depth)
+{
+    int clamped_depth = clamp(max_depth, 0, MAX_VISUAL_TREE_DEPTH);
+    // Left 1-9 keycap gutter (32) + tree indent (depth * 20) + compact 40px icon pill + right margin & scrollbar breathing room (16).
+    return LEFT_NUMBER_GUTTER_PX + clamped_depth * TREE_INDENT_PX + 40 + 16;
 }
 
 OverlayRowDelegate::OverlayRowDelegate(int left_gutter, QObject* parent)
@@ -1418,6 +1494,8 @@ void OverlayRowDelegate::paint_header(QPainter& painter, QStyleOptionViewItem co
 
 void OverlayRowDelegate::paint_empty_state(QPainter& painter, QStyleOptionViewItem const& option, QModelIndex const& index) const
 {
+    if (m_is_compact)
+        return;
     QFont font = option.font;
     font.setPixelSize(13);
     painter.setFont(font);
@@ -1446,7 +1524,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     bool const is_active_number_folder = index.data(ROW_IS_ACTIVE_NUMBER_FOLDER_ROLE).toBool();
     bool const number_is_scoped = index.data(ROW_NUMBER_IS_SCOPED_ROLE).toBool();
     auto const row_kind = static_cast<BlujayOverlayRowKind>(index.data(ROW_KIND_ROLE).toInt());
-    bool const has_chevron = row_has_chevron(index);
+    bool const has_chevron = !m_is_compact && row_has_chevron(index);
 
     int const row_left = option.rect.left() + m_left_gutter;
     bool const is_editing_address = index.row() == m_editing_row && m_editing_mode == EditingMode::Address;
@@ -1490,7 +1568,11 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         painter.restore();
     }
 
-    QRectF pill(row_left + indent, option.rect.top() + 2.0, option.rect.right() - (row_left + indent) - 4.0, option.rect.height() - 4.0);
+    qreal const pill_left = row_left + indent;
+    qreal const pill_width = m_is_compact
+        ? min(40.0, max(28.0, static_cast<qreal>(option.rect.right()) - pill_left - 4.0))
+        : (option.rect.right() - pill_left - 4.0);
+    QRectF pill(pill_left, option.rect.top() + 2.0, pill_width, option.rect.height() - 4.0);
     constexpr qreal pill_radius = 9.0;
 
     bool const has_solid_selection = is_selected && !m_colors.selection_border.isValid();
@@ -1547,7 +1629,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     auto primary_color = is_selected ? m_colors.selection_text : m_colors.text;
     auto secondary_color = is_selected ? blujay_with_alpha(m_colors.selection_text, 0.78) : m_colors.muted_text;
 
-    qreal cursor_x = pill.left() + 10.0;
+    qreal cursor_x = pill.left() + (m_is_compact ? max(0.0, (pill.width() - 24.0) / 2.0) : 10.0);
 
     // Optional chevron for Shelf folders and Desk parent tabs with nested children.
     if (has_chevron) {
@@ -1605,6 +1687,16 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         draw_fallback_row_icon(painter, badge_rect, row_kind, is_collapsed, glyph_color);
     }
     painter.restore();
+
+    if (m_is_compact) {
+        if (is_live_on_desk) {
+            QColor dot_color = has_solid_selection ? m_colors.selection_text : m_colors.accent;
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(dot_color);
+            painter.drawEllipse(QPointF(pill.right() - 5.5, pill.top() + 6.5), 2.5, 2.5);
+        }
+        return;
+    }
 
     // While this row is being renamed in place, let the floating QLineEdit own the label area cleanly.
     if (index.row() == m_editing_row && m_editing_mode == EditingMode::Rename)

@@ -657,3 +657,47 @@ TEST_CASE(new_tab_tip_points_at_new_tab_button_and_triggers_on_click)
     QCoreApplication::sendEvent(&tip, &inside_press);
     EXPECT(clicked);
 }
+
+TEST_CASE(compact_shelf_width_scales_with_depth_and_header_toggle_clicks)
+{
+    using Ladybird::LEFT_NUMBER_GUTTER_PX;
+    using Ladybird::MAX_VISUAL_TREE_DEPTH;
+    using Ladybird::OverlayRowDelegate;
+    using Ladybird::PaneHeaderWidget;
+    using Ladybird::TREE_INDENT_PX;
+
+    int depth0 = OverlayRowDelegate::compact_shelf_width_for_depth(0);
+    int depth1 = OverlayRowDelegate::compact_shelf_width_for_depth(1);
+    int depth2 = OverlayRowDelegate::compact_shelf_width_for_depth(2);
+    int max_depth = OverlayRowDelegate::compact_shelf_width_for_depth(MAX_VISUAL_TREE_DEPTH);
+    int over_max = OverlayRowDelegate::compact_shelf_width_for_depth(MAX_VISUAL_TREE_DEPTH + 4);
+
+    EXPECT(depth0 > LEFT_NUMBER_GUTTER_PX + 24);
+    EXPECT_EQ(depth1 - depth0, TREE_INDENT_PX);
+    EXPECT_EQ(depth2 - depth1, TREE_INDENT_PX);
+    EXPECT_EQ(over_max, max_depth);
+    EXPECT_EQ(OverlayRowDelegate::compact_shelf_width_for_depth(-2), depth0);
+
+    // Clicking the Shelf header collapse button triggers on_collapse_clicked in both expanded and compact states.
+    PaneHeaderWidget header(QStringLiteral("Shelf"), LEFT_NUMBER_GUTTER_PX);
+    header.resize(260, 28);
+    header.set_action(QStringLiteral("Folder"), QStringLiteral("New folder"));
+    header.set_collapse_toggle(true, false);
+
+    int toggle_clicks = 0;
+    header.on_collapse_clicked = [&] { ++toggle_clicks; };
+
+    // Expanded state: collapse button sits at the right edge of the header.
+    QPointF expanded_btn(header.width() - 14.0, header.height() / 2.0);
+    QMouseEvent expanded_press(QEvent::MouseButtonPress, expanded_btn, expanded_btn, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&header, &expanded_press);
+    EXPECT_EQ(toggle_clicks, 1);
+
+    // Compact state: collapse/expand button sits centered over the compact icon column.
+    header.resize(depth0, 28);
+    header.set_collapse_toggle(true, true);
+    QPointF compact_btn(LEFT_NUMBER_GUTTER_PX + 20.0, header.height() / 2.0);
+    QMouseEvent compact_press(QEvent::MouseButtonPress, compact_btn, compact_btn, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&header, &compact_press);
+    EXPECT_EQ(toggle_clicks, 2);
+}

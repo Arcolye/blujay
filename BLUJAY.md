@@ -60,7 +60,11 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
 - **Streamlined Pane Headers:**
   - Top bar `+` button is the single New Tab trigger (updating its tooltip to reflect the active Desk folder scope, with right-click access—shared with the Desk header menu via `add_new_tab_actions()`—to `New Tab`, `New Private Tab`, and, outside Private folders, `New Isolated Tab`).
   - Desk header displays `"Desk"` (or a multi-segment clickable breadcrumb `"‹ DESK › Parent › 📁 Current"` with mode pill when stepped into a Desk folder) and a right-aligned `+ Folder` ghost action (creating a top-level folder or subfolder in the active scope).
-  - Shelf header displays `"Shelf"` and a matching right-aligned `+ Folder` ghost action.
+  - Shelf header displays `"Shelf"`, a right-aligned `+ Folder` ghost action, and a `»`/`«` collapse toggle (also available in the Shelf header context menu).
+- **Collapsible Compact Shelf (`BlujayOverlay::update_shelf_layout`, `OverlayRowDelegate::set_compact_mode`):**
+  - Collapsing the Shelf (persisted via `"shelf_collapsed"` in `BlujayShelfState.json`) shrinks it down to the `1–9` keycap gutter and a snug `40px` icon pill (with live-on-Desk dot), shifting the Desk/Shelf dividing line right with the same `18px` padding so the Desk gets the reclaimed width.
+  - Pressing `Tab` to switch to a collapsed Shelf temporarily expands it, then collapses it back when tabbing back to the Desk (inline Shelf edits and search filtering also expand it automatically).
+  - Pressing a Shelf folder shortcut (`1–9`) while the overlay is open and the Shelf is collapsed expands the Shelf just enough (`+20px` per visible tree level via `compact_shelf_width_for_depth()`) to show the nested icons, shrinking back when the chord resets.
 - **Custom Row Rendering (`OverlayRowDelegate` in `UI/Qt/BlujayOverlayWidgets.{h,cpp}`):**
   - **Favicon badges** scale images to fill the `24×24` rounded icon container (`badge_rect`) cleanly.
   - **1–9 keycaps** sit in the left gutter of the Shelf for the first nine sibling Shelf items—including both bookmarks and folders—at the current scope (computed by `numbered_shelf_items()`, shared between row rendering and `activate_shelf_number()` for both overlay `1`–`9` and page-level `Ctrl+1–9` / `⌘+1–9` shortcuts). Pressing a folder's number temporarily expands it (if collapsed) and reassigns `1–9` to its direct children recursively (highlighting the active folder and tinting its child keycaps); choosing a bookmark opens it and restores pre-chord folder collapse states, while `Esc` (staying in the overlay), any other non-number key, or releasing held `Ctrl`/`⌘` immediately resets `1–9` to Shelf root and restores pre-chord collapse states.
@@ -279,7 +283,7 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
   - Content blocking (`m_content_blocker_enabled`), automatic filter list updates (`m_filter_list_updates_enabled`), and built-in `easyList` + `easyPrivacy` filter lists default to **`true`** so ad/tracker blocking initializes automatically out of the box.
 - **Blujay Persistence Files (inside `<profile>/data/`):**
   - `BlujayTabTree.json` — Desk parent/child tree, collapsed states, custom tab titles, non-Private Desk folders (`mode`, `session_key`), and standalone Isolated tab `session_key`s keyed by `SessionTabId`.
-  - `BlujayShelfState.json` — Collapsed Shelf folder IDs and Shelf folder/bookmark `Isolated` / `Private` session configs (`"folder_modes"` with `"container_id"`).
+  - `BlujayShelfState.json` — Collapsed Shelf mode (`"shelf_collapsed"`), collapsed Shelf folder IDs, and Shelf folder/bookmark `Isolated` / `Private` session configs (`"folder_modes"` with `"container_id"`).
   - `Containers/<sanitized_key>/` — Per-container `Browser.db`, `FileSystem/`, `ServiceWorkers/`, `Permissions.json` (plus `<profile>/cache/Containers/<sanitized_key>/` for HTTP cache).
 
 ---

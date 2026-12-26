@@ -206,6 +206,7 @@ public:
     Function<void(BlujayTabTree::DeskFolderId)> on_ancestor_clicked;
     Function<void()> on_scope_clicked;
     Function<void()> on_action_clicked;
+    Function<void()> on_collapse_clicked;
     Function<void(QPoint)> on_context_menu;
 
     void set_active(bool active);
@@ -213,6 +214,7 @@ public:
     void set_scope_mode(BlujayTabTree::FolderMode mode);
     void set_editing_scope(bool editing);
     void set_action(QString const& label, QString const& tooltip);
+    void set_collapse_toggle(bool enabled, bool is_collapsed);
     void set_colors(BlujayOverlayColors const&);
     QRect scope_edit_rect() const;
 
@@ -231,6 +233,7 @@ private:
         Ancestor,
         Scope,
         Action,
+        Collapse,
     };
 
     struct AncestorLayout {
@@ -250,6 +253,7 @@ private:
         int scope_text_left { 0 };
         QRect mode_pill_rect;
         QRect action_rect;
+        QRect collapse_rect;
     };
 
     QFont make_title_font() const;
@@ -268,6 +272,8 @@ private:
     int m_left_inset { 0 };
     bool m_active { false };
     bool m_editing_scope { false };
+    bool m_has_collapse_toggle { false };
+    bool m_is_collapsed { false };
     BlujayTabTree::FolderMode m_scope_mode { BlujayTabTree::FolderMode::Default };
     HitRegion m_hovered_region { HitRegion::None };
     int m_hovered_ancestor_index { -1 };
@@ -298,8 +304,12 @@ public:
     }
     EditingMode editing_mode() const { return m_editing_mode; }
     void set_show_hover_close(bool show) { m_show_hover_close = show; }
+    void set_compact_mode(bool compact) { m_is_compact = compact; }
+    bool is_compact_mode() const { return m_is_compact; }
     void set_hovered_pos(QPoint pos) { m_hovered_pos = pos; }
     int left_gutter() const { return m_left_gutter; }
+
+    static int compact_shelf_width_for_depth(int max_depth);
 
     bool row_has_hover_close(QModelIndex const& index) const;
     QRect close_button_rect_for(QRect const& item_rect) const;
@@ -321,6 +331,7 @@ private:
     EditingMode m_editing_mode { EditingMode::None };
     bool m_is_active_pane { true };
     bool m_is_filtering { false };
+    bool m_is_compact { false };
     bool m_show_hover_close { false };
     QPoint m_hovered_pos { -1, -1 };
     BlujayOverlayColors m_colors;

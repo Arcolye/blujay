@@ -186,10 +186,41 @@
                 margin-top: 44px;
             }
 
+            .section-head {
+                display: flex;
+                align-items: flex-end;
+                justify-content: space-between;
+                gap: 16px;
+                flex-wrap: wrap;
+            }
+
             .section-description {
                 margin-top: 4px;
                 font-size: 14px;
                 color: var(--ink-soft);
+            }
+
+            .reset-all-btn {
+                padding: 6px 12px;
+                border: 1px solid var(--panel-edge);
+                border-radius: 7px;
+                background-color: var(--panel);
+                color: var(--ink-soft);
+                font: inherit;
+                font-size: 12.5px;
+                font-weight: 600;
+                cursor: pointer;
+                transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+            }
+
+            .reset-all-btn:hover {
+                border-color: var(--close);
+                color: var(--close);
+                background-color: color-mix(in srgb, var(--close) 8%, var(--panel));
+            }
+
+            .reset-all-btn[hidden] {
+                display: none;
             }
 
             .groups {
@@ -231,8 +262,8 @@
                 display: grid;
                 grid-template-columns: var(--keys-width) minmax(0, 1fr);
                 gap: 14px;
-                align-items: baseline;
-                padding: 8px 0;
+                align-items: center;
+                padding: 7px 0;
                 border-top: 1px solid var(--rule);
             }
 
@@ -266,6 +297,92 @@
                 border-color: color-mix(in srgb, var(--hue) 45%, transparent);
                 color: var(--hue);
                 background-color: color-mix(in srgb, var(--hue) 10%, transparent);
+            }
+
+            .rebind-trigger {
+                display: inline-flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 5px;
+                margin: -3px -6px;
+                padding: 3px 6px;
+                border: 1px solid transparent;
+                border-radius: 8px;
+                background: transparent;
+                font: inherit;
+                color: inherit;
+                cursor: pointer;
+                text-align: left;
+                transition: border-color 120ms ease, background-color 120ms ease;
+            }
+
+            .rebind-trigger:hover,
+            .rebind-trigger:focus-visible {
+                outline: none;
+                border-color: color-mix(in srgb, var(--hue) 40%, transparent);
+                background-color: color-mix(in srgb, var(--hue) 8%, transparent);
+            }
+
+            .shortcut.is-custom .rebind-trigger kbd {
+                border-color: var(--hue);
+                background-color: color-mix(in srgb, var(--hue) 18%, transparent);
+            }
+
+            .shortcut.is-listening .rebind-trigger {
+                border-color: var(--hue);
+                background-color: color-mix(in srgb, var(--hue) 14%, transparent);
+            }
+
+            .listening-prompt {
+                font-size: 12px;
+                font-weight: 600;
+                color: var(--hue);
+                white-space: nowrap;
+            }
+
+            .shortcut-desc {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+                min-width: 0;
+            }
+
+            .listening-cancel {
+                font-size: 11.5px;
+                color: var(--ink-soft);
+                white-space: nowrap;
+            }
+
+            .reset-btn {
+                flex-shrink: 0;
+                padding: 2px 8px;
+                border: 1px solid var(--panel-edge);
+                border-radius: 5px;
+                background: transparent;
+                color: var(--ink-soft);
+                font: inherit;
+                font-size: 11.5px;
+                font-weight: 600;
+                cursor: pointer;
+                transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+            }
+
+            .reset-btn:hover {
+                border-color: var(--hue);
+                color: var(--hue);
+                background-color: color-mix(in srgb, var(--hue) 10%, transparent);
+            }
+
+            .rebind-error {
+                grid-column: 1 / -1;
+                margin-top: -4px;
+                padding: 6px 10px;
+                border-radius: 6px;
+                font-size: 12.5px;
+                font-weight: 500;
+                color: var(--close);
+                background-color: color-mix(in srgb, var(--close) 11%, transparent);
             }
 
             footer {
@@ -338,8 +455,13 @@
             </dl>
 
             <section>
-                <h2>Tap <span class="modifier"></span>, then a key</h2>
-                <p class="section-description">Many letters match shortcuts you already know.</p>
+                <div class="section-head">
+                    <div>
+                        <h2>Tap <span class="modifier"></span>, then a key</h2>
+                        <p class="section-description">Many letters match shortcuts you already know. Click any key to change it.</p>
+                    </div>
+                    <button id="reset-all" type="button" class="reset-all-btn" hidden>Reset all to defaults</button>
+                </div>
                 <div id="overlay" class="groups"></div>
             </section>
 
@@ -363,6 +485,10 @@
                 address: { hue: "--address", icon: "M7 4h3v16H7M13 4h-3v16h3M16 8h3q2 0 2 2v4q0 2-2 2h-3M5 8q-2 0-2 2v4q0 2 2 2" },
             };
 
+            let currentShortcuts = null;
+            let listeningCommandId = null;
+            let listeningError = null;
+
             function element(tag, className, text) {
                 const node = document.createElement(tag);
                 if (className) node.className = className;
@@ -380,14 +506,48 @@
                 return svg;
             }
 
-            function renderKeys(alternatives) {
-                const keys = element("dt", "keys");
+            function appendKeyNodes(container, alternatives) {
                 alternatives.forEach((combination, index) => {
-                    if (index > 0) keys.append(element("span", "or", "or"));
+                    if (index > 0) container.append(element("span", "or", "or"));
                     const together = element("span", "combination");
-                    for (const key of combination) together.append(element("kbd", null, key), " ");
-                    keys.append(together);
+                    for (const key of combination) together.append(element("kbd", null, key));
+                    container.append(together);
                 });
+            }
+
+            function formatAlternativesText(alternatives) {
+                if (!alternatives || alternatives.length === 0) return "";
+                return alternatives.map(combo => combo.join(" ")).join(" or ");
+            }
+
+            function renderKeys(shortcut) {
+                const keys = element("dt", "keys");
+                if (!shortcut.rebindable || !shortcut.commandId) {
+                    appendKeyNodes(keys, shortcut.keys);
+                    return keys;
+                }
+
+                const isListening = listeningCommandId === shortcut.commandId;
+                const trigger = element("button", "rebind-trigger");
+                trigger.type = "button";
+                trigger.dataset.commandId = shortcut.commandId;
+                trigger.title = isListening ? "Press a new key, or Esc to cancel" : "Click to change key";
+                if (isListening) {
+                    trigger.append(element("span", "listening-prompt", "Press a key…"));
+                } else {
+                    appendKeyNodes(trigger, shortcut.keys);
+                }
+                trigger.addEventListener("click", event => {
+                    event.stopPropagation();
+                    if (listeningCommandId === shortcut.commandId) {
+                        stopListening();
+                    } else {
+                        listeningCommandId = shortcut.commandId;
+                        listeningError = null;
+                        renderAll();
+                    }
+                });
+                keys.append(trigger);
                 return keys;
             }
 
@@ -401,8 +561,34 @@
 
                 const list = element("dl");
                 for (const shortcut of group.shortcuts) {
+                    const isListening = Boolean(shortcut.commandId && listeningCommandId === shortcut.commandId);
                     const row = element("div", "shortcut");
-                    row.append(renderKeys(shortcut.keys), element("dd", null, shortcut.description));
+                    if (shortcut.isCustom) row.classList.add("is-custom");
+                    if (isListening) row.classList.add("is-listening");
+
+                    const desc = element("dd", "shortcut-desc");
+                    desc.append(element("span", null, shortcut.description));
+
+                    if (isListening) {
+                        desc.append(element("span", "listening-cancel", "Esc to cancel"));
+                    } else if (shortcut.isCustom && shortcut.commandId) {
+                        const reset = element("button", "reset-btn", "Reset");
+                        reset.type = "button";
+                        const defaultText = formatAlternativesText(shortcut.defaultKeys);
+                        if (defaultText) reset.title = `Reset to ${defaultText}`;
+                        reset.addEventListener("click", event => {
+                            event.stopPropagation();
+                            listeningCommandId = null;
+                            listeningError = null;
+                            ladybird.sendMessage("resetShortcut", { commandId: shortcut.commandId });
+                        });
+                        desc.append(reset);
+                    }
+
+                    row.append(renderKeys(shortcut), desc);
+                    if (isListening && listeningError) {
+                        row.append(element("div", "rebind-error", listeningError));
+                    }
                     list.append(row);
                 }
                 card.append(title, list);
@@ -419,13 +605,63 @@
                 return tile;
             }
 
-            function renderShortcuts(shortcuts) {
-                for (const node of document.querySelectorAll(".modifier")) node.textContent = shortcuts.modifier;
+            function renderAll() {
+                if (!currentShortcuts) return;
+                for (const node of document.querySelectorAll(".modifier")) node.textContent = currentShortcuts.modifier;
 
-                document.querySelector("#starters").replaceChildren(...shortcuts.starters.map(renderStarter));
-                document.querySelector("#overlay").replaceChildren(...shortcuts.overlay.map(renderGroup));
-                document.querySelector("#page").replaceChildren(...shortcuts.page.map(renderGroup));
+                const resetAllBtn = document.querySelector("#reset-all");
+                resetAllBtn.hidden = !currentShortcuts.hasCustomBindings;
+
+                document.querySelector("#starters").replaceChildren(...currentShortcuts.starters.map(renderStarter));
+                document.querySelector("#overlay").replaceChildren(...currentShortcuts.overlay.map(renderGroup));
+                document.querySelector("#page").replaceChildren(...currentShortcuts.page.map(renderGroup));
             }
+
+            function stopListening() {
+                if (!listeningCommandId) return;
+                listeningCommandId = null;
+                listeningError = null;
+                renderAll();
+            }
+
+            document.querySelector("#reset-all").addEventListener("click", () => {
+                listeningCommandId = null;
+                listeningError = null;
+                ladybird.sendMessage("resetAllShortcuts");
+            });
+
+            document.addEventListener("click", () => {
+                if (listeningCommandId) stopListening();
+            });
+
+            const IGNORED_MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "NumLock", "ScrollLock"]);
+
+            document.addEventListener(
+                "keydown",
+                event => {
+                    if (!listeningCommandId) return;
+                    if (IGNORED_MODIFIER_KEYS.has(event.key)) return;
+
+                    event.preventDefault();
+                    event.stopPropagation();
+
+                    if (event.key === "Escape") {
+                        stopListening();
+                        return;
+                    }
+
+                    ladybird.sendMessage("rebindShortcut", {
+                        commandId: listeningCommandId,
+                        key: event.key,
+                        code: event.code,
+                        shift: event.shiftKey,
+                        alt: event.altKey,
+                        ctrl: event.ctrlKey,
+                        meta: event.metaKey,
+                    });
+                },
+                true
+            );
 
             document.addEventListener("WebUILoaded", () => {
                 ladybird.sendMessage("loadShortcuts");
@@ -433,7 +669,21 @@
 
             document.addEventListener("WebUIMessage", event => {
                 if (event.detail.name === "renderShortcuts") {
-                    renderShortcuts(event.detail.data);
+                    currentShortcuts = event.detail.data;
+                    listeningCommandId = null;
+                    listeningError = null;
+                    renderAll();
+                } else if (event.detail.name === "rebindResult") {
+                    const result = event.detail.data;
+                    if (result.ok) {
+                        currentShortcuts = result.shortcuts;
+                        listeningCommandId = null;
+                        listeningError = null;
+                        renderAll();
+                    } else if (result.commandId === listeningCommandId) {
+                        listeningError = result.error || "Could not assign that key.";
+                        renderAll();
+                    }
                 }
             });
         </script>

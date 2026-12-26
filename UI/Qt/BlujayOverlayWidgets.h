@@ -161,6 +161,7 @@ public:
     Function<void()> on_clicked;
 
     void set_colors(BlujayOverlayColors const&);
+    void set_key(QString);
     void position_below(QRect const& anchor_rect, QSize const& container_size);
 
     static Placement compute_placement(QRect const& anchor_rect, QSize const& container_size, QSize const& card_size);

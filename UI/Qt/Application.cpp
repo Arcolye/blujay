@@ -62,6 +62,7 @@
 #include <LibWebView/WebContentPage.h>
 #include <UI/Qt/Application.h>
 #include <UI/Qt/BlujayImportPage.h>
+#include <UI/Qt/BlujayKeymap.h>
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BlujayShortcutsPage.h>
 #include <UI/Qt/BookmarkDialog.h>
@@ -810,6 +811,7 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
     create_session_store(state.data_directory, state.persists_sessions);
     create_history_store(state.data_directory, state.uses_sql_database);
     m_bookmark_store = make<BookmarkStore>(BookmarkStore::create(LexicalPath::join(state.config_directory, "Bookmarks.json"sv).string(), *m_favicon_store));
+    load_blujay_keymap(LexicalPath::join(state.config_directory, "BlujayKeymap.json"sv).string());
 
     m_browser_options.disable_sandbox = state.sandbox_is_disabled ? WebView::DisableSandbox::Yes : WebView::DisableSandbox::No;
     WebView::CrashReport::set_sandbox_is_disabled(m_browser_options.disable_sandbox);

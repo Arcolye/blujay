@@ -19,6 +19,7 @@
 #include <QImage>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QTemporaryDir>
 
 using Ladybird::BlujayBackdrop;
 using Ladybird::BlujayOverlay;
@@ -700,4 +701,114 @@ TEST_CASE(compact_shelf_width_scales_with_depth_and_header_toggle_clicks)
     QMouseEvent compact_press(QEvent::MouseButtonPress, compact_btn, compact_btn, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
     QCoreApplication::sendEvent(&header, &compact_press);
     EXPECT_EQ(toggle_clicks, 2);
+}
+
+TEST_CASE(keymap_supports_rebinding_conflict_checks_reset_and_persistence)
+{
+    using Ladybird::BlujayCommand;
+    using Ladybird::BlujayKeyStroke;
+
+    QTemporaryDir temp_dir;
+    VERIFY(temp_dir.isValid());
+    auto keymap_path = ByteString(temp_dir.filePath("BlujayKeymap.json").toUtf8().constData());
+
+    // Start from a clean persisted file and restore clean state on exit.
+    Ladybird::load_blujay_keymap(keymap_path);
+    EXPECT(!Ladybird::has_custom_blujay_bindings());
+
+    // Rebindable IDs round-trip; fixed structural commands have no rebindable ID.
+    EXPECT(Ladybird::blujay_command_id(BlujayCommand::CloseTab) == "close_tab"sv);
+    EXPECT(Ladybird::blujay_command_from_id("close_tab"sv) == BlujayCommand::CloseTab);
+    EXPECT(!Ladybird::blujay_command_id(BlujayCommand::Close).has_value());
+    EXPECT(!Ladybird::blujay_command_id(BlujayCommand::Activate).has_value());
+
+    // DOM event parsing handles letters, Shift, Alt+code fallback, special keys, and rejects Ctrl/Meta.
+    auto dom_q = Ladybird::blujay_key_stroke_from_dom_event("q"sv, "KeyQ"sv, false, false, false, false);
+    VERIFY(dom_q.stroke.has_value());
+    EXPECT(*dom_q.stroke == (BlujayKeyStroke { Qt::Key_Q, Qt::NoModifier }));
+
+    auto dom_shift_z = Ladybird::blujay_key_stroke_from_dom_event("Z"sv, "KeyZ"sv, true, false, false, false);
+    VERIFY(dom_shift_z.stroke.has_value());
+    EXPECT(*dom_shift_z.stroke == (BlujayKeyStroke { Qt::Key_Z, Qt::ShiftModifier }));
+
+    auto dom_alt_k = Ladybird::blujay_key_stroke_from_dom_event("˚"sv, "KeyK"sv, false, true, false, false);
+    VERIFY(dom_alt_k.stroke.has_value());
+    EXPECT(*dom_alt_k.stroke == (BlujayKeyStroke { Qt::Key_K, Qt::AltModifier }));
+
+    auto dom_ctrl_q = Ladybird::blujay_key_stroke_from_dom_event("q"sv, "KeyQ"sv, false, false, true, false);
+    EXPECT(!dom_ctrl_q.stroke.has_value());
+    EXPECT(!dom_ctrl_q.error.is_empty());
+
+    // Bare modifier keys are ignored silently.
+    auto dom_bare_shift = Ladybird::blujay_key_stroke_from_dom_event("Shift"sv, "ShiftLeft"sv, true, false, false, false);
+    EXPECT(!dom_bare_shift.stroke.has_value());
+    EXPECT(dom_bare_shift.error.is_empty());
+
+    // Reserved keys cannot be bound.
+    EXPECT(!Ladybird::set_blujay_command_binding("close_tab"sv, { Qt::Key_Escape, Qt::NoModifier }).ok);
+    EXPECT(!Ladybird::set_blujay_command_binding("close_tab"sv, { Qt::Key_Return, Qt::NoModifier }).ok);
+    EXPECT(!Ladybird::set_blujay_command_binding("close_tab"sv, { Qt::Key_Tab, Qt::NoModifier }).ok);
+    EXPECT(!Ladybird::set_blujay_command_binding("close_tab"sv, { Qt::Key_1, Qt::NoModifier }).ok);
+    EXPECT(!Ladybird::set_blujay_command_binding("close_tab"sv, { Qt::Key_Plus, Qt::NoModifier }).ok);
+
+    // Rebind CloseTab from W to Q, and Undo from U to Shift+Z.
+    auto rebind_close = Ladybird::set_blujay_command_binding("close_tab"sv, *dom_q.stroke);
+    EXPECT(rebind_close.ok);
+    auto rebind_undo = Ladybird::set_blujay_command_binding("undo"sv, *dom_shift_z.stroke);
+    EXPECT(rebind_undo.ok);
+    EXPECT(Ladybird::has_custom_blujay_bindings());
+
+    // Active table now responds to Q and Shift+Z, and no longer responds to W or U.
+    EXPECT(!Ladybird::blujay_binding_for(QKeyEvent(QEvent::KeyPress, Qt::Key_W, Qt::NoModifier)).has_value());
+    auto q_binding = Ladybird::blujay_binding_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Q, Qt::NoModifier));
+    VERIFY(q_binding.has_value());
+    EXPECT_EQ(q_binding->command, BlujayCommand::CloseTab);
+
+    EXPECT(!Ladybird::blujay_binding_for(QKeyEvent(QEvent::KeyPress, Qt::Key_U, Qt::NoModifier)).has_value());
+    EXPECT(!Ladybird::blujay_binding_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Z, Qt::NoModifier)).has_value());
+    auto shift_z_binding = Ladybird::blujay_binding_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Z, Qt::ShiftModifier));
+    VERIFY(shift_z_binding.has_value());
+    EXPECT_EQ(shift_z_binding->command, BlujayCommand::Undo);
+
+    EXPECT_EQ(Ladybird::blujay_key_label_for(BlujayCommand::CloseTab), "Q"_string);
+    EXPECT_EQ(Ladybird::blujay_key_label_for(BlujayCommand::Undo), "Shift+Z"_string);
+
+    // Conflicts against active bindings are rejected; freed keys (like W) can be assigned elsewhere.
+    auto conflict = Ladybird::set_blujay_command_binding("undo"sv, { Qt::Key_Q, Qt::NoModifier });
+    EXPECT(!conflict.ok);
+    EXPECT(conflict.error.bytes_as_string_view().contains("Close"sv));
+
+    // about:shortcuts JSON reflects custom bindings, defaultKeys, and live starter hero tiles.
+    auto json = Ladybird::blujay_shortcuts_as_json();
+    auto const& root = json.as_object();
+    EXPECT(root.get_bool("hasCustomBindings"sv).value_or(false));
+    auto const& starters = root.get_array("starters"sv)->values();
+    EXPECT_EQ(starters.size(), 3u);
+    auto const& close_starter = starters[1].as_object();
+    EXPECT_EQ(close_starter.get_array("keys"sv)->values()[0].as_array().values()[0].as_string(), "Q"_string);
+    EXPECT_EQ(close_starter.get_string("detail"sv).value_or({}), "Shift+Z brings it back."_string);
+
+    // Persistence round-trip restores custom bindings from disk.
+    Ladybird::load_blujay_keymap(keymap_path);
+    EXPECT(Ladybird::has_custom_blujay_bindings());
+    EXPECT_EQ(Ladybird::blujay_key_label_for(BlujayCommand::CloseTab), "Q"_string);
+    EXPECT_EQ(Ladybird::blujay_key_label_for(BlujayCommand::Undo), "Shift+Z"_string);
+
+    // Rebinding back to a command's own default primary key clears its override cleanly.
+    auto restore_close_by_rebind = Ladybird::set_blujay_command_binding("close_tab"sv, { Qt::Key_W, Qt::NoModifier });
+    EXPECT(restore_close_by_rebind.ok);
+    EXPECT_EQ(Ladybird::blujay_key_label_for(BlujayCommand::CloseTab), "W"_string);
+
+    // Resetting all restores everything (including multi-key defaults like NewTabAddress T and /).
+    EXPECT(Ladybird::set_blujay_command_binding("new_tab"sv, { Qt::Key_O, Qt::NoModifier }).ok);
+    EXPECT(!Ladybird::blujay_binding_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Slash, Qt::NoModifier)).has_value());
+    Ladybird::reset_all_blujay_command_bindings();
+    EXPECT(!Ladybird::has_custom_blujay_bindings());
+    EXPECT_EQ(Ladybird::blujay_key_label_for(BlujayCommand::NewTabAddress), "T"_string);
+    auto slash_restored = Ladybird::blujay_binding_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Slash, Qt::NoModifier));
+    VERIFY(slash_restored.has_value());
+    EXPECT_EQ(slash_restored->command, BlujayCommand::NewTabAddress);
+
+    // Detach persistence path so subsequent tests don't touch temp_dir.
+    Ladybird::load_blujay_keymap({});
 }

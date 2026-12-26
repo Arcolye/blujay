@@ -5,10 +5,14 @@
  */
 
 #include <AK/Array.h>
+#include <AK/CharacterTypes.h>
+#include <AK/HashMap.h>
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/Platform.h>
+#include <AK/StringBuilder.h>
 #include <AK/Vector.h>
+#include <LibWebView/Utilities.h>
 #include <UI/Qt/BlujayKeymap.h>
 
 #include <QKeyEvent>
@@ -16,7 +20,7 @@
 namespace Ladybird {
 
 // NB: In `keys`, the keys to press together are separated by spaces, and different ways to press it by |.
-static constexpr auto s_command_bindings = to_array<BlujayBinding>({
+static constexpr auto s_default_command_bindings = to_array<BlujayBinding>({
     { Qt::Key_T, Qt::NoModifier, BlujayCommand::NewTabAddress, 0, "T|/"sv, "Find or open a tab"sv },
     { Qt::Key_L, Qt::NoModifier, BlujayCommand::EditAddress, 0, "L"sv, "Edit address"sv },
     { Qt::Key_P, Qt::NoModifier, BlujayCommand::NewPrivateTab, 0, "P"sv, "New Private tab"sv },
@@ -80,10 +84,107 @@ static constexpr auto s_command_bindings = to_array<BlujayBinding>({
     { Qt::Key_Escape, Qt::NoModifier, BlujayCommand::Close, 0, "Esc"sv, "Back to the page"sv },
 });
 
-ReadonlySpan<BlujayBinding> blujay_command_bindings()
-{
-    return s_command_bindings;
-}
+struct RebindableCommandMeta {
+    BlujayCommand command;
+    StringView id;
+};
+
+static constexpr auto s_rebindable_commands = to_array<RebindableCommandMeta>({
+    { BlujayCommand::NewTabAddress, "new_tab"sv },
+    { BlujayCommand::EditAddress, "edit_address"sv },
+    { BlujayCommand::NewPrivateTab, "new_private_tab"sv },
+    { BlujayCommand::NewIsolatedTab, "new_isolated_tab"sv },
+    { BlujayCommand::PasteAddress, "paste_address"sv },
+    { BlujayCommand::SaveToShelf, "save_to_shelf"sv },
+    { BlujayCommand::SaveBranchToShelf, "save_branch_to_shelf"sv },
+    { BlujayCommand::NewFolder, "new_folder"sv },
+    { BlujayCommand::RenameItem, "rename_item"sv },
+    { BlujayCommand::EditShelfAddress, "edit_shelf_address"sv },
+    { BlujayCommand::ToggleCollapse, "toggle_collapse"sv },
+    { BlujayCommand::NavigateIn, "navigate_in"sv },
+    { BlujayCommand::NavigateOut, "navigate_out"sv },
+    { BlujayCommand::Reload, "reload"sv },
+    { BlujayCommand::HardReload, "hard_reload"sv },
+    { BlujayCommand::FindInPage, "find_in_page"sv },
+    { BlujayCommand::ToggleMute, "toggle_mute"sv },
+    { BlujayCommand::CloseTab, "close_tab"sv },
+    { BlujayCommand::CloseBranch, "close_branch"sv },
+    { BlujayCommand::Undo, "undo"sv },
+    { BlujayCommand::ReopenClosedTab, "reopen_closed_tab"sv },
+    { BlujayCommand::CopyUrl, "copy_url"sv },
+    { BlujayCommand::CopyMarkdown, "copy_markdown"sv },
+    { BlujayCommand::ExportMarkdown, "export_markdown"sv },
+    { BlujayCommand::SaveMarkdownFile, "save_markdown_file"sv },
+    { BlujayCommand::History, "history"sv },
+    { BlujayCommand::Downloads, "downloads"sv },
+    { BlujayCommand::Settings, "settings"sv },
+    { BlujayCommand::NewWindow, "new_window"sv },
+    { BlujayCommand::NewPrivateFolder, "new_private_folder"sv },
+    { BlujayCommand::ShowShortcuts, "show_shortcuts"sv },
+});
+
+struct NamedKey {
+    int qt_key;
+    StringView token;
+    StringView display;
+    StringView dom_key;
+};
+
+static constexpr auto s_named_keys = to_array<NamedKey>({
+    { Qt::Key_Space, "Space"sv, "Space"sv, " "sv },
+    { Qt::Key_Left, "Left"sv, "←"sv, "ArrowLeft"sv },
+    { Qt::Key_Right, "Right"sv, "→"sv, "ArrowRight"sv },
+    { Qt::Key_Backspace, "Backspace"sv, "Backspace"sv, "Backspace"sv },
+    { Qt::Key_Delete, "Delete"sv, "Del"sv, "Delete"sv },
+    { Qt::Key_Home, "Home"sv, "Home"sv, "Home"sv },
+    { Qt::Key_End, "End"sv, "End"sv, "End"sv },
+    { Qt::Key_Insert, "Insert"sv, "Ins"sv, "Insert"sv },
+    { Qt::Key_F1, "F1"sv, "F1"sv, "F1"sv },
+    { Qt::Key_F2, "F2"sv, "F2"sv, "F2"sv },
+    { Qt::Key_F3, "F3"sv, "F3"sv, "F3"sv },
+    { Qt::Key_F4, "F4"sv, "F4"sv, "F4"sv },
+    { Qt::Key_F5, "F5"sv, "F5"sv, "F5"sv },
+    { Qt::Key_F6, "F6"sv, "F6"sv, "F6"sv },
+    { Qt::Key_F7, "F7"sv, "F7"sv, "F7"sv },
+    { Qt::Key_F8, "F8"sv, "F8"sv, "F8"sv },
+    { Qt::Key_F9, "F9"sv, "F9"sv, "F9"sv },
+    { Qt::Key_F10, "F10"sv, "F10"sv, "F10"sv },
+    { Qt::Key_F11, "F11"sv, "F11"sv, "F11"sv },
+    { Qt::Key_F12, "F12"sv, "F12"sv, "F12"sv },
+    { Qt::Key_Slash, "/"sv, "/"sv, "/"sv },
+    { Qt::Key_Question, "?"sv, "?"sv, "?"sv },
+    { Qt::Key_Comma, ","sv, ","sv, ","sv },
+    { Qt::Key_Period, "."sv, "."sv, "."sv },
+    { Qt::Key_Semicolon, ";"sv, ";"sv, ";"sv },
+    { Qt::Key_Colon, ":"sv, ":"sv, ":"sv },
+    { Qt::Key_Apostrophe, "'"sv, "'"sv, "'"sv },
+    { Qt::Key_QuoteDbl, "\""sv, "\""sv, "\""sv },
+    { Qt::Key_BracketLeft, "["sv, "["sv, "["sv },
+    { Qt::Key_BracketRight, "]"sv, "]"sv, "]"sv },
+    { Qt::Key_BraceLeft, "{"sv, "{"sv, "{"sv },
+    { Qt::Key_BraceRight, "}"sv, "}"sv, "}"sv },
+    { Qt::Key_Backslash, "\\"sv, "\\"sv, "\\"sv },
+    // NB: '|' separates alternative shortcuts in BlujayBinding::keys, so display it as "Pipe".
+    { Qt::Key_Bar, "Pipe"sv, "Pipe"sv, "|"sv },
+    { Qt::Key_QuoteLeft, "`"sv, "`"sv, "`"sv },
+    { Qt::Key_AsciiTilde, "~"sv, "~"sv, "~"sv },
+    { Qt::Key_Exclam, "!"sv, "!"sv, "!"sv },
+    { Qt::Key_At, "@"sv, "@"sv, "@"sv },
+    { Qt::Key_NumberSign, "#"sv, "#"sv, "#"sv },
+    { Qt::Key_Dollar, "$"sv, "$"sv, "$"sv },
+    { Qt::Key_Percent, "%"sv, "%"sv, "%"sv },
+    { Qt::Key_AsciiCircum, "^"sv, "^"sv, "^"sv },
+    { Qt::Key_Ampersand, "&"sv, "&"sv, "&"sv },
+    { Qt::Key_Asterisk, "*"sv, "*"sv, "*"sv },
+    { Qt::Key_ParenLeft, "("sv, "("sv, "("sv },
+    { Qt::Key_ParenRight, ")"sv, ")"sv, ")"sv },
+    { Qt::Key_Underscore, "_"sv, "_"sv, "_"sv },
+    { Qt::Key_Less, "<"sv, "<"sv, "<"sv },
+    { Qt::Key_Greater, ">"sv, ">"sv, ">"sv },
+    { Qt::Key_Minus, "-"sv, "-"sv, "-"sv },
+    { Qt::Key_Equal, "="sv, "="sv, "="sv },
+    { Qt::Key_Plus, "+"sv, "+"sv, "+"sv },
+});
 
 // Symbols such as ? and + take Shift on some layouts and not on others, so their Shift is not part of the key.
 static bool is_letter_key(int key)
@@ -91,11 +192,460 @@ static bool is_letter_key(int key)
     return key >= Qt::Key_A && key <= Qt::Key_Z;
 }
 
+static BlujayKeyStroke normalize_stroke(BlujayKeyStroke stroke)
+{
+    auto mods = stroke.modifiers & (Qt::ShiftModifier | Qt::AltModifier);
+    if (!is_letter_key(stroke.key))
+        mods &= ~Qt::ShiftModifier;
+    return { stroke.key, mods };
+}
+
+static Optional<String> key_token_for_qt_key(int key)
+{
+    if (key >= Qt::Key_A && key <= Qt::Key_Z) {
+        char ch = static_cast<char>('A' + (key - Qt::Key_A));
+        return MUST(String::from_utf8(StringView { &ch, 1 }));
+    }
+    if (key >= Qt::Key_0 && key <= Qt::Key_9) {
+        char ch = static_cast<char>('0' + (key - Qt::Key_0));
+        return MUST(String::from_utf8(StringView { &ch, 1 }));
+    }
+    for (auto const& entry : s_named_keys) {
+        if (entry.qt_key == key)
+            return MUST(String::from_utf8(entry.token));
+    }
+    return {};
+}
+
+static Optional<int> qt_key_from_token(StringView token)
+{
+    if (token.length() == 1) {
+        auto ch = token[0];
+        if (ch >= 'A' && ch <= 'Z')
+            return Qt::Key_A + (ch - 'A');
+        if (ch >= 'a' && ch <= 'z')
+            return Qt::Key_A + (ch - 'a');
+        if (ch >= '0' && ch <= '9')
+            return Qt::Key_0 + (ch - '0');
+    }
+    for (auto const& entry : s_named_keys) {
+        if (entry.token == token)
+            return entry.qt_key;
+    }
+    return {};
+}
+
+static Optional<String> display_key_for_qt_key(int key)
+{
+    if (key >= Qt::Key_A && key <= Qt::Key_Z) {
+        char ch = static_cast<char>('A' + (key - Qt::Key_A));
+        return MUST(String::from_utf8(StringView { &ch, 1 }));
+    }
+    if (key >= Qt::Key_0 && key <= Qt::Key_9) {
+        char ch = static_cast<char>('0' + (key - Qt::Key_0));
+        return MUST(String::from_utf8(StringView { &ch, 1 }));
+    }
+    for (auto const& entry : s_named_keys) {
+        if (entry.qt_key == key)
+            return MUST(String::from_utf8(entry.display));
+    }
+    return {};
+}
+
+static String format_stroke_keys(BlujayKeyStroke stroke)
+{
+    stroke = normalize_stroke(stroke);
+    auto key_label = display_key_for_qt_key(stroke.key);
+    if (!key_label.has_value())
+        return {};
+    StringBuilder builder;
+    if (stroke.modifiers & Qt::AltModifier)
+        builder.append("Alt "sv);
+    if (stroke.modifiers & Qt::ShiftModifier)
+        builder.append("Shift "sv);
+    builder.append(*key_label);
+    return MUST(builder.to_string());
+}
+
+static Optional<String> reserved_stroke_error(BlujayKeyStroke stroke)
+{
+    stroke = normalize_stroke(stroke);
+    switch (stroke.key) {
+    case Qt::Key_Escape:
+        return "Esc is reserved for closing your tabs."_string;
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        return "Enter is reserved for opening the selected item."_string;
+    case Qt::Key_Tab:
+    case Qt::Key_Backtab:
+        return "Tab is reserved for switching between Desk and Shelf."_string;
+    case Qt::Key_Up:
+    case Qt::Key_Down:
+    case Qt::Key_PageUp:
+    case Qt::Key_PageDown:
+        return "Arrow and page keys are reserved for moving through the list."_string;
+    case Qt::Key_F18:
+    case Qt::Key_Launch9:
+        return "That key is reserved for toggling your tabs."_string;
+    default:
+        break;
+    }
+
+    if (stroke.modifiers == Qt::NoModifier) {
+        if (stroke.key >= Qt::Key_1 && stroke.key <= Qt::Key_9)
+            return "1–9 are reserved for Shelf shortcuts."_string;
+        if (stroke.key == Qt::Key_0 || stroke.key == Qt::Key_Plus || stroke.key == Qt::Key_Equal || stroke.key == Qt::Key_Minus)
+            return "Zoom keys (+, -, 0) are reserved."_string;
+    }
+
+#if !defined(AK_OS_MACOS)
+    if (stroke.modifiers == Qt::AltModifier && (stroke.key == Qt::Key_Left || stroke.key == Qt::Key_Right))
+        return "Alt ← and Alt → are reserved for Back and Forward."_string;
+#endif
+
+    if (!key_token_for_qt_key(stroke.key).has_value())
+        return "That key cannot be assigned as a shortcut."_string;
+    return {};
+}
+
+static Optional<BlujayBinding> default_primary_binding_for(BlujayCommand command)
+{
+    for (auto const& binding : s_default_command_bindings) {
+        if (binding.command == command && !binding.keys.is_empty())
+            return binding;
+    }
+    return {};
+}
+
+static StringView description_for_command(BlujayCommand command)
+{
+    if (auto primary = default_primary_binding_for(command); primary.has_value())
+        return primary->description;
+    return "another shortcut"sv;
+}
+
+struct KeymapState {
+    ByteString persistence_path;
+    HashMap<BlujayCommand, BlujayKeyStroke> overrides;
+    Vector<String> owned_key_labels;
+    Vector<BlujayBinding> active_bindings;
+    bool initialized { false };
+
+    void rebuild_active_bindings()
+    {
+        active_bindings.clear();
+        owned_key_labels.clear();
+        // Reserve upfront so StringView entries in active_bindings never dangle as owned_key_labels grows.
+        owned_key_labels.ensure_capacity(overrides.size());
+        active_bindings.ensure_capacity(s_default_command_bindings.size());
+
+        for (auto const& default_binding : s_default_command_bindings) {
+            auto custom = overrides.get(default_binding.command);
+            if (!custom.has_value()) {
+                active_bindings.append(default_binding);
+                continue;
+            }
+            // A custom binding replaces all default keys for this command with the single chosen key stroke.
+            if (default_binding.keys.is_empty())
+                continue;
+            auto normalized = normalize_stroke(*custom);
+            owned_key_labels.append(format_stroke_keys(normalized));
+            auto replaced = default_binding;
+            replaced.key = normalized.key;
+            replaced.modifiers = normalized.modifiers;
+            replaced.keys = owned_key_labels.last().bytes_as_string_view();
+            active_bindings.append(replaced);
+        }
+        initialized = true;
+    }
+
+    void ensure_initialized()
+    {
+        if (!initialized)
+            rebuild_active_bindings();
+    }
+};
+
+static KeymapState& keymap_state()
+{
+    static KeymapState* state = new KeymapState();
+    state->ensure_initialized();
+    return *state;
+}
+
+Optional<StringView> blujay_command_id(BlujayCommand command)
+{
+    for (auto const& meta : s_rebindable_commands) {
+        if (meta.command == command)
+            return meta.id;
+    }
+    return {};
+}
+
+Optional<BlujayCommand> blujay_command_from_id(StringView id)
+{
+    for (auto const& meta : s_rebindable_commands) {
+        if (meta.id == id)
+            return meta.command;
+    }
+    return {};
+}
+
+BlujayParsedKeyStroke blujay_key_stroke_from_dom_event(StringView key, StringView code, bool shift, bool alt, bool ctrl, bool meta)
+{
+    if (key.is_empty() || key == "Shift"sv || key == "Control"sv || key == "Alt"sv || key == "Meta"sv || key == "AltGraph"sv || key == "CapsLock"sv || key == "NumLock"sv || key == "ScrollLock"sv || key == "Dead"sv || key == "Unidentified"sv)
+        return {};
+
+    if (ctrl || meta) {
+#if defined(AK_OS_MACOS)
+        return { {}, "Press a single key (with Shift or Option if you like), without ⌘ or Ctrl."_string };
+#else
+        return { {}, "Press a single key (with Shift or Alt if you like), without Ctrl or Super."_string };
+#endif
+    }
+
+    Optional<int> qt_key;
+
+    // On macOS (and some Linux layouts), Option/Alt+letter produces a composed character in event.key,
+    // so check physical event.code ("KeyA".."KeyZ", "Digit0".."Digit9") when Alt is held.
+    if (alt && code.starts_with("Key"sv) && code.length() == 4) {
+        auto ch = code[3];
+        if (ch >= 'A' && ch <= 'Z')
+            qt_key = Qt::Key_A + (ch - 'A');
+    } else if (alt && code.starts_with("Digit"sv) && code.length() == 6) {
+        auto ch = code[5];
+        if (ch >= '0' && ch <= '9')
+            qt_key = Qt::Key_0 + (ch - '0');
+    }
+
+    if (!qt_key.has_value()) {
+        if (key == "Escape"sv)
+            qt_key = Qt::Key_Escape;
+        else if (key == "Enter"sv)
+            qt_key = Qt::Key_Return;
+        else if (key == "Tab"sv)
+            qt_key = Qt::Key_Tab;
+        else if (key == "ArrowUp"sv)
+            qt_key = Qt::Key_Up;
+        else if (key == "ArrowDown"sv)
+            qt_key = Qt::Key_Down;
+        else if (key == "PageUp"sv)
+            qt_key = Qt::Key_PageUp;
+        else if (key == "PageDown"sv)
+            qt_key = Qt::Key_PageDown;
+        else if (key == "F18"sv)
+            qt_key = Qt::Key_F18;
+    }
+
+    if (!qt_key.has_value() && key.length() == 1) {
+        auto ch = key[0];
+        if (ch >= 'a' && ch <= 'z')
+            qt_key = Qt::Key_A + (ch - 'a');
+        else if (ch >= 'A' && ch <= 'Z')
+            qt_key = Qt::Key_A + (ch - 'A');
+        else if (ch >= '0' && ch <= '9')
+            qt_key = Qt::Key_0 + (ch - '0');
+    }
+
+    if (!qt_key.has_value()) {
+        for (auto const& entry : s_named_keys) {
+            if (entry.dom_key == key) {
+                qt_key = entry.qt_key;
+                break;
+            }
+        }
+    }
+
+    if (!qt_key.has_value() && code == "Space"sv)
+        qt_key = Qt::Key_Space;
+
+    if (!qt_key.has_value())
+        return { {}, "That key cannot be assigned as a shortcut."_string };
+
+    Qt::KeyboardModifiers modifiers = Qt::NoModifier;
+    if (shift && is_letter_key(*qt_key))
+        modifiers |= Qt::ShiftModifier;
+    if (alt)
+        modifiers |= Qt::AltModifier;
+
+    return { normalize_stroke({ *qt_key, modifiers }), {} };
+}
+
+static BlujayRebindResult apply_override_internal(BlujayCommand command, BlujayKeyStroke raw_stroke, bool persist)
+{
+    if (!blujay_command_id(command).has_value())
+        return { false, "That shortcut cannot be changed."_string };
+
+    auto stroke = normalize_stroke(raw_stroke);
+    if (auto reserved = reserved_stroke_error(stroke); reserved.has_value())
+        return { false, *reserved };
+
+    auto& state = keymap_state();
+
+    // Check for conflicts against all other commands currently active in the table.
+    for (auto const& existing : state.active_bindings) {
+        if (existing.command == command)
+            continue;
+        auto existing_stroke = normalize_stroke({ existing.key, existing.modifiers });
+        if (existing_stroke == stroke) {
+            auto label = format_stroke_keys(stroke);
+            auto desc = description_for_command(existing.command);
+            return { false, MUST(String::formatted("{} is already used by “{}”.", label, desc)) };
+        }
+    }
+
+    // If the user picked this command's own default primary stroke, clear any override so it returns cleanly to default.
+    if (auto primary = default_primary_binding_for(command); primary.has_value()) {
+        if (normalize_stroke({ primary->key, primary->modifiers }) == stroke) {
+            state.overrides.remove(command);
+            state.rebuild_active_bindings();
+            if (persist)
+                save_blujay_keymap();
+            return { true, {} };
+        }
+    }
+
+    state.overrides.set(command, stroke);
+    state.rebuild_active_bindings();
+    if (persist)
+        save_blujay_keymap();
+    return { true, {} };
+}
+
+BlujayRebindResult set_blujay_command_binding(StringView command_id, BlujayKeyStroke stroke)
+{
+    auto command = blujay_command_from_id(command_id);
+    if (!command.has_value())
+        return { false, "Unknown shortcut."_string };
+    return apply_override_internal(*command, stroke, true);
+}
+
+bool reset_blujay_command_binding(StringView command_id)
+{
+    auto command = blujay_command_from_id(command_id);
+    if (!command.has_value())
+        return false;
+    auto& state = keymap_state();
+    if (!state.overrides.remove(*command))
+        return false;
+    state.rebuild_active_bindings();
+    save_blujay_keymap();
+    return true;
+}
+
+void reset_all_blujay_command_bindings()
+{
+    auto& state = keymap_state();
+    if (state.overrides.is_empty())
+        return;
+    state.overrides.clear();
+    state.rebuild_active_bindings();
+    save_blujay_keymap();
+}
+
+bool has_custom_blujay_bindings()
+{
+    return !keymap_state().overrides.is_empty();
+}
+
+void load_blujay_keymap(ByteString path)
+{
+    auto& state = keymap_state();
+    state.persistence_path = move(path);
+    state.overrides.clear();
+    state.rebuild_active_bindings();
+
+    if (state.persistence_path.is_empty())
+        return;
+
+    auto json = WebView::read_json_file(state.persistence_path);
+    if (json.is_error())
+        return;
+    if (json.value().get_integer<i64>("version"sv) != 1)
+        return;
+    auto bindings = json.value().get_object("bindings"sv);
+    if (!bindings.has_value())
+        return;
+
+    bindings->for_each_member([&](String const& id, JsonValue const& value) {
+        if (!value.is_object())
+            return;
+        auto command = blujay_command_from_id(id);
+        if (!command.has_value())
+            return;
+        auto const& obj = value.as_object();
+        auto key_str = obj.get_string("key"sv);
+        if (!key_str.has_value())
+            return;
+        auto qt_key = qt_key_from_token(*key_str);
+        if (!qt_key.has_value())
+            return;
+        Qt::KeyboardModifiers modifiers = Qt::NoModifier;
+        if (obj.get_bool("shift"sv).value_or(false))
+            modifiers |= Qt::ShiftModifier;
+        if (obj.get_bool("alt"sv).value_or(false))
+            modifiers |= Qt::AltModifier;
+        (void)apply_override_internal(*command, { *qt_key, modifiers }, false);
+    });
+}
+
+void save_blujay_keymap()
+{
+    auto const& state = keymap_state();
+    if (state.persistence_path.is_empty())
+        return;
+
+    JsonObject bindings;
+    for (auto const& [command, stroke] : state.overrides) {
+        auto id = blujay_command_id(command);
+        auto token = key_token_for_qt_key(stroke.key);
+        if (!id.has_value() || !token.has_value())
+            continue;
+        JsonObject entry;
+        entry.set("key"sv, *token);
+        if (stroke.modifiers & Qt::ShiftModifier)
+            entry.set("shift"sv, true);
+        if (stroke.modifiers & Qt::AltModifier)
+            entry.set("alt"sv, true);
+        bindings.set(MUST(String::from_utf8(*id)), move(entry));
+    }
+
+    JsonObject root;
+    root.set("version"sv, 1);
+    root.set("bindings"sv, move(bindings));
+    if (auto result = WebView::write_json_file(state.persistence_path, root); result.is_error())
+        dbgln("Unable to persist Blujay keymap: {}", result.error());
+}
+
+ReadonlySpan<BlujayBinding> blujay_command_bindings()
+{
+    return keymap_state().active_bindings.span();
+}
+
+String blujay_key_label_for(BlujayCommand command)
+{
+    for (auto const& binding : blujay_command_bindings()) {
+        if (binding.command != command || binding.keys.is_empty())
+            continue;
+        auto first_alt = binding.keys.split_view('|').first();
+        StringBuilder builder;
+        bool first_token = true;
+        first_alt.for_each_split_view(' ', SplitBehavior::Nothing, [&](StringView token) {
+            if (!first_token)
+                builder.append('+');
+            builder.append(token);
+            first_token = false;
+        });
+        return MUST(builder.to_string());
+    }
+    return {};
+}
+
 Optional<BlujayBinding const&> blujay_binding_for(QKeyEvent const& event)
 {
     auto key = event.key();
     auto modifiers = event.modifiers() & (Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier | Qt::KeypadModifier);
-    for (auto const& binding : s_command_bindings) {
+    for (auto const& binding : blujay_command_bindings()) {
         if (binding.key != key)
             continue;
         auto wanted = binding.modifiers;
@@ -320,6 +870,9 @@ struct ListedShortcut {
     ShortcutGroup group;
     StringView keys;
     StringView description;
+    Optional<StringView> command_id {};
+    bool is_custom { false };
+    StringView default_keys {};
 };
 
 #if defined(AK_OS_MACOS)
@@ -354,19 +907,6 @@ static constexpr auto s_address_shortcuts = to_array<ListedShortcut>({
     { ShortcutGroup::Address, "Esc"sv, "Stop typing"sv },
 });
 
-struct StarterShortcut {
-    BlujayCommand command;
-    StringView title;
-    StringView detail;
-};
-
-// The overlay keys to learn first, which the page shows above the full list.
-static constexpr auto s_starter_shortcuts = to_array<StarterShortcut>({
-    { BlujayCommand::NewTabAddress, "Go somewhere"sv, "Find a tab, or open a new one."sv },
-    { BlujayCommand::CloseTab, "Close the tab"sv, "U brings it back."sv },
-    { BlujayCommand::NavigateIn, "Step in"sv, "Focus on one tab or folder. ← steps out."sv },
-});
-
 // The ways to press a shortcut, each an array of the keys to press together.
 static JsonArray keys_as_json(StringView keys)
 {
@@ -381,11 +921,21 @@ static JsonArray keys_as_json(StringView keys)
     return alternatives;
 }
 
-static JsonObject shortcut_as_json(StringView keys, StringView description)
+static JsonObject shortcut_as_json(ListedShortcut const& listed)
 {
     JsonObject shortcut;
-    shortcut.set("keys"sv, keys_as_json(keys));
-    shortcut.set("description"sv, MUST(String::from_utf8(description)));
+    shortcut.set("keys"sv, keys_as_json(listed.keys));
+    shortcut.set("description"sv, MUST(String::from_utf8(listed.description)));
+    if (listed.command_id.has_value()) {
+        shortcut.set("commandId"sv, MUST(String::from_utf8(*listed.command_id)));
+        shortcut.set("rebindable"sv, true);
+        shortcut.set("isCustom"sv, listed.is_custom);
+        if (listed.is_custom && !listed.default_keys.is_empty())
+            shortcut.set("defaultKeys"sv, keys_as_json(listed.default_keys));
+    } else {
+        shortcut.set("rebindable"sv, false);
+        shortcut.set("isCustom"sv, false);
+    }
     return shortcut;
 }
 
@@ -405,7 +955,7 @@ static JsonArray groups_as_json(ReadonlySpan<ListedGroup> groups, ReadonlySpan<L
         JsonArray group_shortcuts;
         for (auto const& shortcut : shortcuts) {
             if (shortcut.group == group.group)
-                group_shortcuts.must_append(shortcut_as_json(shortcut.keys, shortcut.description));
+                group_shortcuts.must_append(shortcut_as_json(shortcut));
         }
         JsonObject object;
         object.set("id"sv, MUST(String::from_utf8(group.id)));
@@ -418,29 +968,60 @@ static JsonArray groups_as_json(ReadonlySpan<ListedGroup> groups, ReadonlySpan<L
 
 JsonValue blujay_shortcuts_as_json()
 {
+    auto const& state = keymap_state();
     Vector<ListedShortcut> overlay_shortcuts;
-    for (auto const& binding : s_command_bindings) {
-        if (!binding.keys.is_empty())
-            overlay_shortcuts.append({ group_for(binding.command), binding.keys, binding.description });
+    for (auto const& binding : state.active_bindings) {
+        if (binding.keys.is_empty())
+            continue;
+        auto command_id = blujay_command_id(binding.command);
+        bool is_custom = state.overrides.contains(binding.command);
+        StringView default_keys;
+        if (is_custom) {
+            if (auto primary = default_primary_binding_for(binding.command); primary.has_value())
+                default_keys = primary->keys;
+        }
+        overlay_shortcuts.append({
+            .group = group_for(binding.command),
+            .keys = binding.keys,
+            .description = binding.description,
+            .command_id = command_id,
+            .is_custom = is_custom,
+            .default_keys = default_keys,
+        });
     }
     overlay_shortcuts.append(s_address_shortcuts.data(), s_address_shortcuts.size());
 
+    auto undo_label = blujay_key_label_for(BlujayCommand::Undo);
+    auto step_out_label = blujay_key_label_for(BlujayCommand::NavigateOut);
+    struct DynamicStarter {
+        BlujayCommand command;
+        StringView title;
+        String detail;
+    };
+    Array<DynamicStarter, 3> starters_spec { {
+        { BlujayCommand::NewTabAddress, "Go somewhere"sv, "Find a tab, or open a new one."_string },
+        { BlujayCommand::CloseTab, "Close the tab"sv, MUST(String::formatted("{} brings it back.", undo_label)) },
+        { BlujayCommand::NavigateIn, "Step in"sv, MUST(String::formatted("Focus on one tab or folder. {} steps out.", step_out_label)) },
+    } };
+
     JsonArray starters;
-    for (auto const& starter : s_starter_shortcuts) {
-        // The first way to press the first key listed for the command.
-        for (auto const& binding : s_command_bindings) {
+    for (auto const& starter : starters_spec) {
+        for (auto const& binding : state.active_bindings) {
             if (binding.command != starter.command || binding.keys.is_empty())
                 continue;
-            auto shortcut = shortcut_as_json(binding.keys.split_view('|').first(), starter.title);
-            shortcut.set("group"sv, MUST(String::from_utf8(overlay_group_id(group_for(starter.command)))));
-            shortcut.set("detail"sv, MUST(String::from_utf8(starter.detail)));
-            starters.must_append(move(shortcut));
+            JsonObject obj;
+            obj.set("keys"sv, keys_as_json(binding.keys.split_view('|').first()));
+            obj.set("description"sv, MUST(String::from_utf8(starter.title)));
+            obj.set("group"sv, MUST(String::from_utf8(overlay_group_id(group_for(starter.command)))));
+            obj.set("detail"sv, starter.detail);
+            starters.must_append(move(obj));
             break;
         }
     }
 
     JsonObject shortcuts;
     shortcuts.set("modifier"sv, BLUJAY_PRIMARY_MOD ""_string);
+    shortcuts.set("hasCustomBindings"sv, !state.overrides.is_empty());
     shortcuts.set("starters"sv, move(starters));
     shortcuts.set("overlay"sv, groups_as_json(s_overlay_groups, overlay_shortcuts));
     shortcuts.set("page"sv, groups_as_json(s_page_groups, s_page_shortcuts));

@@ -453,6 +453,14 @@ void BlujayNewTabTip::set_colors(BlujayOverlayColors const& colors)
     update();
 }
 
+void BlujayNewTabTip::set_key(QString key)
+{
+    if (key.isEmpty() || m_key == key)
+        return;
+    m_key = AK::move(key);
+    update();
+}
+
 QSize BlujayNewTabTip::card_size_hint() const
 {
     QFont key_font = font();

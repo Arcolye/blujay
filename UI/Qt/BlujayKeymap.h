@@ -6,9 +6,11 @@
 
 #pragma once
 
+#include <AK/ByteString.h>
 #include <AK/JsonValue.h>
 #include <AK/Optional.h>
 #include <AK/Span.h>
+#include <AK/String.h>
 #include <AK/StringView.h>
 
 #include <Qt>
@@ -80,6 +82,23 @@ struct BlujayBinding {
     StringView description;
 };
 
+struct BlujayKeyStroke {
+    int key { 0 };
+    Qt::KeyboardModifiers modifiers { Qt::NoModifier };
+
+    bool operator==(BlujayKeyStroke const&) const = default;
+};
+
+struct BlujayParsedKeyStroke {
+    Optional<BlujayKeyStroke> stroke;
+    String error;
+};
+
+struct BlujayRebindResult {
+    bool ok { false };
+    String error;
+};
+
 // Shortcuts intercepted at the window level whether the overlay is open or closed.
 enum class BlujayGlobalAction : u8 {
     Toggle,
@@ -99,6 +118,21 @@ bool blujay_is_toggle_key(QKeyEvent const&);
 Optional<BlujayGlobalAction> blujay_global_action_for(QKeyEvent const&);
 // Commands handled while editing the address field or cycling the Switcher (shared by ShortcutOverride and KeyPress).
 Optional<BlujayCommand> blujay_editing_command_for(QKeyEvent const&);
+
+// Loads custom keymap overrides from disk (and remembers the path for saving). Pass empty path to detach persistence.
+void load_blujay_keymap(ByteString path);
+void save_blujay_keymap();
+
+Optional<StringView> blujay_command_id(BlujayCommand);
+Optional<BlujayCommand> blujay_command_from_id(StringView);
+BlujayParsedKeyStroke blujay_key_stroke_from_dom_event(StringView key, StringView code, bool shift, bool alt, bool ctrl, bool meta);
+BlujayRebindResult set_blujay_command_binding(StringView command_id, BlujayKeyStroke);
+bool reset_blujay_command_binding(StringView command_id);
+void reset_all_blujay_command_bindings();
+bool has_custom_blujay_bindings();
+
+// Short primary key label for a command (e.g. "T", "Shift+W", "→") used in overlay hints and tooltips.
+String blujay_key_label_for(BlujayCommand);
 
 // Every key Blujay adds, by where it works and what it is for, for about:shortcuts.
 JsonValue blujay_shortcuts_as_json();

@@ -1158,6 +1158,18 @@ void BlujayOverlay::update_pane_headers()
     if (m_scoped_desk_folder_id.has_value() && !m_tab_tree.has_folder(*m_scoped_desk_folder_id))
         set_desk_scope_folder({});
 
+    auto new_tab_key = qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NewTabAddress));
+    auto new_folder_key = qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NewFolder));
+    auto history_key = qstring_from_ak_string(blujay_key_label_for(BlujayCommand::History));
+    auto downloads_key = qstring_from_ak_string(blujay_key_label_for(BlujayCommand::Downloads));
+    auto settings_key = qstring_from_ak_string(blujay_key_label_for(BlujayCommand::Settings));
+    if (m_history_button)
+        m_history_button->setToolTip(tr("History (%1)").arg(history_key));
+    if (m_downloads_button)
+        m_downloads_button->setToolTip(tr("Downloads (%1)").arg(downloads_key));
+    if (m_settings_button)
+        m_settings_button->setToolTip(tr("Settings (%1)").arg(settings_key));
+
     if (!is_switcher && m_scoped_desk_folder_id.has_value()) {
         auto chain = m_tab_tree.folder_ancestors_and_self(*m_scoped_desk_folder_id);
         Vector<PaneHeaderWidget::ScopeCrumb> crumbs;
@@ -1168,22 +1180,22 @@ void BlujayOverlay::update_pane_headers()
         auto mode = scoped_folder_mode();
         m_desk_header->set_scope_path(AK::move(crumbs));
         m_desk_header->set_scope_mode(mode);
-        m_desk_header->set_action(tr("Folder"), tr("Create a new subfolder in “%1” (G)").arg(folder_title));
+        m_desk_header->set_action(tr("Folder"), tr("Create a new subfolder in “%1” (%2)").arg(folder_title, new_folder_key));
         if (m_new_tab_button) {
             m_new_tab_button->setToolTip(mode == BlujayTabTree::FolderMode::Private
-                    ? tr("Open a new Private tab in “%1” (T)").arg(folder_title)
+                    ? tr("Open a new Private tab in “%1” (%2)").arg(folder_title, new_tab_key)
                     : (mode == BlujayTabTree::FolderMode::Isolated
-                              ? tr("Open a new Isolated tab in “%1” (T)").arg(folder_title)
-                              : tr("Open a new tab in “%1” (T)").arg(folder_title)));
+                              ? tr("Open a new Isolated tab in “%1” (%2)").arg(folder_title, new_tab_key)
+                              : tr("Open a new tab in “%1” (%2)").arg(folder_title, new_tab_key)));
         }
     } else {
         m_desk_header->set_scope_path({});
         m_desk_header->set_scope_mode(BlujayTabTree::FolderMode::Default);
-        m_desk_header->set_action(tr("Folder"), tr("Create a new folder on the Desk (G)"));
+        m_desk_header->set_action(tr("Folder"), tr("Create a new folder on the Desk (%1)").arg(new_folder_key));
         if (m_new_tab_button)
-            m_new_tab_button->setToolTip(tr("New tab (T)"));
+            m_new_tab_button->setToolTip(tr("New tab (%1)").arg(new_tab_key));
     }
-    m_shelf_header->set_action(tr("Folder"), tr("Create a new folder on the Shelf (G)"));
+    m_shelf_header->set_action(tr("Folder"), tr("Create a new folder on the Shelf (%1)").arg(new_folder_key));
     update_shelf_layout();
 }
 
@@ -1459,6 +1471,7 @@ void BlujayOverlay::show_new_tab_tip()
 {
     if (!m_new_tab_tip || !m_new_tab_button)
         return;
+    m_new_tab_tip->set_key(qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NewTabAddress)));
     if (layout())
         layout()->activate();
     reposition_new_tab_tip();
@@ -1711,29 +1724,34 @@ void BlujayOverlay::update_hint()
             hints.append({ tr("Esc"), tr("Reset") });
         }
     } else if (m_active_pane == Pane::Shelf) {
+        auto nav_out = qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NavigateOut));
+        auto nav_in = qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NavigateIn));
+        auto nav_pair = (nav_out == QStringLiteral("←") && nav_in == QStringLiteral("→"))
+            ? QStringLiteral("←→")
+            : QStringLiteral("%1 / %2").arg(nav_out, nav_in);
         hints.append({ tr("Tab"), tr("Desk") });
         hints.append({ QStringLiteral("↵"), tr("Open") });
-        hints.append({ QStringLiteral("←→"), tr("Collapse / Expand") });
-        hints.append({ QStringLiteral("G"), tr("New folder") });
-        hints.append({ QStringLiteral("E"), tr("Rename") });
-        hints.append({ QStringLiteral("W"), tr("Remove") });
+        hints.append({ nav_pair, tr("Collapse / Expand") });
+        hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NewFolder)), tr("New folder") });
+        hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::RenameItem)), tr("Rename") });
+        hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::CloseTab)), tr("Remove") });
         if (!m_undo_stack.is_empty())
-            hints.append({ QStringLiteral("U"), tr("Undo") });
-        hints.append({ QStringLiteral("/"), tr("Search") });
-        hints.append({ QStringLiteral("?"), tr("Keys") });
+            hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::Undo)), tr("Undo") });
+        hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NewTabAddress)), tr("Search") });
+        hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::ShowShortcuts)), tr("Keys") });
     } else {
         hints.append({ tr("Tab"), tr("Shelf") });
         if (m_scoped_desk_folder_id.has_value()) {
             auto has_parent = m_tab_tree.parent_folder_of(*m_scoped_desk_folder_id).has_value();
-            hints.append({ QStringLiteral("←"), has_parent ? tr("Up") : tr("All tabs") });
+            hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NavigateOut)), has_parent ? tr("Up") : tr("All tabs") });
         }
-        hints.append({ QStringLiteral("→"), tr("Step in") });
-        hints.append({ QStringLiteral("S"), tr("Save to Shelf") });
-        hints.append({ QStringLiteral("W"), tr("Close") });
+        hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NavigateIn)), tr("Step in") });
+        hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::SaveToShelf)), tr("Save to Shelf") });
+        hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::CloseTab)), tr("Close") });
         if (!m_undo_stack.is_empty())
-            hints.append({ QStringLiteral("U"), tr("Undo") });
-        hints.append({ QStringLiteral("/"), tr("Search") });
-        hints.append({ QStringLiteral("?"), tr("Keys") });
+            hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::Undo)), tr("Undo") });
+        hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NewTabAddress)), tr("Search") });
+        hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::ShowShortcuts)), tr("Keys") });
     }
     m_hint->set_hints(AK::move(hints));
 }

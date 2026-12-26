@@ -812,3 +812,64 @@ TEST_CASE(keymap_supports_rebinding_conflict_checks_reset_and_persistence)
     // Detach persistence path so subsequent tests don't touch temp_dir.
     Ladybird::load_blujay_keymap({});
 }
+
+TEST_CASE(command_mode_key_resolution_handles_exceptions_navigation_and_rebinds)
+{
+    using Ladybird::BlujayCommand;
+    using Ladybird::BlujayCommandModeAction;
+    using Ladybird::BlujayGlobalAction;
+
+    // Ctrl+K / Cmd+K globally toggles Command Mode, and K toggles it in the overlay command table.
+    EXPECT(Ladybird::blujay_global_action_for(QKeyEvent(QEvent::KeyPress, Qt::Key_K, Qt::ControlModifier)) == BlujayGlobalAction::ToggleCommandMode);
+    auto k_binding = Ladybird::blujay_binding_for(QKeyEvent(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier));
+    VERIFY(k_binding.has_value());
+    EXPECT_EQ(k_binding->command, BlujayCommand::ToggleCommandMode);
+
+    // Up, Down, PageUp, PageDown, Space, Enter, Tab, Esc pass through to the page.
+    for (int key : { Qt::Key_Up, Qt::Key_Down, Qt::Key_PageUp, Qt::Key_PageDown, Qt::Key_Space, Qt::Key_Return, Qt::Key_Tab, Qt::Key_Escape, Qt::Key_Backspace }) {
+        auto res = Ladybird::blujay_command_mode_resolution_for(QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier));
+        EXPECT_EQ(res.action, BlujayCommandModeAction::PassThrough);
+    }
+
+    // Left and Right act as page history back / forward rather than folder navigation.
+    EXPECT_EQ(Ladybird::blujay_command_mode_resolution_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Left, Qt::NoModifier)).action, BlujayCommandModeAction::HistoryBack);
+    EXPECT_EQ(Ladybird::blujay_command_mode_resolution_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier)).action, BlujayCommandModeAction::HistoryForward);
+
+    // Standard single-key overlay commands execute directly in Command Mode (including Shelf 1-9 and K to exit).
+    {
+        auto w_res = Ladybird::blujay_command_mode_resolution_for(QKeyEvent(QEvent::KeyPress, Qt::Key_W, Qt::NoModifier));
+        EXPECT_EQ(w_res.action, BlujayCommandModeAction::ExecuteBinding);
+        VERIFY(w_res.binding.has_value());
+        EXPECT_EQ(w_res.binding->command, BlujayCommand::CloseTab);
+
+        auto t_res = Ladybird::blujay_command_mode_resolution_for(QKeyEvent(QEvent::KeyPress, Qt::Key_T, Qt::NoModifier));
+        EXPECT_EQ(t_res.action, BlujayCommandModeAction::ExecuteBinding);
+        VERIFY(t_res.binding.has_value());
+        EXPECT_EQ(t_res.binding->command, BlujayCommand::NewTabAddress);
+
+        auto shelf1_res = Ladybird::blujay_command_mode_resolution_for(QKeyEvent(QEvent::KeyPress, Qt::Key_1, Qt::NoModifier));
+        EXPECT_EQ(shelf1_res.action, BlujayCommandModeAction::ExecuteBinding);
+        VERIFY(shelf1_res.binding.has_value());
+        EXPECT_EQ(shelf1_res.binding->command, BlujayCommand::GoToShelfItem);
+        EXPECT_EQ(shelf1_res.binding->argument, 1);
+
+        auto k_res = Ladybird::blujay_command_mode_resolution_for(QKeyEvent(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier));
+        EXPECT_EQ(k_res.action, BlujayCommandModeAction::ExecuteBinding);
+        VERIFY(k_res.binding.has_value());
+        EXPECT_EQ(k_res.binding->command, BlujayCommand::ToggleCommandMode);
+    }
+
+    // Explicit Ctrl combos (e.g. Ctrl+C copy page text) and unbound keys pass through.
+    EXPECT_EQ(Ladybird::blujay_command_mode_resolution_for(QKeyEvent(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier)).action, BlujayCommandModeAction::PassThrough);
+    EXPECT_EQ(Ladybird::blujay_command_mode_resolution_for(QKeyEvent(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier)).action, BlujayCommandModeAction::PassThrough);
+
+    // Rebinding a command in BlujayKeymap automatically updates Command Mode resolution.
+    Ladybird::load_blujay_keymap({});
+    EXPECT(Ladybird::set_blujay_command_binding("close_tab"sv, { Qt::Key_Q, Qt::NoModifier }).ok);
+    EXPECT_EQ(Ladybird::blujay_command_mode_resolution_for(QKeyEvent(QEvent::KeyPress, Qt::Key_W, Qt::NoModifier)).action, BlujayCommandModeAction::PassThrough);
+    auto q_res = Ladybird::blujay_command_mode_resolution_for(QKeyEvent(QEvent::KeyPress, Qt::Key_Q, Qt::NoModifier));
+    EXPECT_EQ(q_res.action, BlujayCommandModeAction::ExecuteBinding);
+    VERIFY(q_res.binding.has_value());
+    EXPECT_EQ(q_res.binding->command, BlujayCommand::CloseTab);
+    Ladybird::reset_all_blujay_command_bindings();
+}

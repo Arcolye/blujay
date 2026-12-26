@@ -437,7 +437,11 @@ void BlujayOverlay::close_selected_branch()
         close_desk_folder(*folder_id);
         return;
     }
-    auto* root = selected_tab();
+    close_tab_branch(selected_tab());
+}
+
+void BlujayOverlay::close_tab_branch(Tab* root)
+{
     if (!root)
         return;
     if (!m_tab_tree.has_children(root)) {

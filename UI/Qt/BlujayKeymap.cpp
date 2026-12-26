@@ -80,6 +80,7 @@ static constexpr auto s_default_command_bindings = to_array<BlujayBinding>({
     { Qt::Key_8, Qt::NoModifier, BlujayCommand::GoToShelfItem, 8, {}, {} },
     { Qt::Key_9, Qt::NoModifier, BlujayCommand::GoToShelfItem, 9, {}, {} },
     { Qt::Key_M, Qt::NoModifier, BlujayCommand::ToggleMute, 0, "M"sv, "Mute or unmute"sv },
+    { Qt::Key_K, Qt::NoModifier, BlujayCommand::ToggleCommandMode, 0, "K"sv, "Toggle Command Mode"sv },
     { Qt::Key_Question, Qt::NoModifier, BlujayCommand::ShowShortcuts, 0, "?"sv, "This page"sv },
     { Qt::Key_Escape, Qt::NoModifier, BlujayCommand::Close, 0, "Esc"sv, "Back to the page"sv },
 });
@@ -120,6 +121,7 @@ static constexpr auto s_rebindable_commands = to_array<RebindableCommandMeta>({
     { BlujayCommand::Settings, "settings"sv },
     { BlujayCommand::NewWindow, "new_window"sv },
     { BlujayCommand::NewPrivateFolder, "new_private_folder"sv },
+    { BlujayCommand::ToggleCommandMode, "toggle_command_mode"sv },
     { BlujayCommand::ShowShortcuts, "show_shortcuts"sv },
 });
 
@@ -663,6 +665,46 @@ Optional<BlujayBinding const&> blujay_binding_for(QKeyEvent const& event)
     return {};
 }
 
+BlujayCommandModeResolution blujay_command_mode_resolution_for(QKeyEvent const& event)
+{
+    // Keep explicit Ctrl/Cmd combos (e.g. Ctrl+C copy selection, Ctrl+Left hold-to-scrub history) passing through normally.
+    if (event.modifiers() & Qt::ControlModifier)
+        return {};
+
+    auto mods = event.modifiers() & (Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier);
+    if (mods == Qt::NoModifier) {
+        if (event.key() == Qt::Key_Left)
+            return { BlujayCommandModeAction::HistoryBack, {} };
+        if (event.key() == Qt::Key_Right)
+            return { BlujayCommandModeAction::HistoryForward, {} };
+    }
+
+    auto binding = blujay_binding_for(event);
+    if (!binding.has_value())
+        return {};
+
+    switch (binding->command) {
+    case BlujayCommand::SelectPrevious:
+    case BlujayCommand::SelectNext:
+    case BlujayCommand::SelectPageUp:
+    case BlujayCommand::SelectPageDown:
+    case BlujayCommand::ToggleCollapse:
+    case BlujayCommand::Activate:
+    case BlujayCommand::SwitchPane:
+    case BlujayCommand::NavigateIn:
+    case BlujayCommand::NavigateOut:
+    case BlujayCommand::EditShelfAddress:
+    case BlujayCommand::Close:
+        return {};
+    case BlujayCommand::Back:
+        return { BlujayCommandModeAction::HistoryBack, {} };
+    case BlujayCommand::Forward:
+        return { BlujayCommandModeAction::HistoryForward, {} };
+    default:
+        return { BlujayCommandModeAction::ExecuteBinding, *binding };
+    }
+}
+
 #if !defined(AK_OS_MACOS)
 // xkb names keys by their evdev code plus 8, so KEY_F18 (188) is 196, whatever the layout makes of it.
 static constexpr quint32 XKB_KEYCODE_F18 = 196;
@@ -713,6 +755,8 @@ Optional<BlujayGlobalAction> blujay_global_action_for(QKeyEvent const& event)
         return BlujayGlobalAction::CopyUrl;
     if (modifiers == (Qt::ControlModifier | Qt::ShiftModifier) && event.key() == Qt::Key_N)
         return BlujayGlobalAction::NewPrivateFolder;
+    if (modifiers == Qt::ControlModifier && event.key() == Qt::Key_K)
+        return BlujayGlobalAction::ToggleCommandMode;
     return {};
 }
 
@@ -860,6 +904,7 @@ static ShortcutGroup group_for(BlujayCommand command)
     case BlujayCommand::Settings:
     case BlujayCommand::NewWindow:
     case BlujayCommand::NewPrivateFolder:
+    case BlujayCommand::ToggleCommandMode:
     case BlujayCommand::ShowShortcuts:
         return ShortcutGroup::Browser;
     }
@@ -890,6 +935,7 @@ static constexpr auto s_page_shortcuts = to_array<ListedShortcut>({
     { ShortcutGroup::Open, BLUJAY_PRIMARY_MOD " P"sv, "New Private tab"sv },
     { ShortcutGroup::Open, BLUJAY_PRIMARY_MOD " I"sv, "New Isolated tab"sv },
     { ShortcutGroup::Open, BLUJAY_PRIMARY_MOD " Shift N"sv, "New Private folder"sv },
+    { ShortcutGroup::Open, BLUJAY_PRIMARY_MOD " K"sv, "Toggle Command Mode"sv },
     { ShortcutGroup::Open, BLUJAY_PRIMARY_MOD " 1–9"sv, "Open Shelf item. Hold for folders"sv },
     { ShortcutGroup::Recent, BLUJAY_PRIMARY_MOD " ←|" BLUJAY_PRIMARY_MOD " →"sv, "Back or forward. Hold for history"sv },
     { ShortcutGroup::Recent, BLUJAY_CTRL_MOD " Tab"sv, "Recent tabs. Let go to switch"sv },

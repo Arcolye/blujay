@@ -64,6 +64,7 @@ enum class BlujayCommand : u8 {
     NewFolder,
     RenameItem,
     EditShelfAddress,
+    ToggleCommandMode,
     ShowShortcuts,
     Close,
 };
@@ -110,10 +111,24 @@ enum class BlujayGlobalAction : u8 {
     RecentBack,
     CopyUrl,
     NewPrivateFolder,
+    ToggleCommandMode,
+};
+
+enum class BlujayCommandModeAction : u8 {
+    PassThrough,
+    HistoryBack,
+    HistoryForward,
+    ExecuteBinding,
+};
+
+struct BlujayCommandModeResolution {
+    BlujayCommandModeAction action { BlujayCommandModeAction::PassThrough };
+    Optional<BlujayBinding> binding;
 };
 
 ReadonlySpan<BlujayBinding> blujay_command_bindings();
 Optional<BlujayBinding const&> blujay_binding_for(QKeyEvent const&);
+BlujayCommandModeResolution blujay_command_mode_resolution_for(QKeyEvent const&);
 bool blujay_is_toggle_key(QKeyEvent const&);
 Optional<BlujayGlobalAction> blujay_global_action_for(QKeyEvent const&);
 // Commands handled while editing the address field or cycling the Switcher (shared by ShortcutOverride and KeyPress).

@@ -338,6 +338,39 @@ Vector<BlujayMarkdownNode> BlujayOverlay::collect_shelf_markdown_nodes(Optional<
     return nodes;
 }
 
+void BlujayOverlay::copy_tab_as_markdown(Tab* tab)
+{
+    if (!tab)
+        return;
+    auto live_tabs = all_window_tabs();
+    auto recent_raw = tabs_by_recency_raw();
+
+    auto entries = m_tab_tree.ordered_entries(live_tabs, recent_raw, {
+        .scope_root = tab,
+        .respect_collapsed = false,
+    });
+    Vector<BlujayMarkdownNode> nodes;
+    Vector<size_t> path;
+    for (auto const& entry : entries) {
+        auto* entry_tab = static_cast<Tab*>(entry.tab);
+        if (!entry_tab)
+            continue;
+        append_markdown_node_at_depth(nodes, path, entry.depth, {
+            .title = ak_string_from_qstring(display_title_for_tab(entry_tab)),
+            .url = entry_tab->url().serialize(),
+            .children = {},
+        });
+    }
+    auto markdown = export_blujay_markdown_nodes(nodes, {});
+    auto count = count_blujay_markdown_links(nodes);
+    if (markdown.is_empty() || count == 0) {
+        show_toast(tr("Nothing to export"));
+        return;
+    }
+    QGuiApplication::clipboard()->setText(qstring_from_ak_string(markdown));
+    show_toast(count == 1 ? tr("Copied Markdown link") : tr("Copied %1 links as Markdown").arg(count));
+}
+
 void BlujayOverlay::copy_selected_as_markdown()
 {
     Vector<BlujayMarkdownNode> nodes;

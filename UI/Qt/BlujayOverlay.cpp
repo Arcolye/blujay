@@ -183,6 +183,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     , m_collapsed_shelf_folders(m_shared.collapsed_shelf_folders)
     , m_shelf_item_sessions(m_shared.shelf_item_sessions)
     , m_shelf_collapsed(m_shared.shelf_collapsed)
+    , m_command_mode(m_shared.command_mode)
     , m_next_private_session_counter(m_shared.next_private_session_counter)
     , m_toast(m_window, this)
     , m_backdrop(*this, m_window)
@@ -1738,6 +1739,8 @@ void BlujayOverlay::update_hint()
         if (!m_undo_stack.is_empty())
             hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::Undo)), tr("Undo") });
         hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NewTabAddress)), tr("Search") });
+        if (m_command_mode)
+            hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::ToggleCommandMode)), tr("Normal Mode") });
         hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::ShowShortcuts)), tr("Keys") });
     } else {
         hints.append({ tr("Tab"), tr("Shelf") });
@@ -1751,6 +1754,8 @@ void BlujayOverlay::update_hint()
         if (!m_undo_stack.is_empty())
             hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::Undo)), tr("Undo") });
         hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NewTabAddress)), tr("Search") });
+        if (m_command_mode)
+            hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::ToggleCommandMode)), tr("Normal Mode") });
         hints.append({ qstring_from_ak_string(blujay_key_label_for(BlujayCommand::ShowShortcuts)), tr("Keys") });
     }
     m_hint->set_hints(AK::move(hints));
@@ -1800,6 +1805,22 @@ void BlujayOverlay::toggle()
         close();
     else
         open();
+}
+
+void BlujayOverlay::toggle_command_mode()
+{
+    m_command_mode = !m_command_mode;
+    if (!m_command_mode && m_shelf_number_scope.is_active())
+        reset_shelf_number_scope(isVisible());
+    if (isVisible())
+        update_hint();
+    show_toast(m_command_mode ? tr("Command Mode") : tr("Normal Mode"));
+    for (auto* window : desk_windows()) {
+        if (window == &m_window)
+            continue;
+        if (auto* overlay = window->blujay_overlay(); overlay && overlay->isVisible())
+            overlay->update_hint();
+    }
 }
 
 void BlujayOverlay::copy_url(QString const& url)
@@ -5002,6 +5023,11 @@ void BlujayOverlay::activate_shelf_number(int number, bool with_ctrl)
             update_hint();
             rebuild_rows_keeping_selection();
             scroll_shelf_to_active_number_folder();
+        } else if (!isVisible() && m_command_mode && activation.target && activation.target->is_folder()) {
+            auto title = activation.target->folder().title.has_value()
+                ? qstring_from_ak_string(*activation.target->folder().title)
+                : tr("Folder");
+            show_toast(tr("Shelf: %1 — press 1–9").arg(title));
         }
         return;
     }
@@ -5153,6 +5179,9 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
     case BlujayCommand::ToggleMute:
         toggle_mute_selected_tab();
         return;
+    case BlujayCommand::ToggleCommandMode:
+        toggle_command_mode();
+        return;
     case BlujayCommand::ShowShortcuts:
         open_page("about:shortcuts"sv);
         return;
@@ -5162,6 +5191,131 @@ void BlujayOverlay::run_command(BlujayBinding const& binding, bool ctrl)
             return;
         }
         close();
+        return;
+    }
+}
+
+void BlujayOverlay::run_command_from_page(BlujayBinding const& binding, bool ctrl)
+{
+    auto* tab = m_window.current_tab();
+    auto has_page = tab && tab->is_loaded();
+
+    switch (binding.command) {
+    case BlujayCommand::ToggleCommandMode:
+        toggle_command_mode();
+        return;
+    case BlujayCommand::EditAddress:
+        open(Mode::CurrentTab, Focus::Address);
+        return;
+    case BlujayCommand::NewTabAddress:
+        open(Mode::NewTab);
+        return;
+    case BlujayCommand::NewPrivateTab:
+        open(Mode::NewTab, Focus::Address, BlujayTabTree::FolderMode::Private);
+        return;
+    case BlujayCommand::NewIsolatedTab:
+        open(Mode::NewTab, Focus::Address, BlujayTabTree::FolderMode::Isolated);
+        return;
+    case BlujayCommand::SaveToShelf:
+        save_tab_to_shelf(tab);
+        return;
+    case BlujayCommand::SaveBranchToShelf:
+        save_branch_to_shelf(tab);
+        return;
+    case BlujayCommand::NewFolder:
+        open(Mode::CurrentTab, Focus::Commands);
+        start_new_folder_edit(Pane::Desk);
+        return;
+    case BlujayCommand::RenameItem:
+        open(Mode::CurrentTab, Focus::Commands);
+        rename_selected_item();
+        return;
+    case BlujayCommand::CloseTab:
+        close_tab(tab);
+        return;
+    case BlujayCommand::CloseBranch:
+        close_tab_branch(tab);
+        return;
+    case BlujayCommand::Undo:
+        undo();
+        return;
+    case BlujayCommand::ReopenClosedTab:
+        Application::the().reopen_recently_closed_tab(&m_window);
+        return;
+    case BlujayCommand::Reload:
+    case BlujayCommand::HardReload:
+        if (has_page)
+            tab->view().reload(binding.command == BlujayCommand::HardReload ? WebView::BypassCache::Yes : WebView::BypassCache::No);
+        return;
+    case BlujayCommand::CopyUrl:
+        copy_current_url();
+        return;
+    case BlujayCommand::CopyMarkdown:
+        copy_tab_as_markdown(tab);
+        return;
+    case BlujayCommand::ExportMarkdown:
+        export_markdown_to_clipboard();
+        return;
+    case BlujayCommand::SaveMarkdownFile:
+        save_markdown_to_file();
+        return;
+    case BlujayCommand::PasteAddress: {
+        auto raw_text = QGuiApplication::clipboard()->text();
+        if (try_import_pasted_markdown(raw_text, true))
+            return;
+        auto text = clean_pasted_address(raw_text);
+        if (text.isEmpty())
+            return;
+        open(Mode::NewTab);
+        m_location->setText(text);
+        rebuild_rows();
+        query_history();
+        return;
+    }
+    case BlujayCommand::FindInPage:
+        m_window.show_find_in_page();
+        return;
+    case BlujayCommand::History:
+        open_page("about:history"sv);
+        return;
+    case BlujayCommand::Downloads:
+        open_page("about:downloads"sv);
+        return;
+    case BlujayCommand::Settings:
+        open_page("about:settings"sv);
+        return;
+    case BlujayCommand::NewWindow:
+        Application::the().open_new_window(WebView::IsPrivate::No);
+        return;
+    case BlujayCommand::NewPrivateFolder:
+        create_new_private_folder();
+        return;
+    case BlujayCommand::ZoomIn:
+    case BlujayCommand::ZoomOut:
+    case BlujayCommand::ResetZoom:
+        if (!has_page)
+            return;
+        if (binding.command == BlujayCommand::ZoomIn)
+            tab->view().zoom_in();
+        else if (binding.command == BlujayCommand::ZoomOut)
+            tab->view().zoom_out();
+        else
+            tab->view().reset_zoom();
+        return;
+    case BlujayCommand::GoToShelfItem:
+        activate_shelf_number(binding.argument, ctrl);
+        return;
+    case BlujayCommand::ToggleMute:
+        if (has_page) {
+            bool was_muted = tab->view().page_mute_state() == Web::HTML::MuteState::Muted;
+            tab->view().toggle_page_mute_state();
+            show_toast(was_muted ? tr("Unmuted") : tr("Muted"));
+        }
+        return;
+    case BlujayCommand::ShowShortcuts:
+        open_page("about:shortcuts"sv);
+        return;
+    default:
         return;
     }
 }
@@ -5512,6 +5666,17 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
     auto is_overlay_target = widget == this || isAncestorOf(widget);
     auto is_command_key = isVisible() && !m_is_editing && !is_inline_editing && m_mode != Mode::Switcher;
     auto command = is_command_key ? blujay_binding_for(key_event) : Optional<BlujayBinding const&> {};
+    auto is_focused_chrome_text_input = []() {
+        auto* focused = QApplication::focusWidget();
+        return focused
+            && (qobject_cast<QLineEdit*>(focused)
+                || focused->inherits("QTextEdit")
+                || focused->inherits("QPlainTextEdit")
+                || focused->inherits("QAbstractSpinBox"));
+    };
+    auto is_page_command_mode = !isVisible() && m_command_mode && !is_focused_chrome_text_input()
+        && !QApplication::activePopupWidget() && !(m_extension_popover && m_extension_popover->isVisible());
+    auto page_command = is_page_command_mode ? blujay_command_mode_resolution_for(key_event) : BlujayCommandModeResolution {};
     auto is_bare_modifier_key = [](int key) {
         return key == Qt::Key_Control || key == Qt::Key_Shift || key == Qt::Key_Alt || key == Qt::Key_Meta;
     };
@@ -5521,10 +5686,14 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
         return (ev.modifiers() & (Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier)) == Qt::NoModifier;
     };
     auto is_active_shelf_number_key = is_shelf_number_digit(key_event)
-        && (is_command_key || (modifiers & Qt::ControlModifier) != 0);
+        && (is_command_key || is_page_command_mode || (modifiers & Qt::ControlModifier) != 0);
 
     if (type == QEvent::ShortcutOverride) {
-        bool will_accept = action.has_value() || command.has_value() || (isVisible() && !is_inline_editing && blujay_editing_command_for(key_event).has_value());
+        bool will_accept = action.has_value()
+            || command.has_value()
+            || page_command.action != BlujayCommandModeAction::PassThrough
+            || (is_page_command_mode && m_shelf_number_scope.is_active() && key_event.key() == Qt::Key_Escape)
+            || (isVisible() && !is_inline_editing && blujay_editing_command_for(key_event).has_value());
         if (m_shelf_number_scope.is_active() && !is_bare_modifier_key(key_event.key()) && !is_active_shelf_number_key && !will_accept)
             reset_shelf_number_scope(isVisible());
         if (will_accept) {
@@ -5535,8 +5704,9 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
     }
 
     if (m_shelf_number_scope.is_active() && !is_bare_modifier_key(key_event.key()) && !is_active_shelf_number_key) {
-        if (is_command_key && command.has_value() && command->command == BlujayCommand::Close) {
-            reset_shelf_number_scope(true);
+        if ((is_command_key && command.has_value() && command->command == BlujayCommand::Close)
+            || (is_page_command_mode && key_event.key() == Qt::Key_Escape)) {
+            reset_shelf_number_scope(isVisible());
             return true;
         }
         reset_shelf_number_scope(isVisible());
@@ -5576,11 +5746,42 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
             if (!key_event.isAutoRepeat())
                 create_new_private_folder();
             return true;
+        case BlujayGlobalAction::ToggleCommandMode:
+            if (!key_event.isAutoRepeat())
+                toggle_command_mode();
+            return true;
         }
     }
 
-    if (!isVisible())
+    if (!isVisible()) {
+        if (page_command.action == BlujayCommandModeAction::HistoryBack) {
+            if (auto* tab = m_window.current_tab(); tab && tab->is_loaded())
+                tab->view().traverse_the_history_by_delta(-1);
+            return true;
+        }
+        if (page_command.action == BlujayCommandModeAction::HistoryForward) {
+            if (auto* tab = m_window.current_tab(); tab && tab->is_loaded())
+                tab->view().traverse_the_history_by_delta(1);
+            return true;
+        }
+        if (page_command.action == BlujayCommandModeAction::ExecuteBinding && page_command.binding.has_value()) {
+            auto cmd = page_command.binding->command;
+            if (key_event.isAutoRepeat()
+                && (cmd == BlujayCommand::ToggleCommandMode
+                    || cmd == BlujayCommand::GoToShelfItem
+                    || cmd == BlujayCommand::CloseTab
+                    || cmd == BlujayCommand::CloseBranch
+                    || cmd == BlujayCommand::NewWindow
+                    || cmd == BlujayCommand::NewPrivateFolder
+                    || cmd == BlujayCommand::SaveToShelf
+                    || cmd == BlujayCommand::SaveBranchToShelf)) {
+                return true;
+            }
+            run_command_from_page(*page_command.binding, modifiers & Qt::ControlModifier);
+            return true;
+        }
         return false;
+    }
 
     if (!is_overlay_target) {
         // An unaccepted key event from a focused overlay child (e.g. a bare Shift press in a QLineEdit) bubbles up
@@ -5606,7 +5807,7 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
 
     if (is_command_key) {
         if (command.has_value()) {
-            if (command->command == BlujayCommand::GoToShelfItem && key_event.isAutoRepeat())
+            if ((command->command == BlujayCommand::GoToShelfItem || command->command == BlujayCommand::ToggleCommandMode) && key_event.isAutoRepeat())
                 return true;
             run_command(*command, modifiers & Qt::ControlModifier);
             return true;

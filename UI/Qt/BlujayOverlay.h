@@ -132,6 +132,8 @@ public:
     static Optional<String> session_key_for_closed_tab(SessionTabId, bool fallback_to_persisted = true);
     BlujayTabTree const& tab_tree() const { return m_tab_tree; }
     bool is_open() const { return isVisible(); }
+    bool is_command_mode() const { return m_command_mode; }
+    void toggle_command_mode();
 
     // A key that toggles the overlay by itself. Blujay hears a modifier tap on its own (left Ctrl on Linux, Command on
     // macOS), and a key remapper such as keyd can still send F18 instead.
@@ -316,6 +318,7 @@ private:
         HashTable<String> collapsed_shelf_folders;
         HashMap<String, ShelfItemSession> shelf_item_sessions;
         bool shelf_collapsed { false };
+        bool command_mode { false };
         bool shelf_state_loaded { false };
         bool tab_tree_persist_is_pending { false };
         bool suppress_single_tab_undo_capture { false };
@@ -462,6 +465,7 @@ private:
     void update_navigation_buttons();
     bool handle_overlay_key(QKeyEvent&);
     void run_command(BlujayBinding const&, bool ctrl);
+    void run_command_from_page(BlujayBinding const&, bool ctrl);
     void paste_into_address();
     bool try_import_pasted_markdown(QString const& text, bool from_command_mode = false);
     void clear_pending_pasted_link();
@@ -502,6 +506,7 @@ private:
     void copy_url(QString const&);
     void copy_selected_url();
     void copy_selected_as_markdown();
+    void copy_tab_as_markdown(Tab*);
     void export_markdown_to_clipboard();
     void save_markdown_to_file();
     void copy_shelf_as_markdown();
@@ -518,6 +523,7 @@ private:
     void capture_dissolving_folder_metadata_for_undo(UndoClosedTabs&, BlujayTabTree::DeskFolderId, size_t closing_tab_count, Vector<void*> const& live_tabs) const;
     Optional<size_t> recency_index_for_undo(HashMap<void*, size_t> const& tab_indices) const;
     void close_tab(Tab*);
+    void close_tab_branch(Tab* root);
     void close_desk_folder(BlujayTabTree::DeskFolderId);
     void push_undo_entry(UndoEntry);
     void consume_session_closed_tabs(ReadonlySpan<BlujayClosedTabRef>);
@@ -601,6 +607,7 @@ private:
     HashTable<String>& m_collapsed_shelf_folders;
     HashMap<String, ShelfItemSession>& m_shelf_item_sessions;
     bool& m_shelf_collapsed;
+    bool& m_command_mode;
     bool m_shelf_temp_expanded { false };
     u64& m_next_private_session_counter;
     BlujayTabTree::FolderMode m_pending_new_tab_mode { BlujayTabTree::FolderMode::Default };

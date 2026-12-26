@@ -2869,9 +2869,11 @@ bool BlujayHistoryTrail::eventFilter(QObject* object, QEvent* event)
                 || key_event.key() == Qt::Key_Alt
                 || key_event.key() == Qt::Key_Shift
                 || key_event.key() == Qt::Key_Meta;
+            bool is_command_mode_history_key = (key_event.key() == Qt::Key_Left || key_event.key() == Qt::Key_Right)
+                && m_window.blujay_overlay() && m_window.blujay_overlay()->is_command_mode();
             bool is_history_key_combo = (key_event.key() == Qt::Key_Left || key_event.key() == Qt::Key_Right)
                 && (key_event.modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) != 0;
-            if (!is_modifier_key && !is_history_key_combo)
+            if (!is_modifier_key && !is_history_key_combo && !is_command_mode_history_key)
                 hide();
         }
         return false;

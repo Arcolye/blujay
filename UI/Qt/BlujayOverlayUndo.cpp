@@ -11,6 +11,7 @@
 #include <UI/Qt/BookmarkStore.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/StringUtils.h>
+#include <UI/Qt/SystemAppearance.h>
 #include <UI/Qt/Tab.h>
 #include <UI/Qt/WebContentView.h>
 
@@ -238,7 +239,22 @@ void BlujayOverlay::close_tab(Tab* tab)
 {
     if (!tab)
         return;
+    bool const captured_here = !m_is_closing_tab_batch && !m_pending_desk_removal_snapshot.has_value()
+        && isVisible() && m_mode != Mode::Switcher && !SystemAppearance::prefers_reduced_motion();
+    if (captured_here) {
+        if (auto folder_id = m_tab_tree.folder_of(tab); folder_id.has_value()
+            && m_tab_tree.folder_tabs_leaves_first(*folder_id).size() <= 1) {
+            if (int folder_row = find_desk_folder_row(*folder_id); folder_row >= 0)
+                prepare_desk_row_removal(folder_row, m_desk_rows->last_descendant_row(folder_row));
+        }
+        if (!m_pending_desk_removal_snapshot.has_value()) {
+            if (int row = find_desk_tab_row(tab); row >= 0)
+                prepare_desk_row_removal(row, row);
+        }
+    }
     tab->request_close();
+    if (captured_here && !m_pending_desk_removal_ready)
+        clear_pending_desk_removal();
 }
 
 void BlujayOverlay::close_desk_folder(BlujayTabTree::DeskFolderId folder_id)
@@ -250,6 +266,9 @@ void BlujayOverlay::close_desk_folder(BlujayTabTree::DeskFolderId folder_id)
     auto ordered_all = m_tab_tree.folder_tabs_preorder(folder_id, all_tabs);
     if (ordered_all.is_empty())
         return;
+
+    if (int folder_row = find_desk_folder_row(folder_id); folder_row >= 0)
+        prepare_desk_row_removal(folder_row, m_desk_rows->last_descendant_row(folder_row));
 
     auto parent_folder = m_tab_tree.parent_folder_of(folder_id);
     bool was_scoped_in_subtree = m_scoped_desk_folder_id.has_value()
@@ -399,6 +418,11 @@ void BlujayOverlay::close_selected_tab()
     if (m_active_pane == Pane::Shelf) {
         if (auto shelf_id = selected_shelf_id(); !shelf_id.isEmpty()) {
             auto row = m_shelf_rows->currentRow();
+            BlujayOverlayList::RowRemovalSnapshot removal_snapshot;
+            if (isVisible() && m_mode != Mode::Switcher && row >= 0 && !SystemAppearance::prefers_reduced_motion()) {
+                m_shelf_rows->stop_animations();
+                removal_snapshot = m_shelf_rows->capture_rows_for_removal(row, m_shelf_rows->last_descendant_row(row));
+            }
             auto id = ak_string_from_qstring(shelf_id);
             auto& store = Application::bookmark_store();
             if (auto located = find_shelf_item_location(store.root_items(), id); located.has_value()) {
@@ -417,6 +441,8 @@ void BlujayOverlay::close_selected_tab()
             select_row(m_shelf_rows, qMin(row, m_shelf_rows->count() - 1));
             if (!m_shelf_rows->currentItem())
                 move_selection(-1);
+            if (removal_snapshot.valid)
+                m_shelf_rows->animate_rows_removed(AK::move(removal_snapshot));
             show_toast(tr("Removed from Shelf — press U to undo"));
         }
         return;
@@ -454,6 +480,9 @@ void BlujayOverlay::close_tab_branch(Tab* root)
     auto ordered = m_tab_tree.subtree_preorder(root, all_tabs);
     if (ordered.is_empty())
         return;
+
+    if (int root_row = find_desk_tab_row(root); root_row >= 0)
+        prepare_desk_row_removal(root_row, m_desk_rows->last_descendant_row(root_row));
 
     if (root->is_private() == WebView::IsPrivate::Yes) {
         close_tabs_without_undo(m_tab_tree.subtree_leaves_first(root));
@@ -635,16 +664,25 @@ void BlujayOverlay::undo()
                 schedule_persist_tab_tree();
                 // The reopened tabs have new IDs, which the saved times don't know yet.
                 schedule_persist_last_used();
+                notify_desk_changed();
                 set_active_pane(Pane::Desk, false);
                 rebuild_rows();
                 update_pane_headers();
 
+                int restored_row = -1;
                 if (restored_folder_id.has_value() && (!m_scoped_desk_folder_id.has_value() || m_tab_tree.parent_folder_of(*restored_folder_id) == m_scoped_desk_folder_id)) {
-                    select_desk_folder(*restored_folder_id);
+                    if (select_desk_folder(*restored_folder_id))
+                        restored_row = m_desk_rows->currentRow();
                 } else if (!restored_tabs.is_empty()) {
-                    select_desk_tab(restored_tabs[0]);
+                    if (select_desk_tab(restored_tabs[0]))
+                        restored_row = m_desk_rows->currentRow();
                 }
-                notify_desk_changed();
+                if (restored_row >= 0) {
+                    int last_row = (restored_folder_id.has_value() || restored_tabs.size() > 1)
+                        ? m_desk_rows->last_descendant_row(restored_row)
+                        : restored_row;
+                    animate_inserted_list_rows(m_desk_rows, restored_row, last_row, false);
+                }
 
                 if (closed.closed_whole_folder && closed.folder_title.has_value()) {
                     auto title = qstring_from_ak_string(*closed.folder_title);
@@ -672,8 +710,11 @@ void BlujayOverlay::undo()
                     m_collapsed_shelf_folders.remove(*parent_id);
                 set_active_pane(Pane::Shelf, false);
                 rebuild_rows();
-                if (!restored_id.is_empty())
-                    select_shelf_item(qstring_from_ak_string(restored_id));
+                if (!restored_id.is_empty() && select_shelf_item(qstring_from_ak_string(restored_id))) {
+                    int restored_row = m_shelf_rows->currentRow();
+                    int last_row = removed.item.is_folder() ? m_shelf_rows->last_descendant_row(restored_row) : restored_row;
+                    animate_inserted_list_rows(m_shelf_rows, restored_row, last_row, false);
+                }
                 QString label;
                 if (removed.item.is_folder())
                     label = removed.item.folder().title.has_value() ? qstring_from_ak_string(*removed.item.folder().title) : tr("Untitled");
@@ -727,6 +768,8 @@ void BlujayOverlay::undo()
     if (m_window.session().has_closed_units()) {
         Application::the().reopen_recently_closed_tab(&m_window);
         rebuild_rows();
+        if (int row = m_desk_rows->currentRow(); row >= 0)
+            animate_inserted_list_rows(m_desk_rows, row, row, false);
         update_hint();
         show_toast(tr("Reopened closed tab"));
         return;

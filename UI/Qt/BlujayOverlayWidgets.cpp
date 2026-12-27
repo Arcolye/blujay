@@ -5,6 +5,7 @@
  */
 
 #include <UI/Qt/BlujayOverlayWidgets.h>
+#include <UI/Qt/Motion.h>
 #include <UI/Qt/StringUtils.h>
 
 #include <QAction>
@@ -28,9 +29,23 @@
 #include <QPainterPath>
 #include <QPen>
 #include <QPixmap>
+#include <QResizeEvent>
+#include <QScrollBar>
+#include <QVariantAnimation>
+#include <QWheelEvent>
 #include <cmath>
 
 namespace Ladybird {
+
+static constexpr int FOLDER_EXPAND_DURATION_MS = Motion::FAST;
+static constexpr int FOLDER_COLLAPSE_DURATION_MS = 90;
+static constexpr int ROW_REMOVE_DURATION_MS = 90;
+static constexpr int ROW_INSERT_DURATION_MS = Motion::FAST;
+static constexpr int SAVE_HIGHLIGHT_PULSE_MS = 340;
+static constexpr int SCOPE_STEP_DURATION_MS = 110;
+static constexpr qreal SCOPE_LIST_SLIDE_PX = 26.0;
+static constexpr qreal SCOPE_HEADER_SLIDE_PX = 18.0;
+static constexpr qreal FOLDER_REVEAL_DRIFT_PX = 8.0;
 
 static auto const MIME_DESK_TAB = QStringLiteral("application/x-blujay-desk-tab");
 static auto const MIME_DESK_FOLDER = QStringLiteral("application/x-blujay-desk-folder");
@@ -830,6 +845,7 @@ void PaneHeaderWidget::set_collapse_toggle(bool enabled, bool is_collapsed)
         return;
     m_has_collapse_toggle = enabled;
     m_is_collapsed = is_collapsed;
+    m_compact_progress = (m_has_collapse_toggle && m_is_collapsed) ? 1.0 : 0.0;
     if (!m_has_collapse_toggle && m_hovered_region == HitRegion::Collapse) {
         m_hovered_region = HitRegion::None;
         setToolTip({});
@@ -839,10 +855,92 @@ void PaneHeaderWidget::set_collapse_toggle(bool enabled, bool is_collapsed)
     update();
 }
 
+void PaneHeaderWidget::set_compact_progress(qreal progress)
+{
+    qreal clamped = clamp(progress, 0.0, 1.0);
+    if (std::abs(m_compact_progress - clamped) < 0.0001)
+        return;
+    m_compact_progress = clamped;
+    update();
+}
+
 void PaneHeaderWidget::set_colors(BlujayOverlayColors const& colors)
 {
     m_colors = colors;
     update();
+}
+
+QPixmap PaneHeaderWidget::capture_title_snapshot() const
+{
+    if (width() <= 0 || height() <= 0)
+        return {};
+    auto dpr = devicePixelRatioF();
+    QPixmap pixmap(QSize(qRound(width() * dpr), qRound(height() * dpr)));
+    pixmap.setDevicePixelRatio(dpr);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    auto layout = compute_layout();
+    qreal accent_left = 0;
+    qreal accent_right = 0;
+    paint_title_and_crumbs(painter, layout, accent_left, accent_right);
+    if (m_active && accent_right > accent_left) {
+        qreal line_y = height() - 1.5;
+        qreal line_right = width() - 4.0;
+        painter.setPen(QPen(m_colors.accent, 2.0, Qt::SolidLine, Qt::RoundCap));
+        painter.drawLine(QPointF(accent_left, line_y), QPointF(min(line_right, accent_right), line_y));
+    }
+    return pixmap;
+}
+
+void PaneHeaderWidget::animate_title_transition(int direction, QPixmap outgoing)
+{
+    stop_animations();
+    if (direction == 0 || outgoing.isNull() || !isVisible())
+        return;
+
+    m_outgoing_title = AK::move(outgoing);
+    m_title_anim_direction = direction > 0 ? 1 : -1;
+    m_title_anim_progress = 0.0;
+
+    if (!m_title_animation) {
+        m_title_animation = new QVariantAnimation(this);
+        m_title_animation->setStartValue(0.0);
+        m_title_animation->setEndValue(1.0);
+        m_title_animation->setEasingCurve(Motion::enter_easing());
+        connect(m_title_animation, &QVariantAnimation::valueChanged, this, [this](QVariant const& value) {
+            m_title_anim_progress = value.toReal();
+            update();
+        });
+        connect(m_title_animation, &QVariantAnimation::finished, this, [this] {
+            m_outgoing_title = {};
+            m_title_anim_direction = 0;
+            m_title_anim_progress = 1.0;
+            update();
+        });
+    }
+    m_title_animation->setDuration(SCOPE_STEP_DURATION_MS);
+    m_title_animation->start();
+    update();
+}
+
+void PaneHeaderWidget::stop_animations()
+{
+    if (m_title_animation && m_title_animation->state() == QAbstractAnimation::Running)
+        m_title_animation->stop();
+    bool had_outgoing = !m_outgoing_title.isNull() || m_title_anim_direction != 0;
+    m_outgoing_title = {};
+    m_title_anim_direction = 0;
+    m_title_anim_progress = 1.0;
+    if (had_outgoing)
+        update();
+}
+
+void PaneHeaderWidget::resizeEvent(QResizeEvent* event)
+{
+    stop_animations();
+    QWidget::resizeEvent(event);
 }
 
 QRect PaneHeaderWidget::scope_edit_rect() const
@@ -945,20 +1043,16 @@ void PaneHeaderWidget::contextMenuEvent(QContextMenuEvent* event)
     QWidget::contextMenuEvent(event);
 }
 
-void PaneHeaderWidget::paintEvent(QPaintEvent*)
+void PaneHeaderWidget::paint_title_and_crumbs(QPainter& painter, Layout const& layout, qreal& out_accent_left, qreal& out_accent_right) const
 {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-
-    auto layout = compute_layout();
     auto hover_fill = m_colors.hover;
     hover_fill.setAlphaF(hover_fill.alphaF() * (m_colors.is_dark ? 0.78 : 0.88));
 
     auto title_font = make_title_font();
     auto upper = m_title.toUpper();
 
-    qreal accent_bar_left = m_left_inset;
-    qreal accent_bar_right = m_left_inset;
+    out_accent_left = m_left_inset;
+    out_accent_right = m_left_inset;
 
     auto draw_separator = [&](int sep_x) {
         QPointF sep(sep_x, layout.band.center().y() + 0.5);
@@ -967,10 +1061,10 @@ void PaneHeaderWidget::paintEvent(QPaintEvent*)
         painter.drawLine(QPointF(sep.x() + 1.8, sep.y()), QPointF(sep.x() - 1.8, sep.y() + 3.2));
     };
 
-    if (m_has_collapse_toggle && m_is_collapsed) {
+    if (m_has_collapse_toggle && m_compact_progress >= 0.999) {
         // Compact Shelf header: show only the crisp expand button centered over the icon column.
-        accent_bar_left = 0;
-        accent_bar_right = 0;
+        out_accent_left = 0;
+        out_accent_right = 0;
     } else if (m_scope_path.is_empty()) {
         auto title_color = m_active
             ? m_colors.accent
@@ -978,8 +1072,8 @@ void PaneHeaderWidget::paintEvent(QPaintEvent*)
         painter.setFont(title_font);
         painter.setPen(title_color);
         painter.drawText(layout.title_rect, Qt::AlignVCenter | Qt::AlignLeft, upper);
-        accent_bar_left = layout.title_rect.left();
-        accent_bar_right = layout.title_rect.right();
+        out_accent_left = layout.title_rect.left();
+        out_accent_right = layout.title_rect.right();
     } else {
         // Back breadcrumb: ‹ DESK
         bool back_hovered = m_hovered_region == HitRegion::Back;
@@ -1062,8 +1156,8 @@ void PaneHeaderWidget::paintEvent(QPaintEvent*)
                 }
             }
 
-            accent_bar_left = layout.scope_rect.left() + 4.0;
-            accent_bar_right = layout.scope_rect.right() - 4.0;
+            out_accent_left = layout.scope_rect.left() + 4.0;
+            out_accent_right = layout.scope_rect.right() - 4.0;
         }
 
         if (m_scope_mode != BlujayTabTree::FolderMode::Default && !m_editing_scope && layout.mode_pill_rect.isValid()) {
@@ -1079,9 +1173,87 @@ void PaneHeaderWidget::paintEvent(QPaintEvent*)
             painter.drawText(pill_rect, Qt::AlignCenter, is_private ? tr("Private") : tr("Isolated"));
         }
     }
+}
+
+void PaneHeaderWidget::paintEvent(QPaintEvent*)
+{
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+
+    auto layout = compute_layout();
+    auto hover_fill = m_colors.hover;
+    hover_fill.setAlphaF(hover_fill.alphaF() * (m_colors.is_dark ? 0.78 : 0.88));
+
+    qreal const expand_alpha = m_has_collapse_toggle
+        ? clamp((1.0 - m_compact_progress - 0.15) / 0.85, 0.0, 1.0)
+        : 1.0;
+
+    qreal const line_y = height() - 1.5;
+    qreal const line_right = width() - 4.0;
+
+    // Unified full-width baseline hairline spanning the exact column pill width.
+    qreal hairline_alpha = (!m_active && m_hovered_region == HitRegion::Header) ? 0.42 : 0.24;
+    painter.setPen(QPen(blujay_with_alpha(m_colors.guide, hairline_alpha), 1.0));
+    painter.drawLine(QPointF(m_left_inset, line_y), QPointF(line_right, line_y));
+
+    bool const is_animating_title = m_title_anim_direction != 0 && !m_outgoing_title.isNull() && m_title_anim_progress < 1.0;
+    if (is_animating_title) {
+        int clip_left = max(0, m_left_inset - 6);
+        int clip_right = layout.action_rect.isValid()
+            ? layout.action_rect.left() - 6
+            : (layout.collapse_rect.isValid() ? layout.collapse_rect.left() - 4 : width() - 4);
+        if (clip_right > clip_left) {
+            painter.save();
+            painter.setClipRect(QRect(clip_left, 0, clip_right - clip_left, height()));
+
+            qreal t = m_title_anim_progress;
+            qreal out_opacity = max(0.0, 1.0 - t * 1.45);
+            if (out_opacity > 0.001) {
+                painter.save();
+                painter.setOpacity(out_opacity);
+                painter.drawPixmap(QPointF(-m_title_anim_direction * SCOPE_HEADER_SLIDE_PX * t, 0.0), m_outgoing_title);
+                painter.restore();
+            }
+
+            painter.save();
+            painter.setOpacity(t);
+            painter.translate(m_title_anim_direction * SCOPE_HEADER_SLIDE_PX * (1.0 - t), 0.0);
+            qreal accent_left = 0;
+            qreal accent_right = 0;
+            paint_title_and_crumbs(painter, layout, accent_left, accent_right);
+            if (m_active && accent_right > accent_left) {
+                painter.setPen(QPen(m_colors.accent, 2.0, Qt::SolidLine, Qt::RoundCap));
+                painter.drawLine(QPointF(accent_left, line_y), QPointF(min(line_right, accent_right), line_y));
+            }
+            painter.restore();
+
+            painter.restore();
+        }
+    } else if (expand_alpha > 0.01) {
+        painter.save();
+        if (m_has_collapse_toggle && layout.collapse_rect.isValid() && m_compact_progress > 0.001) {
+            painter.setClipRect(QRect(0, 0, max(0, layout.collapse_rect.left() - 4), height()));
+            painter.setOpacity(expand_alpha);
+        }
+        qreal accent_bar_left = m_left_inset;
+        qreal accent_bar_right = m_left_inset;
+        paint_title_and_crumbs(painter, layout, accent_bar_left, accent_bar_right);
+
+        // Crisp 2px rounded accent indicator bar anchored cleanly beneath the active pane's title or scoped folder.
+        if (m_active && accent_bar_right > accent_bar_left) {
+            painter.setPen(QPen(m_colors.accent, 2.0, Qt::SolidLine, Qt::RoundCap));
+            painter.drawLine(QPointF(accent_bar_left, line_y), QPointF(min(line_right, accent_bar_right), line_y));
+        }
+        painter.restore();
+    }
 
     // Right-aligned quiet ghost action (+ Folder) integrated above the full-width baseline.
-    if (layout.action_rect.isValid()) {
+    if (layout.action_rect.isValid() && expand_alpha > 0.01) {
+        painter.save();
+        if (m_has_collapse_toggle && m_compact_progress > 0.001) {
+            painter.setClipRect(QRect(0, 0, max(0, layout.collapse_rect.left() - 4), height()));
+            painter.setOpacity(expand_alpha);
+        }
         bool action_hovered = m_hovered_region == HitRegion::Action;
         if (action_hovered) {
             painter.setPen(Qt::NoPen);
@@ -1101,6 +1273,7 @@ void PaneHeaderWidget::paintEvent(QPaintEvent*)
         painter.setFont(action_font);
         painter.setPen(action_hovered ? m_colors.text : blujay_with_alpha(m_colors.muted_text, m_active ? 0.90 : 0.75));
         painter.drawText(layout.action_rect.adjusted(20, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft, m_action_label);
+        painter.restore();
     }
 
     // Optional collapse/expand double-chevron button (used on the Shelf header).
@@ -1117,26 +1290,13 @@ void PaneHeaderWidget::paintEvent(QPaintEvent*)
         painter.setPen(QPen(chev_color, 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         qreal cx = layout.collapse_rect.center().x();
         qreal cy = layout.collapse_rect.center().y() + 0.5;
-        qreal dir = m_is_collapsed ? -1.0 : 1.0; // « to expand left, » to collapse right
+        qreal dir = 1.0 - 2.0 * m_compact_progress; // morphs smoothly between » (+1) and « (-1)
         for (qreal offset : { -2.6, 2.2 }) {
             qreal tip_x = cx + offset + dir * 2.0;
             qreal base_x = cx + offset - dir * 2.0;
             painter.drawLine(QPointF(base_x, cy - 3.6), QPointF(tip_x, cy));
             painter.drawLine(QPointF(tip_x, cy), QPointF(base_x, cy + 3.6));
         }
-    }
-
-    // Unified full-width baseline hairline spanning the exact column pill width.
-    qreal line_y = height() - 1.5;
-    qreal line_right = width() - 4.0;
-    qreal hairline_alpha = (!m_active && m_hovered_region == HitRegion::Header) ? 0.42 : 0.24;
-    painter.setPen(QPen(blujay_with_alpha(m_colors.guide, hairline_alpha), 1.0));
-    painter.drawLine(QPointF(m_left_inset, line_y), QPointF(line_right, line_y));
-
-    // Crisp 2px rounded accent indicator bar anchored cleanly beneath the active pane's title or scoped folder.
-    if (m_active && accent_bar_right > accent_bar_left) {
-        painter.setPen(QPen(m_colors.accent, 2.0, Qt::SolidLine, Qt::RoundCap));
-        painter.drawLine(QPointF(accent_bar_left, line_y), QPointF(min(line_right, accent_bar_right), line_y));
     }
 }
 
@@ -1188,7 +1348,7 @@ PaneHeaderWidget::Layout PaneHeaderWidget::compute_layout() const
     int cy = l.band.center().y();
 
     int right_limit = l.band.right();
-    if (m_has_collapse_toggle && m_is_collapsed) {
+    if (m_has_collapse_toggle && m_compact_progress >= 0.999) {
         int btn_w = 26;
         int btn_h = 24;
         int btn_x = l.band.left() + max(0, (l.band.width() - btn_w) / 2);
@@ -1197,9 +1357,15 @@ PaneHeaderWidget::Layout PaneHeaderWidget::compute_layout() const
     }
 
     if (m_has_collapse_toggle) {
-        int btn_w = 24;
+        int expanded_w = 24;
+        int compact_w = 26;
         int btn_h = 24;
-        l.collapse_rect = QRect(l.band.right() - btn_w, cy - btn_h / 2, btn_w, btn_h);
+        int expanded_x = l.band.right() - expanded_w;
+        int compact_x = l.band.left() + max(0, (l.band.width() - compact_w) / 2);
+        qreal const btn_compact = clamp((m_compact_progress - 0.85) / 0.15, 0.0, 1.0);
+        int btn_w = qRound(expanded_w + (compact_w - expanded_w) * btn_compact);
+        int btn_x = qRound(expanded_x + (compact_x - expanded_x) * btn_compact);
+        l.collapse_rect = QRect(btn_x, cy - btn_h / 2, btn_w, btn_h);
         right_limit = l.collapse_rect.left() - 4;
     }
 
@@ -1447,21 +1613,17 @@ static void draw_fallback_row_icon(QPainter& painter, QRectF const& icon_rect, B
     painter.restore();
 }
 
-static void draw_chevron(QPainter& painter, QPointF center, bool collapsed, QColor const& color)
+static void draw_chevron(QPainter& painter, QPointF center, qreal openness, QColor const& color)
 {
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
     QPen pen(color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
     painter.setPen(pen);
-    if (collapsed) {
-        // Right-pointing chevron ▸
-        painter.drawLine(QPointF(center.x() - 2.0, center.y() - 3.6), QPointF(center.x() + 2.2, center.y()));
-        painter.drawLine(QPointF(center.x() + 2.2, center.y()), QPointF(center.x() - 2.0, center.y() + 3.6));
-    } else {
-        // Down-pointing chevron ▾
-        painter.drawLine(QPointF(center.x() - 3.6, center.y() - 1.8), QPointF(center.x(), center.y() + 2.2));
-        painter.drawLine(QPointF(center.x(), center.y() + 2.2), QPointF(center.x() + 3.6, center.y() - 1.8));
-    }
+    painter.translate(center);
+    painter.rotate(clamp(openness, 0.0, 1.0) * 90.0);
+    // Right-pointing chevron ▸ at 0°, rotates smoothly to down-pointing ▾ at 90°.
+    painter.drawLine(QPointF(-2.0, -3.6), QPointF(2.2, 0.0));
+    painter.drawLine(QPointF(2.2, 0.0), QPointF(-2.0, 3.6));
     painter.restore();
 }
 
@@ -1678,13 +1840,17 @@ void OverlayRowDelegate::paint_header(QPainter& painter, QStyleOptionViewItem co
 
 void OverlayRowDelegate::paint_empty_state(QPainter& painter, QStyleOptionViewItem const& option, QModelIndex const& index) const
 {
-    if (m_is_compact)
+    if (m_compact_progress >= 0.95)
         return;
+    painter.save();
+    if (m_compact_progress > 0.001)
+        painter.setOpacity(painter.opacity() * (1.0 - m_compact_progress));
     QFont font = option.font;
     font.setPixelSize(13);
     painter.setFont(font);
     painter.setPen(blujay_with_alpha(m_colors.muted_text, 0.85));
     painter.drawText(option.rect.adjusted(16, 0, -16, 0), Qt::AlignCenter | Qt::TextWordWrap, index.data(Qt::DisplayRole).toString());
+    painter.restore();
 }
 
 void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem const& option, QModelIndex const& index) const
@@ -1707,7 +1873,9 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     bool const is_active_number_folder = index.data(ROW_IS_ACTIVE_NUMBER_FOLDER_ROLE).toBool();
     bool const number_is_scoped = index.data(ROW_NUMBER_IS_SCOPED_ROLE).toBool();
     auto const row_kind = static_cast<BlujayOverlayRowKind>(index.data(ROW_KIND_ROLE).toInt());
-    bool const has_chevron = !m_is_compact && row_has_chevron(index);
+    qreal const compact = m_compact_progress;
+    qreal const expand = 1.0 - compact;
+    bool const row_supports_chevron = row_has_chevron(index);
 
     int const row_left = option.rect.left() + m_left_gutter;
     bool const is_editing_address = index.row() == m_editing_row && m_editing_mode == EditingMode::Address;
@@ -1752,9 +1920,12 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     }
 
     qreal const pill_left = row_left + indent;
-    qreal const pill_width = m_is_compact
-        ? min(40.0, max(28.0, static_cast<qreal>(option.rect.right()) - pill_left - 4.0))
-        : (option.rect.right() - pill_left - 4.0);
+    qreal const compact_pill_width = min(40.0, max(28.0, static_cast<qreal>(option.rect.right()) - pill_left - 4.0));
+    qreal const full_pill_width = max(compact_pill_width, static_cast<qreal>(option.rect.right()) - pill_left - 4.0);
+    // Keep the pill right edge pinned to the right side of the Shelf whenever expanded content is visible,
+    // tucking down to the compact 40px icon pill only in the final compact phase after content has faded out.
+    qreal const pill_compact = clamp((compact - 0.85) / 0.15, 0.0, 1.0);
+    qreal const pill_width = full_pill_width + (compact_pill_width - full_pill_width) * pill_compact;
     QRectF pill(pill_left, option.rect.top() + 2.0, pill_width, option.rect.height() - 4.0);
     constexpr qreal pill_radius = 9.0;
 
@@ -1807,19 +1978,26 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     auto primary_color = is_selected ? m_colors.selection_text : m_colors.text;
     auto secondary_color = is_selected ? blujay_with_alpha(m_colors.selection_text, 0.78) : m_colors.muted_text;
 
-    qreal cursor_x = pill.left() + (m_is_compact ? max(0.0, (pill.width() - 24.0) / 2.0) : 10.0);
+    qreal const base_opacity = painter.opacity();
 
     // Optional chevron for Shelf folders and Desk parent tabs with nested children.
-    if (has_chevron) {
-        QPointF chevron_center(cursor_x + 5.0, header_center_y);
+    if (row_supports_chevron && expand > 0.05) {
+        QPointF chevron_center(pill.left() + 15.0, header_center_y);
         auto chevron_color = has_solid_selection ? m_colors.selection_text : (is_selected ? secondary_color : m_colors.muted_text);
-        draw_chevron(painter, chevron_center, is_collapsed, chevron_color);
-        cursor_x += 16.0;
+        qreal openness = (index.row() == m_animated_chevron_row) ? m_animated_chevron_openness : (is_collapsed ? 0.0 : 1.0);
+        painter.save();
+        if (expand < 0.999)
+            painter.setOpacity(base_opacity * expand);
+        draw_chevron(painter, chevron_center, openness, chevron_color);
+        painter.restore();
     }
 
-    // Icon badge container.
+    // Icon badge container (smoothly interpolates X between compact 40px pill and expanded pill).
     constexpr qreal badge_size = 24.0;
     constexpr qreal badge_radius = 6.5;
+    qreal const compact_icon_x = pill.left() + max(0.0, (compact_pill_width - badge_size) / 2.0);
+    qreal const expanded_icon_x = pill.left() + 10.0 + (row_supports_chevron ? 16.0 : 0.0);
+    qreal const cursor_x = compact_icon_x + (expanded_icon_x - compact_icon_x) * expand;
     QRectF badge_rect(cursor_x, header_center_y - badge_size / 2.0, badge_size, badge_size);
     bool is_folder_row = row_kind == BlujayOverlayRowKind::ShelfFolder || row_kind == BlujayOverlayRowKind::DeskFolder;
     auto badge_bg = has_solid_selection
@@ -1846,19 +2024,30 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     }
     painter.restore();
 
-    if (m_is_compact) {
-        if (is_live_on_desk) {
-            QColor dot_color = has_solid_selection ? m_colors.selection_text : m_colors.accent;
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(dot_color);
-            painter.drawEllipse(QPointF(pill.right() - 5.5, pill.top() + 6.5), 2.5, 2.5);
-        }
-        return;
+    if (compact > 0.01 && is_live_on_desk) {
+        painter.save();
+        if (compact < 0.999)
+            painter.setOpacity(base_opacity * compact);
+        QColor dot_color = has_solid_selection ? m_colors.selection_text : m_colors.accent;
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(dot_color);
+        painter.drawEllipse(QPointF(pill.left() + compact_pill_width - 5.5, pill.top() + 6.5), 2.5, 2.5);
+        painter.restore();
     }
+
+    qreal const content_alpha = clamp((expand - 0.15) / 0.85, 0.0, 1.0);
+    if (content_alpha <= 0.01)
+        return;
 
     // While this row is being renamed in place, let the floating QLineEdit own the label area cleanly.
     if (index.row() == m_editing_row && m_editing_mode == EditingMode::Rename)
         return;
+
+    painter.save();
+    if (compact > 0.001) {
+        painter.setClipRect(pill.adjusted(0.0, 0.0, -4.0, 0.0), Qt::IntersectClip);
+        painter.setOpacity(base_opacity * content_alpha);
+    }
 
     // Right-aligned accessories (laid out right-to-left so text elides cleanly before touching them).
     qreal right_edge = pill.right() - 10.0;
@@ -1986,8 +2175,10 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     // Title filling remaining horizontal space cleanly.
     qreal text_left = badge_rect.right() + 10.0;
     qreal available_w = right_edge - text_left - 4.0;
-    if (available_w <= 12.0)
+    if (available_w <= 12.0) {
+        painter.restore();
         return;
+    }
 
     auto parent_prefix = index.data(ROW_PARENT_PREFIX_ROLE).toString();
     auto title = index.data(ROW_TITLE_ROLE).toString();
@@ -2019,6 +2210,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     painter.setFont(title_font);
     painter.setPen(primary_color);
     painter.drawText(QRectF(text_left, header_top, available_w, header_height), Qt::AlignVCenter | Qt::AlignLeft, elided_title);
+    painter.restore();
 }
 
 BlujayOverlayList::BlujayOverlayList(BlujayOverlayPane pane, QWidget* parent)
@@ -2040,6 +2232,11 @@ BlujayOverlayList::BlujayOverlayList(BlujayOverlayPane pane, QWidget* parent)
     setDragDropMode(QAbstractItemView::DragDrop);
     setDefaultDropAction(Qt::MoveAction);
     setSelectionMode(QAbstractItemView::SingleSelection);
+
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+        if (m_animation_kind != AnimationKind::None)
+            stop_animations();
+    });
 }
 
 void BlujayOverlayList::set_colors(BlujayOverlayColors const& colors)
@@ -2059,6 +2256,417 @@ void BlujayOverlayList::set_drag_drop_enabled(bool enabled)
 void BlujayOverlayList::clear_middle_press()
 {
     m_middle_pressed_row = -1;
+}
+
+int BlujayOverlayList::last_descendant_row(int parent_row) const
+{
+    if (parent_row < 0 || parent_row >= count())
+        return parent_row;
+    int parent_depth = item(parent_row)->data(ROW_DEPTH_ROLE).toInt();
+    int last_row = parent_row;
+    for (int r = parent_row + 1; r < count(); ++r) {
+        auto* candidate = item(r);
+        if (!candidate || candidate->data(ROW_IS_HEADER_ROLE).toBool() || candidate->data(ROW_IS_EMPTY_STATE_ROLE).toBool())
+            break;
+        if (candidate->data(ROW_DEPTH_ROLE).toInt() <= parent_depth)
+            break;
+        last_row = r;
+    }
+    return last_row;
+}
+
+void BlujayOverlayList::paint_item_row(QPainter& painter, int row, QPoint offset, bool allow_hover) const
+{
+    if (row < 0 || row >= count() || !itemDelegate())
+        return;
+    auto* list_item = item(row);
+    if (!list_item)
+        return;
+    QStyleOptionViewItem option;
+    option.initFrom(this);
+    // initFrom(this) inherits widget-level hover/selection/focus flags; set per-item states explicitly so
+    // hovering the list widget doesn't paint every row with a hover highlight during animations.
+    option.state &= ~(QStyle::State_MouseOver | QStyle::State_Selected | QStyle::State_HasFocus);
+    option.font = font();
+    option.rect = visualItemRect(list_item).translated(offset);
+    option.state |= QStyle::State_Enabled;
+    if (list_item == currentItem() || list_item->isSelected())
+        option.state |= QStyle::State_Selected;
+    if (allow_hover && underMouse()) {
+        auto cursor_pos = viewport()->mapFromGlobal(QCursor::pos());
+        if (option.rect.contains(cursor_pos))
+            option.state |= QStyle::State_MouseOver;
+    }
+    itemDelegate()->paint(&painter, option, indexFromItem(list_item));
+}
+
+BlujayOverlayList::SubtreeCollapseSnapshot BlujayOverlayList::capture_subtree_for_collapse(int parent_row) const
+{
+    SubtreeCollapseSnapshot snapshot;
+    if (parent_row < 0 || parent_row >= count() || viewport()->width() <= 0 || viewport()->height() <= 0)
+        return snapshot;
+
+    int last_child = last_descendant_row(parent_row);
+    if (last_child <= parent_row)
+        return snapshot;
+
+    int const anchor_y = visualItemRect(item(parent_row)).bottom() + 1;
+    int const last_bottom = visualItemRect(item(last_child)).bottom() + 1;
+    int const vp_w = viewport()->width();
+    int const vp_h = viewport()->height();
+    if (anchor_y >= vp_h || last_bottom <= 0)
+        return snapshot;
+
+    int const full_span = max(0, last_bottom - anchor_y);
+    int const span = min(full_span, max(0, vp_h - max(0, anchor_y)));
+    if (span <= 0)
+        return snapshot;
+
+    auto dpr = viewport()->devicePixelRatioF();
+    QPixmap pixmap(QSize(qRound(vp_w * dpr), qRound(span * dpr)));
+    pixmap.setDevicePixelRatio(dpr);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    for (int r = parent_row + 1; r <= last_child; ++r) {
+        auto rect = visualItemRect(item(r)).translated(0, -anchor_y);
+        if (rect.bottom() < 0 || rect.top() > span)
+            continue;
+        paint_item_row(painter, r, QPoint(0, -anchor_y), false);
+    }
+
+    snapshot.children_pixmap = AK::move(pixmap);
+    snapshot.span = span;
+    snapshot.valid = true;
+    return snapshot;
+}
+
+BlujayOverlayList::RowRemovalSnapshot BlujayOverlayList::capture_rows_for_removal(int first_row, int last_row) const
+{
+    RowRemovalSnapshot snapshot;
+    if (count() == 0 || first_row < 0 || first_row >= count() || viewport()->width() <= 0 || viewport()->height() <= 0)
+        return snapshot;
+
+    last_row = clamp(last_row, first_row, count() - 1);
+
+    // If removing [first_row .. last_row] leaves a section/age header directly above with no remaining rows under it,
+    // fold that header out together with the removed rows.
+    if (first_row > 0 && item(first_row - 1)->data(ROW_IS_HEADER_ROLE).toBool()) {
+        bool next_is_header_or_end = (last_row + 1 >= count()) || item(last_row + 1)->data(ROW_IS_HEADER_ROLE).toBool();
+        if (next_is_header_or_end)
+            --first_row;
+    }
+
+    int const top_y = visualItemRect(item(first_row)).top();
+    int const bottom_y = visualItemRect(item(last_row)).bottom() + 1;
+    int const vp_w = viewport()->width();
+    int const vp_h = viewport()->height();
+    if (top_y >= vp_h || bottom_y <= 0)
+        return snapshot;
+
+    int const clamped_top = max(0, top_y);
+    int const clamped_bottom = min(vp_h, bottom_y);
+    int const span = max(0, clamped_bottom - clamped_top);
+    if (span <= 0)
+        return snapshot;
+
+    auto dpr = viewport()->devicePixelRatioF();
+    QPixmap pixmap(QSize(qRound(vp_w * dpr), qRound(span * dpr)));
+    pixmap.setDevicePixelRatio(dpr);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    for (int r = first_row; r <= last_row; ++r) {
+        auto rect = visualItemRect(item(r)).translated(0, -clamped_top);
+        if (rect.bottom() < 0 || rect.top() > span)
+            continue;
+        paint_item_row(painter, r, QPoint(0, -clamped_top), false);
+    }
+
+    snapshot.rows_pixmap = AK::move(pixmap);
+    snapshot.first_row = first_row;
+    snapshot.anchor_y = clamped_top;
+    snapshot.span = span;
+    snapshot.valid = true;
+    return snapshot;
+}
+
+void BlujayOverlayList::paint_highlight_pulse(QPainter& painter, QRect const& clip_rect, QPoint offset) const
+{
+    if (!is_pulsing() || m_pulse_first_row < 0 || m_pulse_first_row >= count())
+        return;
+
+    qreal const intensity = Motion::there_and_back(m_pulse_progress, 0.25);
+    if (intensity <= 0.005)
+        return;
+
+    auto const accent = m_colors.accent.isValid() ? m_colors.accent : palette().color(QPalette::Highlight);
+    int const gutter = m_pane == BlujayOverlayPane::Shelf ? LEFT_NUMBER_GUTTER_PX : DESK_LEFT_GUTTER_PX;
+    auto const* delegate = dynamic_cast<OverlayRowDelegate const*>(itemDelegate());
+    bool const is_compact = delegate && delegate->is_compact_mode();
+
+    int const last = min(m_pulse_last_row, count() - 1);
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setClipRect(clip_rect, Qt::IntersectClip);
+    painter.setBrush(blujay_with_alpha(accent, (m_colors.is_dark ? 0.26 : 0.18) * intensity));
+    painter.setPen(QPen(blujay_with_alpha(accent, 0.65 * intensity), 1.2));
+
+    for (int r = m_pulse_first_row; r <= last; ++r) {
+        auto* list_item = item(r);
+        if (!list_item || !(list_item->flags() & Qt::ItemIsSelectable))
+            continue;
+        auto rect = visualItemRect(list_item).translated(offset);
+        if (!rect.intersects(clip_rect))
+            continue;
+        int visual_depth = qMin(list_item->data(ROW_DEPTH_ROLE).toInt(), MAX_VISUAL_TREE_DEPTH);
+        qreal pill_left = rect.left() + gutter + visual_depth * TREE_INDENT_PX;
+        qreal pill_width = is_compact
+            ? min(40.0, max(28.0, static_cast<qreal>(rect.right()) - pill_left - 4.0))
+            : max(28.0, static_cast<qreal>(rect.right()) - pill_left - 4.0);
+        QRectF pill(pill_left + 0.6, rect.top() + 2.6, max(1.0, pill_width - 1.2), max(1.0, rect.height() - 5.2));
+        painter.drawRoundedRect(pill, 9.0, 9.0);
+    }
+    painter.restore();
+}
+
+void BlujayOverlayList::start_highlight_pulse(int first_row, int last_row)
+{
+    stop_highlight_pulse();
+    if (!isVisible() || first_row < 0 || first_row >= count())
+        return;
+
+    m_pulse_first_row = first_row;
+    m_pulse_last_row = clamp(last_row, first_row, count() - 1);
+    m_pulse_progress = 0.0;
+
+    if (!m_pulse_animation) {
+        m_pulse_animation = new QVariantAnimation(this);
+        m_pulse_animation->setStartValue(0.0);
+        m_pulse_animation->setEndValue(1.0);
+        m_pulse_animation->setEasingCurve(QEasingCurve::Linear);
+        connect(m_pulse_animation, &QVariantAnimation::valueChanged, this, [this](QVariant const& value) {
+            m_pulse_progress = value.toReal();
+            viewport()->update();
+        });
+        connect(m_pulse_animation, &QVariantAnimation::finished, this, [this] {
+            m_pulse_first_row = -1;
+            m_pulse_last_row = -1;
+            m_pulse_progress = 1.0;
+            viewport()->update();
+        });
+    }
+    m_pulse_animation->setDuration(SAVE_HIGHLIGHT_PULSE_MS);
+    m_pulse_animation->start();
+    viewport()->update();
+}
+
+void BlujayOverlayList::stop_highlight_pulse()
+{
+    if (m_pulse_animation && m_pulse_animation->state() == QAbstractAnimation::Running)
+        m_pulse_animation->stop();
+    bool was_pulsing = m_pulse_first_row >= 0;
+    m_pulse_first_row = -1;
+    m_pulse_last_row = -1;
+    m_pulse_progress = 1.0;
+    if (was_pulsing)
+        viewport()->update();
+}
+
+QPixmap BlujayOverlayList::capture_viewport_snapshot() const
+{
+    int const vp_w = viewport()->width();
+    int const vp_h = viewport()->height();
+    if (vp_w <= 0 || vp_h <= 0)
+        return {};
+
+    auto dpr = viewport()->devicePixelRatioF();
+    QPixmap pixmap(QSize(qRound(vp_w * dpr), qRound(vp_h * dpr)));
+    pixmap.setDevicePixelRatio(dpr);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QRect vp_rect(0, 0, vp_w, vp_h);
+    for (int r = 0; r < count(); ++r) {
+        if (!visualItemRect(item(r)).intersects(vp_rect))
+            continue;
+        paint_item_row(painter, r, {}, false);
+    }
+    return pixmap;
+}
+
+void BlujayOverlayList::update_delegate_chevron_for_animation()
+{
+    auto* delegate = dynamic_cast<OverlayRowDelegate*>(itemDelegate());
+    if (!delegate)
+        return;
+    if (m_animation_kind == AnimationKind::Expand && m_anim_parent_row >= 0)
+        delegate->set_animated_chevron(m_anim_parent_row, m_animation_progress);
+    else if (m_animation_kind == AnimationKind::Collapse && m_anim_parent_row >= 0)
+        delegate->set_animated_chevron(m_anim_parent_row, 1.0 - m_animation_progress);
+    else
+        delegate->clear_animated_chevron();
+}
+
+void BlujayOverlayList::start_list_animation(AnimationKind kind, int duration_ms)
+{
+    m_animation_kind = kind;
+    m_animation_progress = 0.0;
+    update_delegate_chevron_for_animation();
+
+    if (!m_animation) {
+        m_animation = new QVariantAnimation(this);
+        m_animation->setStartValue(0.0);
+        m_animation->setEndValue(1.0);
+        m_animation->setEasingCurve(Motion::enter_easing());
+        connect(m_animation, &QVariantAnimation::valueChanged, this, [this](QVariant const& value) {
+            m_animation_progress = value.toReal();
+            update_delegate_chevron_for_animation();
+            viewport()->update();
+        });
+        connect(m_animation, &QVariantAnimation::finished, this, [this] {
+            m_animation_kind = AnimationKind::None;
+            m_animation_progress = 1.0;
+            m_anim_parent_row = -1;
+            m_anim_last_child_row = -1;
+            m_anim_span = 0;
+            m_anim_full_span = 0;
+            m_anim_direction = 0;
+            m_anim_pixmap = {};
+            update_delegate_chevron_for_animation();
+            viewport()->update();
+        });
+    }
+    m_animation->setDuration(duration_ms);
+    m_animation->start();
+    viewport()->update();
+}
+
+void BlujayOverlayList::animate_expand(int parent_row)
+{
+    stop_animations();
+    if (!isVisible() || parent_row < 0 || parent_row >= count() || viewport()->height() <= 0)
+        return;
+
+    int last_child = last_descendant_row(parent_row);
+    int const anchor_y = visualItemRect(item(parent_row)).bottom() + 1;
+    int const vp_h = viewport()->height();
+    int const full_span = last_child > parent_row ? max(0, visualItemRect(item(last_child)).bottom() + 1 - anchor_y) : 0;
+    int const span = anchor_y < vp_h ? min(full_span, max(0, vp_h - max(0, anchor_y))) : 0;
+
+    m_anim_parent_row = parent_row;
+    m_anim_last_child_row = last_child;
+    m_anim_full_span = full_span;
+    m_anim_span = span;
+    m_anim_pixmap = {};
+    start_list_animation(AnimationKind::Expand, FOLDER_EXPAND_DURATION_MS);
+}
+
+void BlujayOverlayList::animate_collapse(int parent_row, SubtreeCollapseSnapshot snapshot)
+{
+    stop_animations();
+    if (!isVisible() || parent_row < 0 || parent_row >= count() || viewport()->height() <= 0)
+        return;
+
+    m_anim_parent_row = parent_row;
+    m_anim_last_child_row = parent_row;
+    m_anim_anchor_y = 0;
+    m_anim_span = snapshot.valid ? snapshot.span : 0;
+    m_anim_full_span = m_anim_span;
+    m_anim_pixmap = snapshot.valid ? AK::move(snapshot.children_pixmap) : QPixmap {};
+    start_list_animation(AnimationKind::Collapse, FOLDER_COLLAPSE_DURATION_MS);
+}
+
+void BlujayOverlayList::animate_rows_removed(RowRemovalSnapshot snapshot)
+{
+    stop_animations();
+    if (!isVisible() || !snapshot.valid || snapshot.span <= 0 || snapshot.rows_pixmap.isNull() || viewport()->height() <= 0)
+        return;
+
+    m_anim_parent_row = clamp(snapshot.first_row, 0, count());
+    m_anim_last_child_row = m_anim_parent_row;
+    m_anim_anchor_y = snapshot.anchor_y;
+    m_anim_span = snapshot.span;
+    m_anim_full_span = snapshot.span;
+    m_anim_pixmap = AK::move(snapshot.rows_pixmap);
+    start_list_animation(AnimationKind::RemoveRows, ROW_REMOVE_DURATION_MS);
+}
+
+void BlujayOverlayList::animate_rows_inserted(int first_row, int last_row, bool with_highlight_pulse)
+{
+    stop_animations();
+    if (!isVisible() || first_row < 0 || first_row >= count() || viewport()->height() <= 0)
+        return;
+
+    last_row = clamp(last_row, first_row, count() - 1);
+    int const anchor_y = visualItemRect(item(first_row)).top();
+    int const vp_h = viewport()->height();
+    int const full_span = max(0, visualItemRect(item(last_row)).bottom() + 1 - anchor_y);
+    int const span = anchor_y < vp_h ? min(full_span, max(0, vp_h - max(0, anchor_y))) : 0;
+    if (span <= 0) {
+        if (with_highlight_pulse)
+            start_highlight_pulse(first_row, last_row);
+        return;
+    }
+
+    m_anim_parent_row = first_row;
+    m_anim_last_child_row = last_row;
+    m_anim_anchor_y = anchor_y;
+    m_anim_full_span = full_span;
+    m_anim_span = span;
+    m_anim_pixmap = {};
+    start_list_animation(AnimationKind::InsertRows, ROW_INSERT_DURATION_MS);
+    if (with_highlight_pulse)
+        start_highlight_pulse(first_row, last_row);
+}
+
+void BlujayOverlayList::animate_horizontal_transition(int direction, QPixmap outgoing)
+{
+    stop_animations();
+    if (!isVisible() || direction == 0 || outgoing.isNull())
+        return;
+
+    m_anim_direction = direction > 0 ? 1 : -1;
+    m_anim_pixmap = AK::move(outgoing);
+    m_anim_parent_row = -1;
+    m_anim_last_child_row = -1;
+    m_anim_anchor_y = 0;
+    m_anim_span = 0;
+    m_anim_full_span = 0;
+    start_list_animation(AnimationKind::HorizontalSlide, SCOPE_STEP_DURATION_MS);
+}
+
+void BlujayOverlayList::stop_animations()
+{
+    stop_highlight_pulse();
+    if (m_animation && m_animation->state() == QAbstractAnimation::Running)
+        m_animation->stop();
+    bool was_animating = m_animation_kind != AnimationKind::None;
+    m_animation_kind = AnimationKind::None;
+    m_animation_progress = 1.0;
+    m_anim_parent_row = -1;
+    m_anim_last_child_row = -1;
+    m_anim_anchor_y = 0;
+    m_anim_span = 0;
+    m_anim_full_span = 0;
+    m_anim_direction = 0;
+    m_anim_pixmap = {};
+    update_delegate_chevron_for_animation();
+    if (was_animating)
+        viewport()->update();
+}
+
+bool BlujayOverlayList::is_animating() const
+{
+    return m_animation_kind != AnimationKind::None;
+}
+
+bool BlujayOverlayList::is_pulsing() const
+{
+    return m_pulse_first_row >= 0 && m_pulse_animation && m_pulse_animation->state() == QAbstractAnimation::Running;
 }
 
 void BlujayOverlayList::mousePressEvent(QMouseEvent* event)
@@ -2128,6 +2736,7 @@ void BlujayOverlayList::startDrag(Qt::DropActions)
 {
     if (!m_drag_drop_enabled)
         return;
+    stop_animations();
     auto* item = currentItem();
     if (!item || !(item->flags() & Qt::ItemIsSelectable))
         return;
@@ -2260,7 +2869,190 @@ void BlujayOverlayList::dropEvent(QDropEvent* event)
 
 void BlujayOverlayList::paintEvent(QPaintEvent* event)
 {
+    if (m_animation_kind != AnimationKind::None) {
+        QPainter painter(viewport());
+        painter.setRenderHint(QPainter::Antialiasing);
+        int const vp_w = viewport()->width();
+        int const vp_h = viewport()->height();
+        QRect const vp_rect(0, 0, vp_w, vp_h);
+        qreal const t = m_animation_progress;
+
+        if (m_animation_kind == AnimationKind::Expand) {
+            int const parent_row = clamp(m_anim_parent_row, 0, max(0, count() - 1));
+            int const last_child = clamp(m_anim_last_child_row, parent_row, max(0, count() - 1));
+            int const anchor_y = (parent_row < count()) ? (visualItemRect(item(parent_row)).bottom() + 1) : 0;
+            int const revealed_h = qRound(m_anim_span * t);
+            int const trailing_offset = revealed_h - m_anim_full_span;
+
+            for (int r = 0; r <= parent_row && r < count(); ++r) {
+                if (visualItemRect(item(r)).intersects(vp_rect))
+                    paint_item_row(painter, r, {}, false);
+            }
+
+            if (last_child > parent_row && revealed_h > 0) {
+                QRect const reveal_clip(0, anchor_y, vp_w, revealed_h);
+                painter.save();
+                painter.setClipRect(reveal_clip);
+                painter.setOpacity(min(1.0, t * 1.25));
+                int const drift_y = -qRound(FOLDER_REVEAL_DRIFT_PX * (1.0 - t));
+                for (int r = parent_row + 1; r <= last_child && r < count(); ++r) {
+                    if (visualItemRect(item(r)).translated(0, drift_y).intersects(reveal_clip))
+                        paint_item_row(painter, r, QPoint(0, drift_y), false);
+                }
+                painter.restore();
+            }
+
+            int const trailing_top = anchor_y + revealed_h;
+            if (trailing_top < vp_h) {
+                QRect const trailing_clip(0, trailing_top, vp_w, vp_h - trailing_top);
+                painter.save();
+                painter.setClipRect(trailing_clip);
+                for (int r = last_child + 1; r < count(); ++r) {
+                    if (visualItemRect(item(r)).translated(0, trailing_offset).intersects(trailing_clip))
+                        paint_item_row(painter, r, QPoint(0, trailing_offset), false);
+                }
+                painter.restore();
+            }
+            return;
+        }
+
+        if (m_animation_kind == AnimationKind::Collapse) {
+            int const parent_row = clamp(m_anim_parent_row, 0, max(0, count() - 1));
+            int const anchor_y = (parent_row < count()) ? (visualItemRect(item(parent_row)).bottom() + 1) : 0;
+            int const remaining_h = qRound(m_anim_span * (1.0 - t));
+
+            for (int r = 0; r <= parent_row && r < count(); ++r) {
+                if (visualItemRect(item(r)).intersects(vp_rect))
+                    paint_item_row(painter, r, {}, false);
+            }
+
+            if (remaining_h > 0 && !m_anim_pixmap.isNull()) {
+                painter.save();
+                painter.setClipRect(QRect(0, anchor_y, vp_w, remaining_h));
+                painter.setOpacity(max(0.0, 1.0 - t * 1.2));
+                int const drift_y = -qRound(FOLDER_REVEAL_DRIFT_PX * t);
+                painter.drawPixmap(QPoint(0, anchor_y + drift_y), m_anim_pixmap);
+                painter.restore();
+            }
+
+            int const trailing_top = anchor_y + remaining_h;
+            if (trailing_top < vp_h) {
+                QRect const trailing_clip(0, trailing_top, vp_w, vp_h - trailing_top);
+                painter.save();
+                painter.setClipRect(trailing_clip);
+                for (int r = parent_row + 1; r < count(); ++r) {
+                    if (visualItemRect(item(r)).translated(0, remaining_h).intersects(trailing_clip))
+                        paint_item_row(painter, r, QPoint(0, remaining_h), false);
+                }
+                painter.restore();
+            }
+            return;
+        }
+
+        if (m_animation_kind == AnimationKind::RemoveRows) {
+            int const first_trailing = clamp(m_anim_parent_row, 0, count());
+            int anchor_y = m_anim_anchor_y;
+            if (first_trailing < count())
+                anchor_y = visualItemRect(item(first_trailing)).top();
+            else if (count() > 0)
+                anchor_y = visualItemRect(item(count() - 1)).bottom() + 1;
+            int const remaining_h = qRound(m_anim_span * (1.0 - t));
+
+            for (int r = 0; r < first_trailing; ++r) {
+                if (visualItemRect(item(r)).intersects(vp_rect))
+                    paint_item_row(painter, r, {}, false);
+            }
+
+            if (remaining_h > 0 && !m_anim_pixmap.isNull()) {
+                painter.save();
+                painter.setClipRect(QRect(0, anchor_y, vp_w, remaining_h));
+                painter.setOpacity(max(0.0, 1.0 - t * 1.25));
+                int const drift_y = -qRound(6.0 * t);
+                painter.drawPixmap(QPoint(0, anchor_y + drift_y), m_anim_pixmap);
+                painter.restore();
+            }
+
+            int const trailing_top = anchor_y + remaining_h;
+            if (trailing_top < vp_h) {
+                QRect const trailing_clip(0, trailing_top, vp_w, vp_h - trailing_top);
+                painter.save();
+                painter.setClipRect(trailing_clip);
+                for (int r = first_trailing; r < count(); ++r) {
+                    if (visualItemRect(item(r)).translated(0, remaining_h).intersects(trailing_clip))
+                        paint_item_row(painter, r, QPoint(0, remaining_h), false);
+                }
+                painter.restore();
+            }
+            return;
+        }
+
+        if (m_animation_kind == AnimationKind::InsertRows) {
+            int const first_row = clamp(m_anim_parent_row, 0, max(0, count() - 1));
+            int const last_row = clamp(m_anim_last_child_row, first_row, max(0, count() - 1));
+            int const anchor_y = (first_row < count()) ? visualItemRect(item(first_row)).top() : 0;
+            int const revealed_h = qRound(m_anim_span * t);
+            int const trailing_offset = revealed_h - m_anim_full_span;
+
+            for (int r = 0; r < first_row; ++r) {
+                if (visualItemRect(item(r)).intersects(vp_rect))
+                    paint_item_row(painter, r, {}, false);
+            }
+
+            if (first_row < count() && revealed_h > 0) {
+                QRect const reveal_clip(0, anchor_y, vp_w, revealed_h);
+                painter.save();
+                painter.setClipRect(reveal_clip);
+                painter.setOpacity(min(1.0, t * 1.25));
+                int const drift_y = -qRound(FOLDER_REVEAL_DRIFT_PX * (1.0 - t));
+                for (int r = first_row; r <= last_row && r < count(); ++r) {
+                    if (visualItemRect(item(r)).translated(0, drift_y).intersects(reveal_clip))
+                        paint_item_row(painter, r, QPoint(0, drift_y), false);
+                }
+                painter.restore();
+                if (is_pulsing())
+                    paint_highlight_pulse(painter, reveal_clip, QPoint(0, drift_y));
+            }
+
+            int const trailing_top = anchor_y + revealed_h;
+            if (trailing_top < vp_h) {
+                QRect const trailing_clip(0, trailing_top, vp_w, vp_h - trailing_top);
+                painter.save();
+                painter.setClipRect(trailing_clip);
+                for (int r = last_row + 1; r < count(); ++r) {
+                    if (visualItemRect(item(r)).translated(0, trailing_offset).intersects(trailing_clip))
+                        paint_item_row(painter, r, QPoint(0, trailing_offset), false);
+                }
+                painter.restore();
+            }
+            return;
+        }
+
+        if (m_animation_kind == AnimationKind::HorizontalSlide) {
+            qreal const out_opacity = max(0.0, 1.0 - t * 1.45);
+            if (!m_anim_pixmap.isNull() && out_opacity > 0.001) {
+                painter.save();
+                painter.setOpacity(out_opacity);
+                painter.drawPixmap(QPointF(-m_anim_direction * SCOPE_LIST_SLIDE_PX * t, 0.0), m_anim_pixmap);
+                painter.restore();
+            }
+
+            int const in_dx = qRound(m_anim_direction * SCOPE_LIST_SLIDE_PX * (1.0 - t));
+            painter.save();
+            painter.setOpacity(t);
+            for (int r = 0; r < count(); ++r) {
+                if (visualItemRect(item(r)).intersects(vp_rect))
+                    paint_item_row(painter, r, QPoint(in_dx, 0), false);
+            }
+            painter.restore();
+            return;
+        }
+    }
+
     QListWidget::paintEvent(event);
+    if (is_pulsing()) {
+        QPainter pulse_painter(viewport());
+        paint_highlight_pulse(pulse_painter, viewport()->rect());
+    }
     if (!m_has_drop_target)
         return;
 
@@ -2308,6 +3100,23 @@ void BlujayOverlayList::paintEvent(QPaintEvent* event)
         painter.setBrush(accent);
         painter.drawEllipse(QPointF(left + 3.0, y), 3.5, 3.5);
     }
+}
+
+void BlujayOverlayList::resizeEvent(QResizeEvent* event)
+{
+    if (m_animation_kind != AnimationKind::None) {
+        bool const height_changed = event->size().height() != event->oldSize().height();
+        if (height_changed || m_animation_kind == AnimationKind::HorizontalSlide)
+            stop_animations();
+    }
+    QListWidget::resizeEvent(event);
+}
+
+void BlujayOverlayList::wheelEvent(QWheelEvent* event)
+{
+    if (m_animation_kind != AnimationKind::None)
+        stop_animations();
+    QListWidget::wheelEvent(event);
 }
 
 bool BlujayOverlayList::can_accept_mime(QMimeData const* mime) const

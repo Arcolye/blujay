@@ -861,6 +861,10 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
 
 void BlujayOverlay::rebuild_rows()
 {
+    ++m_rows_refresh_generation;
+    m_rows_refresh_is_pending = false;
+    m_desk_rows->stop_animations();
+    m_shelf_rows->stop_animations();
     m_desk_rows->clear_middle_press();
     m_shelf_rows->clear_middle_press();
 
@@ -964,7 +968,10 @@ void BlujayOverlay::schedule_rows_refresh()
     if (!isVisible() || m_rows_refresh_is_pending)
         return;
     m_rows_refresh_is_pending = true;
-    QTimer::singleShot(0, this, [this] {
+    auto generation = m_rows_refresh_generation;
+    QTimer::singleShot(0, this, [this, generation] {
+        if (generation != m_rows_refresh_generation)
+            return;
         m_rows_refresh_is_pending = false;
         if (isVisible())
             rebuild_rows_keeping_selection();

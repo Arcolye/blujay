@@ -1157,3 +1157,198 @@ TEST_CASE(unloaded_duplicate_tabs_keep_most_recent_and_preserve_stateful_or_dist
         EXPECT_EQ(removed[0], tab_ptr(47));
     }
 }
+
+TEST_CASE(overlay_list_and_header_animations_render_and_stop_cleanly)
+{
+    using Ladybird::BlujayOverlayColors;
+    using Ladybird::BlujayOverlayList;
+    using Ladybird::BlujayOverlayPane;
+    using Ladybird::BlujayOverlayRowKind;
+    using Ladybird::DESK_LEFT_GUTTER_PX;
+    using Ladybird::LEFT_NUMBER_GUTTER_PX;
+    using Ladybird::OverlayRowDelegate;
+    using Ladybird::PaneHeaderWidget;
+
+    BlujayOverlayColors colors;
+    colors.backdrop = QColor(24, 24, 30);
+    colors.text = QColor(235, 235, 240);
+    colors.muted_text = QColor(150, 150, 165);
+    colors.accent = QColor(90, 155, 255);
+    colors.selection = QColor(55, 95, 165);
+    colors.selection_text = QColor(255, 255, 255);
+    colors.hover = QColor(255, 255, 255, 24);
+    colors.guide = QColor(140, 140, 160);
+    colors.is_dark = true;
+
+    // 1. Folder expand/collapse animation captures subtree, survives width-only resize, paints mid-flight, and stops cleanly.
+    BlujayOverlayList shelf(BlujayOverlayPane::Shelf);
+    auto* delegate = new OverlayRowDelegate(LEFT_NUMBER_GUTTER_PX, &shelf);
+    delegate->set_colors(colors);
+    shelf.setItemDelegate(delegate);
+    shelf.set_colors(colors);
+    shelf.resize(320, 260);
+    shelf.show();
+
+    auto add_row = [&](QString const& title, BlujayOverlayRowKind kind, int depth, bool collapsed = false) {
+        auto* item = new QListWidgetItem(title, &shelf);
+        item->setData(Ladybird::ROW_KIND_ROLE, to_underlying(kind));
+        item->setData(Ladybird::ROW_TITLE_ROLE, title);
+        item->setData(Ladybird::ROW_DEPTH_ROLE, depth);
+        item->setData(Ladybird::ROW_IS_COLLAPSED_ROLE, collapsed);
+        return item;
+    };
+
+    add_row(QStringLiteral("Work"), BlujayOverlayRowKind::ShelfFolder, 0, false);
+    add_row(QStringLiteral("Docs"), BlujayOverlayRowKind::Bookmark, 1);
+    add_row(QStringLiteral("Issues"), BlujayOverlayRowKind::Bookmark, 1);
+    add_row(QStringLiteral("News"), BlujayOverlayRowKind::Bookmark, 0);
+    shelf.setCurrentRow(0);
+    shelf.doItemsLayout();
+
+    // Capture subtree before collapse and verify non-empty snapshot.
+    auto collapse_snapshot = shelf.capture_subtree_for_collapse(0);
+    EXPECT(collapse_snapshot.valid);
+    EXPECT(collapse_snapshot.span > 0);
+    EXPECT(!collapse_snapshot.children_pixmap.isNull());
+
+    // Remove children as a collapse rebuild would, then run collapse animation and paint mid-flight.
+    delete shelf.takeItem(2);
+    delete shelf.takeItem(1);
+    shelf.item(0)->setData(Ladybird::ROW_IS_COLLAPSED_ROLE, true);
+    shelf.doItemsLayout();
+
+    shelf.animate_collapse(0, AK::move(collapse_snapshot));
+    EXPECT(shelf.is_animating());
+
+    // Width-only resize (e.g. compact Shelf width animation) does not abort an active expand/collapse animation.
+    shelf.resize(280, 260);
+    EXPECT(shelf.is_animating());
+
+    // Painting mid-flight works without error, and height resize stops the animation cleanly.
+    QPixmap frame(shelf.size());
+    frame.fill(Qt::transparent);
+    shelf.render(&frame);
+    shelf.resize(280, 220);
+    EXPECT(!shelf.is_animating());
+
+    // Re-add children and test expand animation + compact progress rendering.
+    shelf.item(0)->setData(Ladybird::ROW_IS_COLLAPSED_ROLE, false);
+    auto* child1 = new QListWidgetItem(QStringLiteral("Docs"));
+    child1->setData(Ladybird::ROW_KIND_ROLE, to_underlying(BlujayOverlayRowKind::Bookmark));
+    child1->setData(Ladybird::ROW_TITLE_ROLE, QStringLiteral("Docs"));
+    child1->setData(Ladybird::ROW_DEPTH_ROLE, 1);
+    shelf.insertItem(1, child1);
+    shelf.doItemsLayout();
+
+    delegate->set_compact_progress(0.5);
+    shelf.animate_expand(0);
+    EXPECT(shelf.is_animating());
+    shelf.render(&frame);
+    shelf.stop_animations();
+    EXPECT(!shelf.is_animating());
+
+    // 2. Step-in / step-out horizontal transition on Desk list and Desk header.
+    BlujayOverlayList desk(BlujayOverlayPane::Desk);
+    auto* desk_delegate = new OverlayRowDelegate(DESK_LEFT_GUTTER_PX, &desk);
+    desk_delegate->set_colors(colors);
+    desk.setItemDelegate(desk_delegate);
+    desk.set_colors(colors);
+    desk.resize(400, 260);
+    desk.show();
+    auto* tab_item = new QListWidgetItem(QStringLiteral("Example"), &desk);
+    tab_item->setData(Ladybird::ROW_KIND_ROLE, to_underlying(BlujayOverlayRowKind::OpenTab));
+    tab_item->setData(Ladybird::ROW_TITLE_ROLE, QStringLiteral("Example"));
+    desk.doItemsLayout();
+
+    auto outgoing_list = desk.capture_viewport_snapshot();
+    EXPECT(!outgoing_list.isNull());
+    desk.animate_horizontal_transition(1, AK::move(outgoing_list));
+    EXPECT(desk.is_animating());
+    QPixmap desk_frame(desk.size());
+    desk_frame.fill(Qt::transparent);
+    desk.render(&desk_frame);
+    desk.stop_animations();
+    EXPECT(!desk.is_animating());
+
+    PaneHeaderWidget desk_header(QStringLiteral("Desk"), DESK_LEFT_GUTTER_PX);
+    desk_header.set_colors(colors);
+    desk_header.set_active(true);
+    desk_header.resize(400, 40);
+    desk_header.show();
+
+    auto outgoing_header = desk_header.capture_title_snapshot();
+    EXPECT(!outgoing_header.isNull());
+    desk_header.set_scope_path({ { .folder_id = 1, .title = QStringLiteral("Research") } });
+    desk_header.animate_title_transition(1, AK::move(outgoing_header));
+    QPixmap header_frame(desk_header.size());
+    header_frame.fill(Qt::transparent);
+    desk_header.render(&header_frame);
+    desk_header.stop_animations();
+
+    // 3. Shelf header smoothly renders intermediate compact progress values.
+    PaneHeaderWidget shelf_header(QStringLiteral("Shelf"), LEFT_NUMBER_GUTTER_PX);
+    shelf_header.set_colors(colors);
+    shelf_header.set_action(QStringLiteral("Folder"), QStringLiteral("New folder"));
+    shelf_header.set_collapse_toggle(true, false);
+    shelf_header.resize(200, 40);
+    shelf_header.show();
+    shelf_header.set_compact_progress(0.5);
+    QPixmap shelf_header_frame(shelf_header.size());
+    shelf_header_frame.fill(Qt::transparent);
+    shelf_header.render(&shelf_header_frame);
+
+    // 4. Row removal captures orphaned section headers, animates cleanly, and row insert + highlight pulse render cleanly.
+    BlujayOverlayList remove_list(BlujayOverlayPane::Desk);
+    auto* remove_delegate = new OverlayRowDelegate(DESK_LEFT_GUTTER_PX, &remove_list);
+    remove_delegate->set_colors(colors);
+    remove_list.setItemDelegate(remove_delegate);
+    remove_list.set_colors(colors);
+    remove_list.resize(360, 260);
+    remove_list.show();
+
+    auto* tab_today = new QListWidgetItem(QStringLiteral("Today Tab"), &remove_list);
+    tab_today->setData(Ladybird::ROW_KIND_ROLE, to_underlying(BlujayOverlayRowKind::OpenTab));
+    tab_today->setData(Ladybird::ROW_TITLE_ROLE, QStringLiteral("Today Tab"));
+    auto* header_yesterday = new QListWidgetItem(QStringLiteral("Yesterday"), &remove_list);
+    header_yesterday->setFlags(Qt::NoItemFlags);
+    header_yesterday->setData(Ladybird::ROW_IS_HEADER_ROLE, true);
+    auto* tab_yesterday = new QListWidgetItem(QStringLiteral("Old Tab"), &remove_list);
+    tab_yesterday->setData(Ladybird::ROW_KIND_ROLE, to_underlying(BlujayOverlayRowKind::OpenTab));
+    tab_yesterday->setData(Ladybird::ROW_TITLE_ROLE, QStringLiteral("Old Tab"));
+    remove_list.doItemsLayout();
+
+    // Removing the sole tab under "Yesterday" captures the orphaned header at index 1 along with row 2.
+    auto removal = remove_list.capture_rows_for_removal(2, 2);
+    EXPECT(removal.valid);
+    EXPECT_EQ(removal.first_row, 1);
+    EXPECT(removal.span > 42);
+    EXPECT(!removal.rows_pixmap.isNull());
+
+    delete remove_list.takeItem(2);
+    delete remove_list.takeItem(1);
+    remove_list.doItemsLayout();
+
+    remove_list.animate_rows_removed(AK::move(removal));
+    EXPECT(remove_list.is_animating());
+    QPixmap remove_frame(remove_list.size());
+    remove_frame.fill(Qt::transparent);
+    remove_list.render(&remove_frame);
+    remove_list.stop_animations();
+    EXPECT(!remove_list.is_animating());
+
+    // Inserting a saved Shelf row starts both insert reveal and accent highlight pulse.
+    auto* saved_item = new QListWidgetItem(QStringLiteral("Saved Bookmark"), &shelf);
+    saved_item->setData(Ladybird::ROW_KIND_ROLE, to_underlying(BlujayOverlayRowKind::Bookmark));
+    saved_item->setData(Ladybird::ROW_TITLE_ROLE, QStringLiteral("Saved Bookmark"));
+    saved_item->setData(Ladybird::ROW_DEPTH_ROLE, 0);
+    shelf.doItemsLayout();
+
+    int saved_row = shelf.count() - 1;
+    shelf.animate_rows_inserted(saved_row, saved_row, true);
+    EXPECT(shelf.is_animating());
+    EXPECT(shelf.is_pulsing());
+    shelf.render(&frame);
+    shelf.stop_animations();
+    EXPECT(!shelf.is_animating());
+    EXPECT(!shelf.is_pulsing());
+}

@@ -43,6 +43,7 @@ class QMouseEvent;
 #endif
 class QTimer;
 class QToolButton;
+class QVariantAnimation;
 
 namespace WebView {
 
@@ -385,8 +386,28 @@ private:
     void update_pane_headers();
     bool is_shelf_compact() const;
     int max_visible_shelf_depth() const;
-    void update_shelf_layout();
+    void update_shelf_layout(bool animate = true);
+    void stop_shelf_layout_animation();
+    void stop_overlay_animations();
     void toggle_shelf_collapsed();
+
+    int find_shelf_row_by_id(QString const& shelf_id) const;
+    int find_desk_folder_row(BlujayTabTree::DeskFolderId) const;
+    int find_desk_tab_row(Tab const*) const;
+
+    struct DeskScopeTransitionSnapshot {
+        QPixmap list_pixmap;
+        QPixmap header_pixmap;
+    };
+    DeskScopeTransitionSnapshot capture_desk_scope_transition();
+    void play_desk_scope_transition(int direction, DeskScopeTransitionSnapshot);
+    void animate_shelf_folder_toggle(String const& folder_id, bool expanding, Function<void()> mutate_and_rebuild);
+    void animate_desk_folder_toggle(BlujayTabTree::DeskFolderId folder_id, bool expanding, Function<void()> mutate_and_rebuild);
+    void animate_desk_tab_toggle(Tab* tab, bool expanding, Function<void()> mutate_and_rebuild);
+    void prepare_desk_row_removal(int first_row, int last_row);
+    void clear_pending_desk_removal();
+    void reveal_saved_shelf_item(String const& shelf_id, bool include_descendants);
+    void animate_inserted_list_rows(BlujayOverlayList* list, int first_row, int last_row, bool with_highlight_pulse = false);
 
     struct BestFilterMatch {
         int row { -1 };
@@ -627,8 +648,13 @@ private:
     bool m_selection_manually_moved_for_query { false };
     Optional<QPoint> m_last_hover_global_pos;
     bool m_rows_refresh_is_pending { false };
+    u64 m_rows_refresh_generation { 0 };
     bool m_tab_change_refresh_is_pending { false };
+    u64 m_tab_change_refresh_generation { 0 };
     bool m_deduplicate_tabs_is_pending { false };
+    bool m_is_closing_tab_batch { false };
+    Optional<BlujayOverlayList::RowRemovalSnapshot> m_pending_desk_removal_snapshot;
+    bool m_pending_desk_removal_ready { false };
     bool& m_tab_tree_persist_is_pending;
     QPointer<Tab> m_tab_under_overlay;
     // The tab whose address is being edited, when editing started from a highlighted Desk tab.
@@ -720,6 +746,16 @@ private:
     OverlayRowDelegate* m_shelf_delegate { nullptr };
     KeycapHintBar* m_hint { nullptr };
     BlujayNewTabTip* m_new_tab_tip { nullptr };
+
+    QVariantAnimation* m_shelf_layout_animation { nullptr };
+    bool m_shelf_layout_initialized { false };
+    bool m_shelf_target_compact { false };
+    int m_shelf_target_width { 0 };
+    int m_shelf_anim_start_width { 0 };
+    int m_shelf_anim_end_width { 0 };
+    qreal m_shelf_compact_progress { 0.0 };
+    qreal m_shelf_anim_start_compact { 0.0 };
+    qreal m_shelf_anim_end_compact { 0.0 };
 
     // The history and search suggestion matches for the typing, from Ladybird's autocomplete engine.
     OwnPtr<WebView::Autocomplete> m_autocomplete;

@@ -21,6 +21,7 @@
 #include <QImage>
 #include <QListWidget>
 #include <QPainterPath>
+#include <QPixmap>
 #include <QPoint>
 #include <QRect>
 #include <QString>
@@ -40,6 +41,9 @@ class QMimeData;
 class QMouseEvent;
 class QPaintEvent;
 class QPainter;
+class QResizeEvent;
+class QVariantAnimation;
+class QWheelEvent;
 
 namespace Ladybird {
 
@@ -229,8 +233,13 @@ public:
     void set_editing_scope(bool editing);
     void set_action(QString const& label, QString const& tooltip);
     void set_collapse_toggle(bool enabled, bool is_collapsed);
+    void set_compact_progress(qreal progress);
     void set_colors(BlujayOverlayColors const&);
     QRect scope_edit_rect() const;
+
+    QPixmap capture_title_snapshot() const;
+    void animate_title_transition(int direction, QPixmap outgoing);
+    void stop_animations();
 
 protected:
     virtual void mouseMoveEvent(QMouseEvent*) override;
@@ -238,6 +247,7 @@ protected:
     virtual void mousePressEvent(QMouseEvent*) override;
     virtual void contextMenuEvent(QContextMenuEvent*) override;
     virtual void paintEvent(QPaintEvent*) override;
+    virtual void resizeEvent(QResizeEvent*) override;
 
 private:
     enum class HitRegion : u8 {
@@ -276,6 +286,7 @@ private:
     QFont make_action_font() const;
     QFont make_pill_font() const;
     Layout compute_layout() const;
+    void paint_title_and_crumbs(QPainter&, Layout const&, qreal& out_accent_left, qreal& out_accent_right) const;
     HitRegion hit_test(QPoint const& pos, int& out_ancestor_index) const;
     void update_tooltip_for(HitRegion, int ancestor_index);
 
@@ -288,10 +299,16 @@ private:
     bool m_editing_scope { false };
     bool m_has_collapse_toggle { false };
     bool m_is_collapsed { false };
+    qreal m_compact_progress { 0.0 };
     BlujayTabTree::FolderMode m_scope_mode { BlujayTabTree::FolderMode::Default };
     HitRegion m_hovered_region { HitRegion::None };
     int m_hovered_ancestor_index { -1 };
     BlujayOverlayColors m_colors;
+
+    QVariantAnimation* m_title_animation { nullptr };
+    QPixmap m_outgoing_title;
+    int m_title_anim_direction { 0 };
+    qreal m_title_anim_progress { 1.0 };
 };
 
 // Custom-paints section headers, nested tree connectors, collapsible chevrons, live badges,
@@ -324,6 +341,14 @@ public:
     void set_show_hover_close(bool show) { m_show_hover_close = show; }
     void set_compact_mode(bool compact) { m_is_compact = compact; }
     bool is_compact_mode() const { return m_is_compact; }
+    void set_compact_progress(qreal progress) { m_compact_progress = clamp(progress, 0.0, 1.0); }
+    qreal compact_progress() const { return m_compact_progress; }
+    void set_animated_chevron(int row, qreal openness)
+    {
+        m_animated_chevron_row = row;
+        m_animated_chevron_openness = clamp(openness, 0.0, 1.0);
+    }
+    void clear_animated_chevron() { m_animated_chevron_row = -1; }
     void set_hovered_pos(QPoint pos) { m_hovered_pos = pos; }
     int left_gutter() const { return m_left_gutter; }
 
@@ -353,6 +378,9 @@ private:
     bool m_is_active_pane { true };
     bool m_is_filtering { false };
     bool m_is_compact { false };
+    qreal m_compact_progress { 0.0 };
+    int m_animated_chevron_row { -1 };
+    qreal m_animated_chevron_openness { 0.0 };
     bool m_show_hover_close { false };
     QPoint m_hovered_pos { -1, -1 };
     BlujayOverlayColors m_colors;
@@ -366,11 +394,38 @@ public:
 
     using DropZone = BlujayOverlayDropPlacement;
 
+    struct SubtreeCollapseSnapshot {
+        QPixmap children_pixmap;
+        int span { 0 };
+        bool valid { false };
+    };
+
+    struct RowRemovalSnapshot {
+        QPixmap rows_pixmap;
+        int first_row { -1 };
+        int anchor_y { 0 };
+        int span { 0 };
+        bool valid { false };
+    };
+
     explicit BlujayOverlayList(BlujayOverlayPane pane, QWidget* parent = nullptr);
 
     void set_colors(BlujayOverlayColors const&);
     void set_drag_drop_enabled(bool enabled);
     void clear_middle_press();
+
+    int last_descendant_row(int parent_row) const;
+    SubtreeCollapseSnapshot capture_subtree_for_collapse(int parent_row) const;
+    RowRemovalSnapshot capture_rows_for_removal(int first_row, int last_row) const;
+    QPixmap capture_viewport_snapshot() const;
+    void animate_expand(int parent_row);
+    void animate_collapse(int parent_row, SubtreeCollapseSnapshot);
+    void animate_rows_removed(RowRemovalSnapshot);
+    void animate_rows_inserted(int first_row, int last_row, bool with_highlight_pulse = false);
+    void animate_horizontal_transition(int direction, QPixmap outgoing);
+    void stop_animations();
+    bool is_animating() const;
+    bool is_pulsing() const;
 
     Function<void(QListWidgetItem&, QPoint)> on_item_clicked;
     Function<void(QListWidgetItem&)> on_item_middle_clicked;
@@ -393,8 +448,25 @@ protected:
     virtual void dragLeaveEvent(QDragLeaveEvent*) override;
     virtual void dropEvent(QDropEvent*) override;
     virtual void paintEvent(QPaintEvent*) override;
+    virtual void resizeEvent(QResizeEvent*) override;
+    virtual void wheelEvent(QWheelEvent*) override;
 
 private:
+    enum class AnimationKind : u8 {
+        None,
+        Expand,
+        Collapse,
+        RemoveRows,
+        InsertRows,
+        HorizontalSlide,
+    };
+
+    void paint_item_row(QPainter&, int row, QPoint offset = {}, bool allow_hover = false) const;
+    void paint_highlight_pulse(QPainter&, QRect const& clip_rect, QPoint offset = {}) const;
+    void start_list_animation(AnimationKind, int duration_ms);
+    void start_highlight_pulse(int first_row, int last_row);
+    void stop_highlight_pulse();
+    void update_delegate_chevron_for_animation();
     bool can_accept_mime(QMimeData const*) const;
     void update_drop_target(QPoint pos, QMimeData const*);
     void clear_drop_indicator();
@@ -408,6 +480,22 @@ private:
     bool m_has_drop_target { false };
     int m_drop_row { -1 };
     DropZone m_drop_zone { DropZone::Below };
+
+    QVariantAnimation* m_animation { nullptr };
+    AnimationKind m_animation_kind { AnimationKind::None };
+    qreal m_animation_progress { 1.0 };
+    int m_anim_parent_row { -1 };
+    int m_anim_last_child_row { -1 };
+    int m_anim_anchor_y { 0 };
+    int m_anim_span { 0 };
+    int m_anim_full_span { 0 };
+    int m_anim_direction { 0 };
+    QPixmap m_anim_pixmap;
+
+    QVariantAnimation* m_pulse_animation { nullptr };
+    int m_pulse_first_row { -1 };
+    int m_pulse_last_row { -1 };
+    qreal m_pulse_progress { 1.0 };
 };
 
 }

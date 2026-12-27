@@ -8,6 +8,7 @@
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/LexicalPath.h>
+#include <AK/QuickSort.h>
 #include <AK/Random.h>
 #include <AK/TemporaryChange.h>
 #include <AK/TypeCasts.h>
@@ -45,6 +46,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QCursor>
+#include <QDateTime>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -71,6 +73,16 @@ static ByteString tab_tree_persistence_path()
     if (data_directory.is_empty())
         return {};
     return LexicalPath::join(data_directory, "BlujayTabTree.json"sv).string();
+}
+
+// Kept apart from the tab tree, as this is written on every tab switch. After a crash, the tree on disk still has to
+// be intact when the user accepts the offer to restore the tabs it describes.
+static ByteString last_used_persistence_path()
+{
+    auto const& data_directory = Application::the().data_directory();
+    if (data_directory.is_empty())
+        return {};
+    return LexicalPath::join(data_directory, "BlujayLastUsed.json"sv).string();
 }
 
 static ByteString shelf_state_persistence_path()
@@ -1626,6 +1638,14 @@ bool BlujayOverlay::commit_switcher()
 
 void BlujayOverlay::note_tab_activated(Tab* tab)
 {
+    auto now = UnixDateTime::now();
+    // The tab being left was in use until now, which may be long after it was activated.
+    if (!m_activation_history.is_empty() && m_activation_history.first())
+        m_activation_history.first()->set_last_used(now);
+    if (tab)
+        tab->set_last_used(now);
+    schedule_persist_last_used();
+
     m_recent_tabs.remove_all_matching([&](auto const& recent) { return !recent || recent == tab; });
     m_activation_history.remove_all_matching([&](auto const& recent) { return !recent || recent == tab; });
     if (tab) {
@@ -1658,18 +1678,148 @@ Tab* BlujayOverlay::preferred_tab_after_closing(Tab const& closing_tab) const
 
 Vector<Tab*> BlujayOverlay::tabs_by_recency()
 {
-    Vector<Tab*> tabs;
+    Vector<Tab*> recent_tabs;
     for (auto const& recent : m_recent_tabs) {
         if (recent && is_live_desk_tab(recent))
-            tabs.append(recent);
+            recent_tabs.append(recent);
     }
+
+    // Tabs that weren't activated since launch, such as restored ones, go in by when they were last used. Those with no
+    // known time stay last, in window order.
+    struct OtherTab {
+        Tab* tab { nullptr };
+        Optional<UnixDateTime> last_used;
+        size_t original_index { 0 };
+    };
+    Vector<OtherTab> other_tabs;
     for (auto* window : desk_windows()) {
         for (int i = 0; i < window->tab_count(); ++i) {
-            if (auto* tab = window->tab_at(i); tab && !tabs.contains_slow(tab))
-                tabs.append(tab);
+            if (auto* tab = window->tab_at(i); tab && !recent_tabs.contains_slow(tab))
+                other_tabs.append({ tab, tab->last_used(), other_tabs.size() });
         }
     }
+    quick_sort(other_tabs, [](OtherTab const& a, OtherTab const& b) {
+        if (a.last_used != b.last_used)
+            return a.last_used.has_value() && (!b.last_used.has_value() || *a.last_used > *b.last_used);
+        return a.original_index < b.original_index;
+    });
+
+    Vector<Tab*> tabs;
+    tabs.ensure_capacity(recent_tabs.size() + other_tabs.size());
+    size_t next_other = 0;
+    for (auto* recent : recent_tabs) {
+        auto recent_last_used = effective_last_used(*recent);
+        while (next_other < other_tabs.size() && recent_last_used.has_value()
+            && other_tabs[next_other].last_used.has_value() && *other_tabs[next_other].last_used > *recent_last_used) {
+            tabs.append(other_tabs[next_other++].tab);
+        }
+        tabs.append(recent);
+    }
+    for (; next_other < other_tabs.size(); ++next_other)
+        tabs.append(other_tabs[next_other].tab);
     return tabs;
+}
+
+Optional<UnixDateTime> BlujayOverlay::effective_last_used(Tab const& tab) const
+{
+    // A tab on screen is in use right now, however long ago it was activated.
+    if (auto* window = tab.browser_window(); window && window->current_tab() == &tab)
+        return UnixDateTime::now();
+    return tab.last_used();
+}
+
+BlujayOverlay::DeskAge BlujayOverlay::desk_age_for(Optional<UnixDateTime> last_used, QDate today)
+{
+    if (!last_used.has_value())
+        return DeskAge::Earlier;
+    auto days = QDateTime::fromSecsSinceEpoch(last_used->seconds_since_epoch()).date().daysTo(today);
+    if (days <= 0)
+        return DeskAge::Today;
+    if (days == 1)
+        return DeskAge::Yesterday;
+    if (days < 7)
+        return DeskAge::PastWeek;
+    if (days < 30)
+        return DeskAge::PastMonth;
+    return DeskAge::Earlier;
+}
+
+void BlujayOverlay::load_last_used()
+{
+    if (m_shared.last_used_is_loaded)
+        return;
+    m_shared.last_used_is_loaded = true;
+    auto path = last_used_persistence_path();
+    if (path.is_empty())
+        return;
+    auto json = WebView::read_json_file(path);
+    if (json.is_error() || json.value().get_integer<i64>("version"sv) != 1)
+        return;
+    if (auto last_used = json.value().get_object("last_used"sv); last_used.has_value()) {
+        last_used->for_each_member([&](String const& key, JsonValue const& value) {
+            auto id = key.to_number<i64>();
+            auto seconds = value.get_integer<i64>();
+            if (id.has_value() && seconds.has_value())
+                m_shared.saved_last_used.set(*id, *seconds);
+        });
+    }
+}
+
+void BlujayOverlay::schedule_persist_last_used()
+{
+    if (!shares_desk() || m_window.is_private() == WebView::IsPrivate::Yes || !m_window.session().is_persistent())
+        return;
+    if (m_shared.last_used_persist_is_pending)
+        return;
+    m_shared.last_used_persist_is_pending = true;
+    static constexpr int PERSIST_DELAY_MS = 1000;
+    // NB: The application is the context, as this window may close before the timer fires.
+    QTimer::singleShot(PERSIST_DELAY_MS, qApp, [weak_this = QPointer<BlujayOverlay> { this }] {
+        shared_desk_state().last_used_persist_is_pending = false;
+        if (weak_this)
+            weak_this->persist_last_used();
+        else if (auto* window = Application::the().active_window_if_any(); window && window->blujay_overlay())
+            window->blujay_overlay()->schedule_persist_last_used();
+    });
+}
+
+void BlujayOverlay::persist_last_used()
+{
+    auto path = last_used_persistence_path();
+    if (path.is_empty())
+        return;
+    load_last_used();
+
+    HashTable<i64> live_ids;
+    for (auto* window : desk_windows()) {
+        for (int i = 0; i < window->tab_count(); ++i) {
+            auto* tab = window->tab_at(i);
+            if (!tab || tab->is_private() == WebView::IsPrivate::Yes)
+                continue;
+            auto id = tab->session_tab_id();
+            if (!id.has_value())
+                continue;
+            live_ids.set(*id);
+            if (auto last_used = effective_last_used(*tab); last_used.has_value())
+                m_shared.saved_last_used.set(*id, last_used->seconds_since_epoch());
+        }
+    }
+
+    // Closed tabs keep their time for a while, as they can come back from an undo or a crash recovery.
+    static constexpr i64 CLOSED_TAB_RETENTION_SECONDS = 30 * 24 * 60 * 60;
+    auto oldest_to_keep = UnixDateTime::now().seconds_since_epoch() - CLOSED_TAB_RETENTION_SECONDS;
+    m_shared.saved_last_used.remove_all_matching([&](i64 id, i64 seconds) {
+        return !live_ids.contains(id) && seconds < oldest_to_keep;
+    });
+
+    JsonObject last_used;
+    for (auto const& [id, seconds] : m_shared.saved_last_used)
+        last_used.set(String::number(id), seconds);
+    JsonObject root;
+    root.set("version"sv, 1);
+    root.set("last_used"sv, AK::move(last_used));
+    if (auto result = WebView::write_json_file(path, root); result.is_error())
+        dbgln("Unable to persist when Blujay tabs were last used: {}", result.error());
 }
 
 Vector<void*> BlujayOverlay::tabs_by_recency_raw()
@@ -1869,6 +2019,7 @@ void BlujayOverlay::did_open_background_tab(Tab& tab, Tab* source_tab)
 {
     m_recent_tabs.remove_all_matching([&](auto const& recent) { return !recent || recent == &tab; });
     m_recent_tabs.insert(min(static_cast<size_t>(1), m_recent_tabs.size()), QPointer<Tab> { &tab });
+    schedule_persist_last_used();
     Optional<QPoint> anchor;
     if (source_tab && source_tab == m_window.current_tab() && source_tab->is_loaded())
         anchor = source_tab->view().recent_click_position();
@@ -2030,21 +2181,15 @@ void BlujayOverlay::did_close_tab(Tab& tab)
             if (was_active) {
                 undo_entry.recency_index = 0;
             } else {
+                // NB: The tab already left its window, so it isn't among these.
                 size_t rank = 0;
-                bool found = false;
-                for (auto const& recent : m_recent_tabs) {
-                    if (!recent)
+                for (auto* other : tabs_by_recency()) {
+                    auto other_last_used = effective_last_used(*other);
+                    if (other == &tab || !other_last_used.has_value() || (tab.last_used().has_value() && *other_last_used < *tab.last_used()))
                         continue;
-                    if (recent == &tab) {
-                        undo_entry.recency_index = rank;
-                        found = true;
-                        break;
-                    }
-                    if (is_live_desk_tab(recent))
-                        ++rank;
+                    ++rank;
                 }
-                if (!found)
-                    undo_entry.recency_index = rank;
+                undo_entry.recency_index = rank;
             }
 
             undo_entry.tabs.append({
@@ -2057,6 +2202,7 @@ void BlujayOverlay::did_close_tab(Tab& tab)
                 .parent_snapshot_index = {},
                 .folder_snapshot_index = undo_entry.folders.is_empty() ? Optional<size_t> {} : Optional<size_t> { undo_entry.folders.size() - 1 },
                 .session_key = tab.session_key(),
+                .last_used = tab.last_used(),
             });
             push_undo_entry(AK::move(undo_entry));
             if (isVisible())
@@ -2106,6 +2252,7 @@ void BlujayOverlay::did_replace_tab(Tab& old_tab, Tab& new_tab)
 {
     m_backdrop.forget_tab(&old_tab);
     m_tab_tree.replace(&old_tab, &new_tab);
+    new_tab.set_last_used(old_tab.last_used());
     for (auto& recent : m_recent_tabs) {
         if (recent == &old_tab)
             recent = &new_tab;
@@ -2154,7 +2301,7 @@ void BlujayOverlay::did_replace_tab(Tab& old_tab, Tab& new_tab)
                 if (renamed.tab == &old_tab)
                     renamed.tab = &new_tab;
             },
-            [](auto&) {});
+            [](auto&) { });
     }
     if (isVisible())
         schedule_rows_refresh();
@@ -2174,6 +2321,15 @@ void BlujayOverlay::restore_tab_tree()
 
     if (m_window.is_private() == WebView::IsPrivate::Yes || !m_window.session().is_persistent())
         return;
+
+    load_last_used();
+    for (int i = 0; i < m_window.tab_count(); ++i) {
+        auto* tab = m_window.tab_at(i);
+        if (!tab || tab == m_window.current_tab() || !tab->session_tab_id().has_value())
+            continue;
+        if (auto seconds = m_shared.saved_last_used.get(*tab->session_tab_id()); seconds.has_value())
+            tab->set_last_used(UnixDateTime::from_seconds_since_epoch(*seconds));
+    }
 
     auto path = tab_tree_persistence_path();
     if (path.is_empty())
@@ -2793,6 +2949,25 @@ void BlujayOverlay::select_row(BlujayOverlayList* list, int row)
     }
 }
 
+void BlujayOverlay::select_nearest_row(BlujayOverlayList* list, int row)
+{
+    if (!list || row < 0 || list->count() == 0)
+        return;
+    row = qMin(row, list->count() - 1);
+    for (int i = row; i < list->count(); ++i) {
+        if (list->item(i)->flags() & Qt::ItemIsSelectable) {
+            select_row(list, i);
+            return;
+        }
+    }
+    for (int i = row - 1; i >= 0; --i) {
+        if (list->item(i)->flags() & Qt::ItemIsSelectable) {
+            select_row(list, i);
+            return;
+        }
+    }
+}
+
 void BlujayOverlay::select_row(int row)
 {
     select_row(active_list(), row);
@@ -2854,9 +3029,18 @@ void BlujayOverlay::sync_location_to_selection()
     sync_backdrop_to_selection();
     if (m_is_editing || m_mode != Mode::CurrentTab)
         return;
-    auto preview = active_list()->currentItem() ? selected_row_url() : address_of(m_tab_under_overlay);
-    if (preview.isEmpty() && m_active_pane == Pane::Desk)
-        preview = address_of(m_tab_under_overlay);
+    auto* item = active_list()->currentItem();
+    auto kind = item ? static_cast<RowKind>(item->data(ROW_KIND_ROLE).toInt()) : RowKind::Go;
+    bool is_folder = item && (kind == RowKind::DeskFolder || kind == RowKind::ShelfFolder);
+    auto preview = item ? selected_row_url() : address_of(m_tab_under_overlay);
+    if (is_folder) {
+        // A folder has no address, so its name shows as the placeholder rather than as text that could be taken for one.
+        m_location->setPlaceholderText(item->data(ROW_TITLE_ROLE).toString());
+    } else {
+        update_location_placeholder();
+        if (preview.isEmpty() && m_active_pane == Pane::Desk)
+            preview = address_of(m_tab_under_overlay);
+    }
     m_filled_address = preview;
     if (m_location->text() != m_filled_address) {
         m_location->setText(m_filled_address);
@@ -5414,10 +5598,10 @@ void BlujayOverlay::refresh_after_tab_change()
     auto desk_row = m_desk_rows->currentRow();
     auto shelf_row = m_shelf_rows->currentRow();
     rebuild_rows();
-    select_row(m_desk_rows, qMin(desk_row, m_desk_rows->count() - 1));
+    select_nearest_row(m_desk_rows, desk_row);
     if (!m_desk_rows->currentItem() && m_active_pane == Pane::Desk)
         move_selection(-1);
-    select_row(m_shelf_rows, qMin(shelf_row, m_shelf_rows->count() - 1));
+    select_nearest_row(m_shelf_rows, shelf_row);
     reclaim_focus();
 }
 

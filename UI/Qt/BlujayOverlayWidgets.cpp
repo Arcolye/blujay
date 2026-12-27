@@ -1434,6 +1434,68 @@ QSize OverlayRowDelegate::sizeHint(QStyleOptionViewItem const&, QModelIndex cons
     return { 0, 42 };
 }
 
+bool blujay_icon_needs_contrast(QImage const& icon, QColor const& background)
+{
+    if (icon.isNull() || !background.isValid())
+        return false;
+    // A coarse sample is enough to tell, and keeps this cheap for large favicons.
+    auto sample = icon.scaled(16, 16, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_ARGB32);
+    qreal total = 0;
+    qreal visible = 0;
+    for (int y = 0; y < sample.height(); ++y) {
+        for (int x = 0; x < sample.width(); ++x) {
+            auto pixel = QColor::fromRgba(sample.pixel(x, y));
+            total += pixel.alphaF();
+            pixel.setAlpha(255);
+            if (blujay_contrast_ratio(pixel, background) >= 1.7)
+                visible += qAlpha(sample.pixel(x, y)) / 255.0;
+        }
+    }
+    // An icon with a small bright mark on a dark square, such as X's, is still easy to recognize.
+    constexpr qreal MIN_VISIBLE_SHARE = 0.08;
+    return total > 0 && visible / total < MIN_VISIBLE_SHARE;
+}
+
+bool OverlayRowDelegate::icon_needs_contrast(QIcon const& icon) const
+{
+    if (auto cached = m_icon_contrast_cache.constFind(icon.cacheKey()); cached != m_icon_contrast_cache.constEnd())
+        return *cached;
+    constexpr int MAX_CACHED_ICONS = 1024;
+    if (m_icon_contrast_cache.size() >= MAX_CACHED_ICONS)
+        m_icon_contrast_cache.clear();
+    bool needs_contrast = blujay_icon_needs_contrast(icon.pixmap(QSize(24, 24)).toImage(), m_colors.backdrop);
+    m_icon_contrast_cache.insert(icon.cacheKey(), needs_contrast);
+    return needs_contrast;
+}
+
+void OverlayRowDelegate::draw_favicon_badge(QPainter& painter, QRectF const& badge_rect, qreal radius, QIcon const& icon, QColor badge_color, bool on_selection) const
+{
+    auto icon_rect = badge_rect;
+    if (!on_selection && icon_needs_contrast(icon)) {
+        badge_color = blujay_with_alpha(m_colors.text, 0.92);
+        auto inset = badge_rect.width() / 8.0;
+        icon_rect.adjust(inset, inset, -inset, -inset);
+    }
+
+    painter.save();
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(badge_color);
+    painter.drawRoundedRect(badge_rect, radius, radius);
+
+    auto dpr = painter.device() ? painter.device()->devicePixelRatioF() : 1.0;
+    auto pixmap = icon.pixmap(QSize(qRound(badge_rect.width()), qRound(badge_rect.height())), dpr, QIcon::Normal);
+    if (!pixmap.isNull()) {
+        QPainterPath clip;
+        clip.addRoundedRect(badge_rect, radius, radius);
+        painter.setClipPath(clip);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        auto fitted = QSizeF(pixmap.size()).scaled(icon_rect.size(), Qt::KeepAspectRatio);
+        QRectF target(QPointF(icon_rect.center().x() - fitted.width() / 2.0, icon_rect.center().y() - fitted.height() / 2.0), fitted);
+        painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()));
+    }
+    painter.restore();
+}
+
 void OverlayRowDelegate::paint(QPainter* painter, QStyleOptionViewItem const& option, QModelIndex const& index) const
 {
     painter->save();
@@ -1526,7 +1588,6 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     bool const is_live_on_desk = index.data(ROW_IS_LIVE_ON_DESK_ROLE).toBool();
     bool const is_in_other_window = index.data(ROW_IN_OTHER_WINDOW_ROLE).toBool();
     auto const session_mode = static_cast<BlujayTabTree::FolderMode>(index.data(ROW_SESSION_MODE_ROLE).toInt());
-    int const descendant_count = index.data(ROW_DESCENDANT_COUNT_ROLE).toInt();
     int const audio_state = index.data(ROW_AUDIO_ROLE).toInt();
     int const shortcut_number = index.data(ROW_NUMBER_ROLE).toInt();
     bool const is_active_number_folder = index.data(ROW_IS_ACTIVE_NUMBER_FOLDER_ROLE).toBool();
@@ -1609,11 +1670,6 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         painter.setPen(QPen(blujay_with_alpha(m_colors.accent, 0.48), 1.0));
         painter.setBrush(blujay_with_alpha(m_colors.accent, m_colors.is_dark ? 0.13 : 0.10));
         painter.drawRoundedRect(pill.adjusted(0.5, 0.5, -0.5, -0.5), pill_radius, pill_radius);
-    } else if ((row_kind == BlujayOverlayRowKind::OpenTab && is_collapsed && descendant_count > 0) || row_kind == BlujayOverlayRowKind::DeskFolder) {
-        // Subtle folder card tint for Desk folders and collapsed parent tabs.
-        painter.setPen(QPen(blujay_with_alpha(m_colors.guide, row_kind == BlujayOverlayRowKind::DeskFolder ? 0.28 : 0.22), 1.0));
-        painter.setBrush(blujay_with_alpha(m_colors.text, m_colors.is_dark ? 0.04 : 0.032));
-        painter.drawRoundedRect(pill, pill_radius, pill_radius);
     }
 
     // Crisp vertical accent bar flush inside the left edge for displayed pages:
@@ -1655,37 +1711,17 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     auto badge_bg = has_solid_selection
         ? blujay_with_alpha(m_colors.selection_text, 0.16)
         : (is_folder_row
-                ? blujay_with_alpha(m_colors.accent, m_colors.is_dark ? (is_selected ? 0.22 : 0.14) : (is_selected ? 0.16 : 0.11))
-                : blujay_with_alpha(m_colors.text, m_colors.is_dark ? (is_selected ? 0.10 : 0.07) : (is_selected ? 0.06 : 0.05)));
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(badge_bg);
-    painter.drawRoundedRect(badge_rect, badge_radius, badge_radius);
+                  ? blujay_with_alpha(m_colors.accent, m_colors.is_dark ? (is_selected ? 0.22 : 0.14) : (is_selected ? 0.16 : 0.11))
+                  : blujay_with_alpha(m_colors.text, m_colors.is_dark ? (is_selected ? 0.10 : 0.07) : (is_selected ? 0.06 : 0.05)));
 
     painter.save();
     auto icon = index.data(Qt::DecorationRole).value<QIcon>();
     if (!icon.isNull() && !is_folder_row) {
-        QPainterPath badge_clip;
-        badge_clip.addRoundedRect(badge_rect, badge_radius, badge_radius);
-        painter.setClipPath(badge_clip);
-        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-        auto dpr = painter.device() ? painter.device()->devicePixelRatioF() : 1.0;
-        auto pixmap = icon.pixmap(QSize(qRound(badge_size), qRound(badge_size)), dpr, QIcon::Normal);
-        if (!pixmap.isNull()) {
-            auto target = badge_rect;
-            auto pw = static_cast<qreal>(pixmap.width());
-            auto ph = static_cast<qreal>(pixmap.height());
-            if (pw > 0.0 && ph > 0.0 && std::abs(pw - ph) > 0.5) {
-                auto scale = min(badge_rect.width() / pw, badge_rect.height() / ph);
-                QSizeF fitted(pw * scale, ph * scale);
-                target = QRectF(
-                    badge_rect.center().x() - fitted.width() / 2.0,
-                    badge_rect.center().y() - fitted.height() / 2.0,
-                    fitted.width(),
-                    fitted.height());
-            }
-            painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()));
-        }
+        draw_favicon_badge(painter, badge_rect, badge_radius, icon, badge_bg, has_solid_selection);
     } else {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(badge_bg);
+        painter.drawRoundedRect(badge_rect, badge_radius, badge_radius);
         bool is_verbatim_search = index.data(ROW_IS_VERBATIM_SEARCH_ROLE).toBool();
         auto glyph_color = has_solid_selection
             ? m_colors.selection_text
@@ -1776,18 +1812,8 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         draw_pill(is_private ? QStringLiteral("Private") : QStringLiteral("Isolated"), pill_bg, pill_fg, pill_border, 0.0, 9.5);
     };
 
-    // Shelf / Desk folder count pill (and Private / Isolated mode indicator pill).
-    if (is_folder_row) {
-        auto bg = has_solid_selection
-            ? blujay_with_alpha(m_colors.selection_text, 0.18)
-            : (row_kind == BlujayOverlayRowKind::DeskFolder && is_collapsed ? blujay_with_alpha(m_colors.accent, 0.15) : blujay_with_alpha(m_colors.text, is_selected ? 0.10 : 0.07));
-        auto fg = has_solid_selection ? m_colors.selection_text : (row_kind == BlujayOverlayRowKind::DeskFolder && is_collapsed ? m_colors.accent : secondary_color);
-        draw_pill(QString::number(descendant_count), bg, fg, Qt::transparent, 20.0, 9.5);
-        draw_session_mode_pill();
-    }
-
-    // Standalone Private / Isolated Desk tab or Shelf bookmark pill.
-    if ((row_kind == BlujayOverlayRowKind::OpenTab || row_kind == BlujayOverlayRowKind::Bookmark) && session_mode != BlujayTabTree::FolderMode::Default)
+    // Private / Isolated pill of a folder, standalone Desk tab, or Shelf bookmark.
+    if (is_folder_row || row_kind == BlujayOverlayRowKind::OpenTab || row_kind == BlujayOverlayRowKind::Bookmark)
         draw_session_mode_pill();
 
     // Subtle live accent dot on Shelf items that are already active on the Desk.
@@ -1800,14 +1826,25 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         right_edge -= dot_r * 2.0 + 8.0;
     }
 
-    // Descendant count pill when a Desk parent tab has nested children.
-    if (row_kind == BlujayOverlayRowKind::OpenTab && descendant_count > 0) {
-        auto label = is_collapsed ? QStringLiteral("+%1").arg(descendant_count) : QString::number(descendant_count);
-        auto bg = has_solid_selection
-            ? blujay_with_alpha(m_colors.selection_text, 0.18)
-            : (is_collapsed ? blujay_with_alpha(m_colors.accent, 0.16) : blujay_with_alpha(m_colors.text, is_selected ? 0.10 : 0.07));
-        auto fg = has_solid_selection ? m_colors.selection_text : (is_collapsed ? m_colors.accent : secondary_color);
-        draw_pill(label, bg, fg, Qt::transparent, 20.0, 9.5);
+    // Favicons of what a collapsed folder or parent tab holds, so that it can be recognized without opening it.
+    if (auto content_icons = index.data(ROW_CONTENT_ICONS_ROLE).value<QList<QIcon>>(); !content_icons.isEmpty()) {
+        constexpr qreal icon_size = 18.0;
+        constexpr qreal icon_gap = 5.0;
+        constexpr qreal icon_radius = 5.0;
+        // Never take more than about a third of the row, so that the title stays readable in a narrow pane.
+        auto fitting = static_cast<int>(pill.width() * 0.34 / (icon_size + icon_gap));
+        auto count = min(static_cast<int>(content_icons.size()), clamp(fitting, 1, MAX_CONTENT_ICONS));
+        qreal x = right_edge - count * icon_size - (count - 1) * icon_gap;
+        right_edge = x - 8.0;
+        auto icon_bg = has_solid_selection ? blujay_with_alpha(m_colors.selection_text, 0.16) : blujay_with_alpha(m_colors.text, m_colors.is_dark ? 0.07 : 0.05);
+        for (int i = 0; i < count; ++i) {
+            QRectF rect(x, header_center_y - icon_size / 2.0, icon_size, icon_size);
+            if (content_icons[i].isNull())
+                draw_fallback_row_icon(painter, rect, BlujayOverlayRowKind::OpenTab, false, secondary_color);
+            else
+                draw_favicon_badge(painter, rect, icon_radius, content_icons[i], icon_bg, has_solid_selection);
+            x += icon_size + icon_gap;
+        }
     }
 
     // Audio / Mic live badges on the Desk.
@@ -2172,6 +2209,17 @@ void BlujayOverlayList::update_drop_target(QPoint pos, QMimeData const*)
 {
     m_has_drop_target = true;
     auto* target = itemAt(pos);
+    if (target && target->data(ROW_IS_HEADER_ROLE).toBool()) {
+        // A section divider is only a gap between rows, so what's dropped on it goes next to the closest row.
+        auto header_row = row(target);
+        bool has_row_above = header_row > 0;
+        if (auto* neighbor = item(has_row_above ? header_row - 1 : header_row + 1); neighbor && (neighbor->flags() & Qt::ItemIsSelectable)) {
+            m_drop_row = row(neighbor);
+            m_drop_zone = has_row_above ? DropZone::Below : DropZone::Above;
+            viewport()->update();
+            return;
+        }
+    }
     if (!target || !(target->flags() & Qt::ItemIsSelectable)) {
         m_drop_row = -1;
         m_drop_zone = DropZone::Below;

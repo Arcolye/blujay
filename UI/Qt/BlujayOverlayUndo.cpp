@@ -230,7 +230,7 @@ void BlujayOverlay::remap_undo_stack_folder_ids(HashMap<BlujayTabTree::DeskFolde
                 if (auto mapped = remapped_folder_ids.get(older_rename.folder_id); mapped.has_value())
                     older_rename.folder_id = *mapped;
             },
-            [](auto&) {});
+            [](auto&) { });
     }
 }
 
@@ -340,6 +340,7 @@ void BlujayOverlay::close_desk_folder(BlujayTabTree::DeskFolderId folder_id)
             .parent_snapshot_index = parent_snapshot_index,
             .folder_snapshot_index = entry.folder_snap_idx,
             .session_key = tab->session_key(),
+            .last_used = tab->last_used(),
         });
     }
 
@@ -503,6 +504,7 @@ void BlujayOverlay::close_tab_branch(Tab* root)
                 ? Optional<size_t> { undo_entry.folders.size() - 1 }
                 : Optional<size_t> {},
             .session_key = tab->session_key(),
+            .last_used = tab->last_used(),
         });
     }
 
@@ -545,6 +547,7 @@ void BlujayOverlay::undo()
                     auto& tab = m_window.create_new_tab(Web::HTML::ActivateTab::No, BrowserWindow::TabLocation::end(), {}, WebView::IsPrivate::No, tab_session_key);
                     if (!snapshot.history.has_value() || tab.view().restore_session_history_from_snapshot(snapshot.history.release_value()).is_error())
                         tab.navigate(snapshot.url);
+                    tab.set_last_used(snapshot.last_used);
                     restored_tabs.append(&tab);
                     restored_refs.append({ .url = snapshot.url, .session_tab_id = snapshot.session_tab_id });
                     if (snapshot.was_active && !tab_to_activate)
@@ -630,6 +633,8 @@ void BlujayOverlay::undo()
                 }
 
                 schedule_persist_tab_tree();
+                // The reopened tabs have new IDs, which the saved times don't know yet.
+                schedule_persist_last_used();
                 set_active_pane(Pane::Desk, false);
                 rebuild_rows();
                 update_pane_headers();

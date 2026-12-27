@@ -16,6 +16,9 @@
 #include <UI/Qt/NativeTextEditingLineEdit.h>
 
 #include <QColor>
+#include <QHash>
+#include <QIcon>
+#include <QImage>
 #include <QListWidget>
 #include <QPainterPath>
 #include <QPoint>
@@ -86,6 +89,8 @@ inline constexpr int ROW_SESSION_MODE_ROLE = Qt::UserRole + 23;
 inline constexpr int ROW_IN_OTHER_WINDOW_ROLE = Qt::UserRole + 24;
 inline constexpr int ROW_IS_ACTIVE_NUMBER_FOLDER_ROLE = Qt::UserRole + 25;
 inline constexpr int ROW_NUMBER_IS_SCOPED_ROLE = Qt::UserRole + 26;
+// The favicons (QList<QIcon>) of what a collapsed folder or parent tab holds. A null icon stands for a page without one.
+inline constexpr int ROW_CONTENT_ICONS_ROLE = Qt::UserRole + 27;
 
 inline constexpr int AUDIO_STATE_NONE = 0;
 inline constexpr int AUDIO_STATE_PLAYING = 1;
@@ -96,12 +101,16 @@ inline constexpr int MAX_VISUAL_TREE_DEPTH = 4;
 inline constexpr int LEFT_NUMBER_GUTTER_PX = 32;
 inline constexpr int DESK_LEFT_GUTTER_PX = 4;
 inline constexpr int CHEVRON_HIT_WIDTH_PX = 22;
+inline constexpr int MAX_CONTENT_ICONS = 5;
 
 inline QColor blujay_with_alpha(QColor color, qreal alpha)
 {
     color.setAlphaF(alpha);
     return color;
 }
+
+// Whether a favicon would all but vanish against the background, such as a black logo on a dark theme.
+bool blujay_icon_needs_contrast(QImage const& icon, QColor const& background);
 
 struct KeycapHint {
     QString key;
@@ -295,7 +304,11 @@ public:
         Address,
     };
 
-    void set_colors(BlujayOverlayColors const& colors) { m_colors = colors; }
+    void set_colors(BlujayOverlayColors const& colors)
+    {
+        m_colors = colors;
+        m_icon_contrast_cache.clear();
+    }
     void set_active_pane(bool active) { m_is_active_pane = active; }
     void set_filtering(bool filtering) { m_is_filtering = filtering; }
     void set_editing_row(int row, EditingMode mode = EditingMode::Rename)
@@ -326,6 +339,9 @@ private:
     void paint_header(QPainter&, QStyleOptionViewItem const&, QModelIndex const&) const;
     void paint_empty_state(QPainter&, QStyleOptionViewItem const&, QModelIndex const&) const;
     void paint_item(QPainter&, QStyleOptionViewItem const&, QModelIndex const&) const;
+    // Draws a favicon on its rounded badge, which turns light (or dark, on a light theme) under one that needs contrast.
+    void draw_favicon_badge(QPainter&, QRectF const& badge_rect, qreal radius, QIcon const&, QColor badge_color, bool on_selection) const;
+    bool icon_needs_contrast(QIcon const&) const;
 
     int m_left_gutter { 0 };
     int m_editing_row { -1 };
@@ -336,6 +352,7 @@ private:
     bool m_show_hover_close { false };
     QPoint m_hovered_pos { -1, -1 };
     BlujayOverlayColors m_colors;
+    mutable QHash<qint64, bool> m_icon_contrast_cache;
 };
 
 // Custom QListWidget supporting crisp drag-and-drop across Desk & Shelf with themed insertion lines and folder drop rings.

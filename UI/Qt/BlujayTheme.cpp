@@ -25,7 +25,7 @@ static double relative_luminance(QColor const& color)
     return 0.2126 * linearize(color.redF()) + 0.7152 * linearize(color.greenF()) + 0.0722 * linearize(color.blueF());
 }
 
-static double contrast_ratio(QColor const& a, QColor const& b)
+double blujay_contrast_ratio(QColor const& a, QColor const& b)
 {
     auto la = relative_luminance(a);
     auto lb = relative_luminance(b);
@@ -52,7 +52,7 @@ QColor contrasting_text_color(QColor const& background, Optional<QColor> preferr
         ? *preferred_light
         : QColor(Qt::white);
 
-    return contrast_ratio(background, dark) >= contrast_ratio(background, light) ? dark : light;
+    return blujay_contrast_ratio(background, dark) >= blujay_contrast_ratio(background, light) ? dark : light;
 }
 
 Optional<OmarchyThemeColors> parse_omarchy_colors_toml(QString const& content)
@@ -187,7 +187,7 @@ static QColor accent_with_contrast(QColor color, QColor const& background, doubl
     auto lightness = color.lightnessF();
     auto safe_hue = hue < 0.0 ? 0.0 : hue;
 
-    while (contrast_ratio(color, background) < minimum_ratio) {
+    while (blujay_contrast_ratio(color, background) < minimum_ratio) {
         lightness += step;
         if (lightness <= 0.0 || lightness >= 1.0)
             break;

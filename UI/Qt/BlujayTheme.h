@@ -65,6 +65,9 @@ Optional<OmarchyThemeColors> read_omarchy_colors(QString const& path);
 // Picks a readable foreground color on background using WCAG relative luminance.
 QColor contrasting_text_color(QColor const& background, Optional<QColor> preferred_dark = {}, Optional<QColor> preferred_light = {});
 
+// WCAG contrast ratio, from 1 (same luminance) to 21 (black on white).
+double blujay_contrast_ratio(QColor const&, QColor const&);
+
 // Builds the overlay palette from a parsed Omarchy theme.
 BlujayOverlayColors blujay_colors_from_omarchy(OmarchyThemeColors const&);
 

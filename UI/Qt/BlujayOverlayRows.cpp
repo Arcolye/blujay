@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/ByteString.h>
+#include <AK/HashTable.h>
 #include <AK/QuickSort.h>
 #include <LibWebView/Autocomplete.h>
 #include <LibWebView/AutocompleteService.h>
@@ -17,6 +19,7 @@
 #include <UI/Qt/Tab.h>
 #include <UI/Qt/WebContentView.h>
 
+#include <QDate>
 #include <QIcon>
 #include <QListWidgetItem>
 #include <QPixmap>
@@ -48,18 +51,6 @@ static bool matches(QString const& needle, QString const& title, QString const& 
     return true;
 }
 
-static int count_shelf_bookmarks(Vector<BookmarkItem> const& items)
-{
-    int count = 0;
-    for (auto const& item : items) {
-        if (item.is_bookmark())
-            ++count;
-        else
-            count += count_shelf_bookmarks(item.folder().children);
-    }
-    return count;
-}
-
 static int first_selectable_row(QListWidget const* list)
 {
     for (int i = 0; i < list->count(); ++i) {
@@ -67,6 +58,75 @@ static int first_selectable_row(QListWidget const* list)
             return i;
     }
     return -1;
+}
+
+// Collects the favicons shown on a collapsed row, with one for each site, as more of the same say nothing new.
+class ContentIcons {
+public:
+    bool is_full() const { return m_icons.size() >= MAX_CONTENT_ICONS; }
+
+    template<typename GetIcon>
+    void add(URL::URL const& url, GetIcon get_icon)
+    {
+        m_has_any_page = true;
+        auto url_string = url.serialize();
+        auto site = url.host().has_value() ? ByteString::formatted("{}", url.serialized_host()) : url_string.to_byte_string();
+        if (site.is_empty())
+            site = url_string.to_byte_string();
+        else if (site.starts_with("www."sv))
+            site = site.substring(4);
+        if (is_full() || m_sites.contains(site))
+            return;
+        QIcon icon = get_icon();
+        if (icon.isNull())
+            return;
+        m_sites.set(site);
+        m_icons.append(icon);
+    }
+
+    QList<QIcon> take()
+    {
+        // Without a single favicon, one globe still tells that there's something inside.
+        if (m_icons.isEmpty() && m_has_any_page)
+            m_icons.append(QIcon {});
+        return AK::move(m_icons);
+    }
+
+private:
+    QList<QIcon> m_icons;
+    HashTable<ByteString> m_sites;
+    bool m_has_any_page { false };
+};
+
+static QString label_for_desk_age(BlujayOverlay::DeskAge age)
+{
+    switch (age) {
+    case BlujayOverlay::DeskAge::Today:
+        return BlujayOverlay::tr("Today");
+    case BlujayOverlay::DeskAge::Yesterday:
+        return BlujayOverlay::tr("Yesterday");
+    case BlujayOverlay::DeskAge::PastWeek:
+        return BlujayOverlay::tr("Past week");
+    case BlujayOverlay::DeskAge::PastMonth:
+        return BlujayOverlay::tr("Past month");
+    case BlujayOverlay::DeskAge::Earlier:
+        return BlujayOverlay::tr("Earlier");
+    }
+    VERIFY_NOT_REACHED();
+}
+
+Optional<UnixDateTime> BlujayOverlay::last_used_in_desk_entry(BlujayTabTree::DeskEntry const& entry, ReadonlySpan<void*> live_tabs) const
+{
+    auto tabs = entry.kind == BlujayTabTree::DeskEntry::Kind::Folder
+        ? m_tab_tree.folder_tabs_preorder(entry.folder_id, live_tabs)
+        : m_tab_tree.subtree_preorder(entry.tab, live_tabs);
+    Optional<UnixDateTime> newest;
+    for (auto* raw_tab : tabs) {
+        auto last_used = effective_last_used(*static_cast<Tab*>(raw_tab));
+        if (last_used.has_value() && (!newest.has_value() || *last_used > *newest))
+            newest = last_used;
+    }
+    return newest;
 }
 
 void BlujayOverlay::query_history()
@@ -194,6 +254,25 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         connect(tab, &Tab::loaded, this, &BlujayOverlay::schedule_rows_refresh, Qt::UniqueConnection);
     };
 
+    HashMap<void*, size_t> recency_rank;
+    auto tabs_by_rank = tabs_by_recency_raw();
+    for (size_t i = 0; i < tabs_by_rank.size(); ++i)
+        recency_rank.set(tabs_by_rank[i], i);
+
+    auto favicons_of_tabs = [&](Vector<void*> tabs) {
+        quick_sort(tabs, [&](void* a, void* b) {
+            return recency_rank.get(a).value_or(NumericLimits<size_t>::max()) < recency_rank.get(b).value_or(NumericLimits<size_t>::max());
+        });
+        ContentIcons icons;
+        for (auto* raw_tab : tabs) {
+            if (icons.is_full())
+                break;
+            auto* tab = static_cast<Tab*>(raw_tab);
+            icons.add(tab->url(), [&] { return tab->favicon(); });
+        }
+        return icons.take();
+    };
+
     auto add_desk_folder_row = [&](BlujayTabTree::DeskFolderId folder_id, int depth, bool is_collapsed, bool show_effective_mode) -> int {
         auto folder_tabs = m_tab_tree.folder_tabs_preorder(folder_id, live_tabs);
         if (folder_tabs.is_empty())
@@ -229,14 +308,14 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         ensure_section_header();
 
         auto* item = new QListWidgetItem(title, m_desk_rows);
-        item->setToolTip(folder_tabs.size() == 1 ? tr("%1 (1 tab)").arg(title) : tr("%1 (%2 tabs)").arg(title).arg(folder_tabs.size()));
+        if (is_collapsed)
+            item->setData(ROW_CONTENT_ICONS_ROLE, QVariant::fromValue(favicons_of_tabs(folder_tabs)));
         item->setData(ROW_KIND_ROLE, to_underlying(RowKind::DeskFolder));
         item->setData(ROW_DESK_FOLDER_ID_ROLE, static_cast<qulonglong>(folder_id));
         item->setData(ROW_DEPTH_ROLE, depth);
         item->setData(ROW_TITLE_ROLE, title);
         if (show_effective_mode)
             item->setData(ROW_PARENT_PREFIX_ROLE, desk_folder_path_prefix(folder_id, false));
-        item->setData(ROW_DESCENDANT_COUNT_ROLE, static_cast<int>(folder_tabs.size()));
         item->setData(ROW_IS_COLLAPSED_ROLE, is_collapsed);
         item->setData(ROW_IS_CURRENT_ROLE, is_collapsed && contains_current);
         item->setData(ROW_IN_OTHER_WINDOW_ROLE, is_collapsed && !contains_current && contains_other_window_current);
@@ -270,7 +349,6 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         bool in_other_window = is_tab_visible_in_other_window(tab);
 
         auto* item = new QListWidgetItem(tab->favicon(), display_title, m_desk_rows);
-        item->setToolTip(in_other_window ? tr("%1 (open in another window)").arg(url) : url);
         item->setData(ROW_KIND_ROLE, to_underlying(RowKind::OpenTab));
         item->setData(ROW_URL_ROLE, url);
         item->setData(ROW_TAB_PTR_ROLE, static_cast<qulonglong>(reinterpret_cast<quintptr>(tab)));
@@ -284,6 +362,11 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         item->setData(ROW_MIC_ACTIVE_ROLE, mic_active);
         item->setData(ROW_DESCENDANT_COUNT_ROLE, shows_tree ? static_cast<int>(entry.descendant_count) : 0);
         item->setData(ROW_IS_COLLAPSED_ROLE, shows_tree && entry.is_collapsed);
+        if (shows_tree && entry.is_collapsed && entry.descendant_count > 0) {
+            auto branch = m_tab_tree.subtree_preorder(tab, live_tabs);
+            branch.remove_all_matching([&](void* member) { return member == tab; });
+            item->setData(ROW_CONTENT_ICONS_ROLE, QVariant::fromValue(favicons_of_tabs(branch)));
+        }
         auto tab_mode = mode_of_tab(tab);
         bool show_tab_mode_pill = false;
         if (tab_mode != BlujayTabTree::FolderMode::Default) {
@@ -323,10 +406,10 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
             auto title_ak = ak_string_from_qstring(display_title_for_tab(tab));
             auto url_ak = ak_string_from_qstring(url);
             auto score = score_blujay_filter_match(filter_ak, {
-                .kind = BlujayMatchKind::DeskTab,
-                .title = title_ak,
-                .url = url_ak,
-            });
+                                                                  .kind = BlujayMatchKind::DeskTab,
+                                                                  .title = title_ak,
+                                                                  .url = url_ak,
+                                                              });
             if (score.has_value()) {
                 matched_desk_items.append({
                     .is_folder = false,
@@ -342,9 +425,9 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
                 continue;
             auto title_ak = ak_string_from_qstring(display_title_for_desk_folder(folder_id));
             auto score = score_blujay_filter_match(filter_ak, {
-                .kind = BlujayMatchKind::DeskFolder,
-                .title = title_ak,
-            });
+                                                                  .kind = BlujayMatchKind::DeskFolder,
+                                                                  .title = title_ak,
+                                                              });
             if (score.has_value()) {
                 matched_desk_items.append({
                     .is_folder = true,
@@ -370,7 +453,16 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
             }
         }
     } else {
+        auto today = QDate::currentDate();
+        auto age = DeskAge::Today;
         for (auto const& entry : ordered_desk_entries(shows_tree, shows_tree)) {
+            // Date the top-level rows wherever they get older. Ages only ever go up, so no divider can show up twice.
+            if (shows_tree && entry.depth == 0) {
+                if (auto entry_age = desk_age_for(last_used_in_desk_entry(entry, live_tabs), today); entry_age > age) {
+                    age = entry_age;
+                    add_header(label_for_desk_age(age));
+                }
+            }
             if (entry.kind == BlujayTabTree::DeskEntry::Kind::Folder)
                 add_desk_folder_row(entry.folder_id, static_cast<int>(entry.depth), entry.is_collapsed, false);
             else
@@ -532,6 +624,20 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
         return {};
     };
 
+    auto favicons_in_folder = [&](Vector<BookmarkItem> const& children) {
+        ContentIcons icons;
+        auto collect = [&](auto& self, Vector<BookmarkItem> const& items) -> void {
+            for (auto const& item : items) {
+                if (item.is_folder())
+                    self(self, item.folder().children);
+                else
+                    icons.add(item.bookmark().url, [&] { return favicon_for_bookmark(item.bookmark()); });
+            }
+        };
+        collect(collect, children);
+        return icons.take();
+    };
+
     auto is_bookmark_live_on_desk = [&](BookmarkItem::Bookmark const& bookmark, ShelfItemSession const& session, QString const& serialized_url) -> bool {
         if (session.mode == BlujayTabTree::FolderMode::Private)
             return false;
@@ -554,7 +660,7 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
             QString shelf_id {};
             QString parent_id {};
             int sibling_index { 0 };
-            int descendant_count { 0 };
+            QList<QIcon> content_icons {};
             bool is_collapsed { false };
             bool is_live_on_desk { false };
             BlujayTabTree::FolderMode session_mode { BlujayTabTree::FolderMode::Default };
@@ -577,10 +683,10 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
                     auto name_ak = ak_string_from_qstring(name);
                     auto folder_path_ak = ak_string_from_qstring(folder_path);
                     auto score = score_blujay_filter_match(filter_ak, {
-                        .kind = BlujayMatchKind::ShelfFolder,
-                        .title = name_ak,
-                        .folder_path = folder_path_ak,
-                    });
+                                                                          .kind = BlujayMatchKind::ShelfFolder,
+                                                                          .title = name_ak,
+                                                                          .folder_path = folder_path_ak,
+                                                                      });
                     if (score.has_value()) {
                         matched_items.append({
                             .is_folder = true,
@@ -589,7 +695,7 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
                             .shelf_id = qstring_from_ak_string(entry.id),
                             .parent_id = parent_id,
                             .sibling_index = static_cast<int>(i),
-                            .descendant_count = count_shelf_bookmarks(folder.children),
+                            .content_icons = favicons_in_folder(folder.children),
                             .is_collapsed = m_collapsed_shelf_folders.contains(entry.id),
                             .session_mode = shelf_item_session(entry.id).mode,
                             .score = *score,
@@ -606,11 +712,11 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
                     auto url_ak = ak_string_from_qstring(url);
                     auto folder_path_ak = ak_string_from_qstring(folder_path);
                     auto score = score_blujay_filter_match(filter_ak, {
-                        .kind = BlujayMatchKind::ShelfBookmark,
-                        .title = title_ak,
-                        .url = url_ak,
-                        .folder_path = folder_path_ak,
-                    });
+                                                                          .kind = BlujayMatchKind::ShelfBookmark,
+                                                                          .title = title_ak,
+                                                                          .url = url_ak,
+                                                                          .folder_path = folder_path_ak,
+                                                                      });
                     if (!score.has_value())
                         continue;
                     auto effective_session = shelf_item_session(entry.id);
@@ -649,7 +755,7 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
                 row_item->setData(ROW_SHELF_ID_ROLE, matched.shelf_id);
                 row_item->setData(ROW_SHELF_PARENT_ID_ROLE, matched.parent_id);
                 row_item->setData(ROW_SHELF_SIBLING_INDEX_ROLE, matched.sibling_index);
-                row_item->setData(ROW_DESCENDANT_COUNT_ROLE, matched.descendant_count);
+                row_item->setData(ROW_CONTENT_ICONS_ROLE, QVariant::fromValue(matched.content_icons));
                 row_item->setData(ROW_IS_COLLAPSED_ROLE, matched.is_collapsed);
                 row_item->setData(ROW_SESSION_MODE_ROLE, to_underlying(matched.session_mode));
             } else {
@@ -713,7 +819,8 @@ BlujayOverlay::BestFilterMatch BlujayOverlay::rebuild_shelf_rows(bool is_switche
                 row_item->setData(ROW_SHELF_ID_ROLE, qstring_from_ak_string(entry.id));
                 row_item->setData(ROW_SHELF_PARENT_ID_ROLE, parent_id);
                 row_item->setData(ROW_SHELF_SIBLING_INDEX_ROLE, static_cast<int>(i));
-                row_item->setData(ROW_DESCENDANT_COUNT_ROLE, static_cast<int>(folder.children.size()));
+                if (collapsed)
+                    row_item->setData(ROW_CONTENT_ICONS_ROLE, QVariant::fromValue(favicons_in_folder(folder.children)));
                 row_item->setData(ROW_IS_COLLAPSED_ROLE, collapsed);
                 row_item->setData(ROW_SESSION_MODE_ROLE, to_underlying(display_own_mode));
 
@@ -917,9 +1024,9 @@ void BlujayOverlay::rebuild_rows_keeping_selection()
     auto shelf_row = m_shelf_rows->currentRow();
     rebuild_rows();
     if (desk_row >= 0)
-        select_row(m_desk_rows, qMin(desk_row, m_desk_rows->count() - 1));
+        select_nearest_row(m_desk_rows, desk_row);
     if (shelf_row >= 0)
-        select_row(m_shelf_rows, qMin(shelf_row, m_shelf_rows->count() - 1));
+        select_nearest_row(m_shelf_rows, shelf_row);
 }
 
 }

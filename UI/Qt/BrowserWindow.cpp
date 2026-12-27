@@ -1009,6 +1009,9 @@ Tab& BrowserWindow::create_restored_tab(RestoredSessionTab const& restored, int 
             .session_key = AK::move(restored_session_key),
         };
         auto* tab = new Tab(this, AK::move(deferred_tab));
+        // Blujay: the last visit to its page stands in until restore_tab_tree() finds when the tab itself was last used.
+        if (entry.has_value())
+            tab->set_last_used(entry->last_visited_time);
         tab->set_pinned(restored.pinned);
         m_tabs_container->insert_tab(index, tab, tab->title());
         initialize_tab(tab);

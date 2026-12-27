@@ -12,6 +12,7 @@
 #include <AK/Optional.h>
 #include <AK/OwnPtr.h>
 #include <AK/String.h>
+#include <AK/Time.h>
 #include <AK/Variant.h>
 #include <AK/Vector.h>
 #include <AK/kmalloc.h>
@@ -94,6 +95,10 @@ public:
 
     WebView::IsPrivate is_private() const { return m_is_private; }
     Optional<String> const& session_key() const { return m_session_key; }
+
+    // Blujay: when this tab was last the one on screen (or was opened), which orders the Desk and dates its sections.
+    Optional<UnixDateTime> last_used() const { return m_last_used; }
+    void set_last_used(Optional<UnixDateTime> last_used) { m_last_used = last_used; }
 
     WebContentView& view()
     {
@@ -290,6 +295,7 @@ private:
     Optional<DeferredTab> m_deferred_tab;
     WebView::IsPrivate m_is_private { WebView::IsPrivate::No };
     Optional<String> m_session_key;
+    Optional<UnixDateTime> m_last_used;
 };
 
 }

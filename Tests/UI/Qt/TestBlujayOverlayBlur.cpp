@@ -16,8 +16,13 @@
 
 #include <QColor>
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QImage>
 #include <QKeyEvent>
+#include <QListWidgetItem>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QTemporaryDir>
 
@@ -872,4 +877,95 @@ TEST_CASE(command_mode_key_resolution_handles_exceptions_navigation_and_rebinds)
     VERIFY(q_res.binding.has_value());
     EXPECT_EQ(q_res.binding->command, BlujayCommand::CloseTab);
     Ladybird::reset_all_blujay_command_bindings();
+}
+
+TEST_CASE(favicons_that_blend_into_the_background_need_contrast)
+{
+    QColor const dark_background(0, 16, 32);
+    QColor const light_background(250, 248, 240);
+
+    QImage black_logo(32, 32, QImage::Format_ARGB32);
+    black_logo.fill(Qt::transparent);
+    for (int y = 8; y < 24; ++y) {
+        for (int x = 8; x < 24; ++x)
+            black_logo.setPixelColor(x, y, QColor(12, 12, 12));
+    }
+    EXPECT(Ladybird::blujay_icon_needs_contrast(black_logo, dark_background));
+    EXPECT(!Ladybird::blujay_icon_needs_contrast(black_logo, light_background));
+
+    // A white mark on a black square is recognizable on a dark theme as it is.
+    QImage white_on_black(32, 32, QImage::Format_ARGB32);
+    white_on_black.fill(Qt::black);
+    for (int y = 8; y < 24; ++y) {
+        for (int x = 12; x < 20; ++x)
+            white_on_black.setPixelColor(x, y, Qt::white);
+    }
+    EXPECT(!Ladybird::blujay_icon_needs_contrast(white_on_black, dark_background));
+
+    QImage white_logo(32, 32, QImage::Format_ARGB32);
+    white_logo.fill(Qt::white);
+    EXPECT(Ladybird::blujay_icon_needs_contrast(white_logo, light_background));
+
+    EXPECT(!Ladybird::blujay_icon_needs_contrast(QImage {}, dark_background));
+}
+
+TEST_CASE(desk_ages_follow_calendar_days)
+{
+    using DeskAge = BlujayOverlay::DeskAge;
+    QDate const today(2026, 12, 26);
+    auto age_at = [&](QDate date, QTime time) {
+        return BlujayOverlay::desk_age_for(UnixDateTime::from_seconds_since_epoch(QDateTime(date, time).toSecsSinceEpoch()), today);
+    };
+
+    EXPECT_EQ(age_at(today, QTime(0, 1)), DeskAge::Today);
+    // Late last night is yesterday, even if it was only minutes ago.
+    EXPECT_EQ(age_at(today.addDays(-1), QTime(23, 59)), DeskAge::Yesterday);
+    EXPECT_EQ(age_at(today.addDays(-2), QTime(12, 0)), DeskAge::PastWeek);
+    EXPECT_EQ(age_at(today.addDays(-6), QTime(12, 0)), DeskAge::PastWeek);
+    EXPECT_EQ(age_at(today.addDays(-7), QTime(12, 0)), DeskAge::PastMonth);
+    EXPECT_EQ(age_at(today.addDays(-30), QTime(12, 0)), DeskAge::Earlier);
+    // A clock that was set back must not push tabs into the past.
+    EXPECT_EQ(age_at(today.addDays(1), QTime(12, 0)), DeskAge::Today);
+    EXPECT_EQ(BlujayOverlay::desk_age_for({}, today), DeskAge::Earlier);
+}
+
+TEST_CASE(dropping_on_a_divider_goes_next_to_the_row_above_it)
+{
+    using Kind = Ladybird::BlujayOverlayRowKind;
+    Ladybird::BlujayOverlayList list(Ladybird::BlujayOverlayPane::Desk);
+    list.setItemDelegate(new Ladybird::OverlayRowDelegate(Ladybird::DESK_LEFT_GUTTER_PX, &list));
+    list.set_drag_drop_enabled(true);
+    list.resize(400, 400);
+
+    auto add_tab = [&](QString const& title) {
+        auto* item = new QListWidgetItem(title, &list);
+        item->setData(Ladybird::ROW_KIND_ROLE, to_underlying(Kind::OpenTab));
+        return item;
+    };
+    auto* above = add_tab("Above");
+    auto* divider = new QListWidgetItem("Yesterday", &list);
+    divider->setFlags(Qt::NoItemFlags);
+    divider->setData(Ladybird::ROW_IS_HEADER_ROLE, true);
+    add_tab("Below");
+    list.show();
+    QCoreApplication::processEvents();
+
+    QListWidgetItem* dropped_on = nullptr;
+    Optional<Ladybird::BlujayOverlayDropPlacement> placement;
+    list.on_desk_drop = [&](quintptr, QListWidgetItem* target, Ladybird::BlujayOverlayDropPlacement zone) {
+        dropped_on = target;
+        placement = zone;
+    };
+
+    QMimeData mime;
+    mime.setData("application/x-blujay-desk-tab", "1");
+    // Qt only delivers a drop to a widget that accepted the drag when it entered.
+    auto position = list.visualItemRect(divider).center();
+    QDragEnterEvent enter(QPointF(position), Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(list.viewport(), &enter);
+    QDropEvent drop(position, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(list.viewport(), &drop);
+
+    EXPECT_EQ(dropped_on, above);
+    EXPECT(placement == Ladybird::BlujayOverlayDropPlacement::Below);
 }

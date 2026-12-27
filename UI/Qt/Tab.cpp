@@ -143,6 +143,7 @@ Tab::Tab(BrowserWindow* window, Optional<u64> hub_view_id, Optional<WebView::IsP
     , m_window(window)
     , m_is_private(is_private.value_or(window ? window->is_private() : WebView::IsPrivate::No))
     , m_session_key(AK::move(session_key))
+    , m_last_used(UnixDateTime::now())
 {
     create_tab_shell();
     initialize(hub_view_id);
@@ -158,6 +159,8 @@ Tab::Tab(BrowserWindow* window, DeferredTab deferred_tab)
     , m_deferred_tab(AK::move(deferred_tab))
     , m_is_private(m_deferred_tab->is_private.value_or(window ? window->is_private() : WebView::IsPrivate::No))
     , m_session_key(m_deferred_tab->session_key)
+    // A page still waiting for its first load was just opened, while a restored or discarded one was last used earlier.
+    , m_last_used(!m_deferred_tab->first_load.has<Empty>() ? UnixDateTime::now() : Optional<UnixDateTime> {})
 {
     create_tab_shell();
 }

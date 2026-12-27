@@ -11,6 +11,7 @@
 #include <AK/OwnPtr.h>
 #include <AK/Platform.h>
 #include <AK/String.h>
+#include <AK/Time.h>
 #include <AK/Variant.h>
 #include <AK/Vector.h>
 #include <AK/kmalloc.h>
@@ -27,6 +28,7 @@
 #include <UI/Qt/BlujayToast.h>
 #include <UI/Qt/BookmarkStore.h>
 
+#include <QDate>
 #include <QIcon>
 #include <QPointer>
 #include <QWidget>
@@ -43,9 +45,11 @@ class QTimer;
 class QToolButton;
 
 namespace WebView {
+
 class Autocomplete;
 struct AutocompleteSuggestion;
 struct ContextMenuRequest;
+
 }
 
 namespace Ladybird {
@@ -70,6 +74,17 @@ public:
 
     explicit BlujayOverlay(BrowserWindow&);
     virtual ~BlujayOverlay() override;
+
+    // How long ago a Desk item was last used, newest first. Every age but Today gets a divider on the Desk.
+    enum class DeskAge : u8 {
+        Today,
+        Yesterday,
+        PastWeek,
+        PastMonth,
+        Earlier,
+    };
+    // An unknown time counts as Earlier.
+    static DeskAge desk_age_for(Optional<UnixDateTime> last_used, QDate today);
 
     enum class Mode : u8 {
         // Enter acts on the current page or selected row.
@@ -245,6 +260,7 @@ private:
         Optional<size_t> parent_snapshot_index;
         Optional<size_t> folder_snapshot_index;
         Optional<String> session_key;
+        Optional<UnixDateTime> last_used;
     };
 
     struct ClosedFolderSnapshot {
@@ -321,6 +337,10 @@ private:
         bool command_mode { false };
         bool shelf_state_loaded { false };
         bool tab_tree_persist_is_pending { false };
+        // When each tab was last used, by session tab id, as last read from or written to disk.
+        HashMap<i64, i64> saved_last_used;
+        bool last_used_is_loaded { false };
+        bool last_used_persist_is_pending { false };
         bool suppress_single_tab_undo_capture { false };
         bool is_restoring_undo { false };
         u64 next_private_session_counter { 0 };
@@ -363,6 +383,11 @@ private:
     BestFilterMatch rebuild_shelf_rows(bool is_switcher, bool is_filtering, QString const& filter, QSet<QString> const& open_urls, QSet<QString>& listed_urls);
     void note_tab_activated(Tab*);
     Vector<Tab*> tabs_by_recency();
+    Optional<UnixDateTime> effective_last_used(Tab const&) const;
+    Optional<UnixDateTime> last_used_in_desk_entry(BlujayTabTree::DeskEntry const&, ReadonlySpan<void*> live_tabs) const;
+    void load_last_used();
+    void schedule_persist_last_used();
+    void persist_last_used();
     Vector<void*> tabs_by_recency_raw();
     Vector<void*> all_window_tabs() const;
     Vector<BlujayTabTree::DeskEntry> ordered_desk_entries(bool include_tree, bool respect_collapsed = true);
@@ -388,6 +413,8 @@ private:
     void update_location_placeholder();
     void select_row(BlujayOverlayList*, int row);
     void select_row(int row);
+    // Selects the row, or the closest one after (else before) it that can be selected, as section dividers cannot.
+    void select_nearest_row(BlujayOverlayList*, int row);
     bool select_desk_tab(Tab const*);
     bool select_desk_folder(BlujayTabTree::DeskFolderId);
     bool select_shelf_item(QString const& shelf_id);

@@ -24,6 +24,7 @@
 #include <QListWidgetItem>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QTemporaryDir>
 
 using Ladybird::BlujayBackdrop;
@@ -968,4 +969,64 @@ TEST_CASE(dropping_on_a_divider_goes_next_to_the_row_above_it)
 
     EXPECT_EQ(dropped_on, above);
     EXPECT(placement == Ladybird::BlujayOverlayDropPlacement::Below);
+}
+
+TEST_CASE(vector_symbol_renderer_draws_arrows_and_icons_without_font_fallback)
+{
+    QFont font;
+    font.setPixelSize(13);
+    font.setWeight(QFont::DemiBold);
+    QFontMetrics metrics(font);
+
+    for (auto const* symbol : { "←", "→", "↑", "↓", "↗", "↳", "↴", "↵", "⇄", "★", "♪", "●" }) {
+        auto text = QString::fromUtf8(symbol);
+        auto width = Ladybird::blujay_measure_vector_symbol_text(text, font, metrics);
+        EXPECT(width > 0.0);
+
+        QImage image(32, 32, QImage::Format_ARGB32);
+        image.fill(Qt::transparent);
+        {
+            QPainter painter(&image);
+            Ladybird::blujay_draw_vector_symbol_text(painter, QRectF(0, 0, 32, 32), Qt::AlignCenter, text, font, metrics, QColor(255, 255, 255));
+        }
+
+        int lit_pixels = 0;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                if (qAlpha(image.pixel(x, y)) > 64)
+                    ++lit_pixels;
+            }
+        }
+        EXPECT(lit_pixels > 8);
+    }
+}
+
+TEST_CASE(pane_header_scoped_folder_renders_cleanly_with_larger_title_and_hover_pencil)
+{
+    using Ladybird::DESK_LEFT_GUTTER_PX;
+    using Ladybird::PaneHeaderWidget;
+
+    PaneHeaderWidget header(QStringLiteral("Desk"), DESK_LEFT_GUTTER_PX);
+    header.resize(480, header.height());
+    header.set_active(true);
+    header.set_scope_path({ { 1, QStringLiteral("Work") }, { 2, QStringLiteral("Design") } });
+    header.set_action(QStringLiteral("Folder"), QStringLiteral("New folder"));
+
+    auto edit_rect = header.scope_edit_rect();
+    EXPECT(edit_rect.isValid());
+    EXPECT(header.height() >= 38);
+
+    QImage normal(header.size(), QImage::Format_ARGB32);
+    normal.fill(Qt::transparent);
+    header.render(&normal);
+
+    // Hover over the scoped folder pill to reveal the vector rename pencil.
+    QPointF hover_pos(edit_rect.left() + 12.0, header.height() / 2.0);
+    QMouseEvent move_event(QEvent::MouseMove, hover_pos, hover_pos, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&header, &move_event);
+
+    QImage hovered(header.size(), QImage::Format_ARGB32);
+    hovered.fill(Qt::transparent);
+    header.render(&hovered);
+    EXPECT(normal != hovered);
 }

@@ -15,17 +15,17 @@
 #include <QSize>
 #include <QString>
 
-class QLabel;
 class QObject;
 class QTimer;
 
 namespace Ladybird {
 
+class BlujayToastPillWidget;
 class BrowserWindow;
 class Tab;
 
 // Shows a brief pill notification as an image on the page surface where possible (costing the page nothing),
-// falling back to a floating QLabel widget over the window or overlay.
+// falling back to a custom-painted floating pill widget over the window or overlay.
 class BlujayToast {
 public:
     AK_ALLOC_WITH_KMALLOC;
@@ -43,7 +43,7 @@ private:
     BlujayOverlayColors m_colors;
     QPointer<Tab> m_tab;
     bool m_is_on_page { false };
-    QLabel* m_label { nullptr };
+    BlujayToastPillWidget* m_pill { nullptr };
     QTimer* m_timer { nullptr };
 };
 

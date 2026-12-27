@@ -87,7 +87,10 @@
             }
 
             kbd {
-                display: inline-block;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                gap: 2px;
                 min-width: 1.9em;
                 padding: 2px 7px;
                 border: 1px solid;
@@ -98,6 +101,25 @@
                 font-weight: 600;
                 text-align: center;
                 white-space: nowrap;
+            }
+
+            .key-icon {
+                display: inline-block;
+                width: 1.15em;
+                height: 1.15em;
+                flex-shrink: 0;
+                fill: none;
+                stroke: currentColor;
+                stroke-width: 1.9;
+                stroke-linecap: round;
+                stroke-linejoin: round;
+            }
+
+            .starter p .key-icon,
+            .rebind-error .key-icon {
+                width: 1.05em;
+                height: 1.05em;
+                vertical-align: -0.17em;
             }
 
             .hero .idea kbd {
@@ -506,18 +528,76 @@
                 return svg;
             }
 
+            // Vector SVG icons for arrow/return key glyphs so Linux builds never fall back to thin font glyphs.
+            const KEY_ICONS = {
+                "←": { label: "Left", path: "M13 8H3M7 4 3 8l4 4" },
+                "→": { label: "Right", path: "M3 8h10M9 4l4 4-4 4" },
+                "↑": { label: "Up", path: "M8 13V3M4.5 6.5 8 3l3.5 3.5" },
+                "↓": { label: "Down", path: "M8 3v10M4.5 9.5 8 13l3.5-3.5" },
+                "↵": { label: "Enter", path: "M12.5 4.5v5h-9M6.5 6.5l-3 3 3 3" },
+                "⇄": { label: "Swap", path: "M3 5.5h10M10.5 3 13 5.5 10.5 8M13 10.5H3M5.5 8 3 10.5 5.5 13" },
+            };
+
+            function keyIcon(spec) {
+                const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+                svg.setAttribute("class", "key-icon");
+                svg.setAttribute("viewBox", "0 0 16 16");
+                svg.setAttribute("aria-hidden", "true");
+                const shape = document.createElementNS("http://www.w3.org/2000/svg", "path");
+                shape.setAttribute("d", spec.path);
+                svg.append(shape);
+                return svg;
+            }
+
+            function appendRichKeyText(node, text) {
+                if (!text) return;
+                let run = "";
+                const flush = () => {
+                    if (!run) return;
+                    node.append(document.createTextNode(run));
+                    run = "";
+                };
+                for (const ch of text) {
+                    const spec = KEY_ICONS[ch];
+                    if (spec) {
+                        flush();
+                        node.append(keyIcon(spec));
+                    } else {
+                        run += ch;
+                    }
+                }
+                flush();
+            }
+
+            function readableKeyText(text) {
+                let result = "";
+                for (const ch of text) {
+                    const spec = KEY_ICONS[ch];
+                    result += spec ? spec.label : ch;
+                }
+                return result;
+            }
+
+            function createKeycap(text) {
+                const kbd = document.createElement("kbd");
+                appendRichKeyText(kbd, text);
+                const readable = readableKeyText(text);
+                if (readable !== text) kbd.setAttribute("aria-label", readable);
+                return kbd;
+            }
+
             function appendKeyNodes(container, alternatives) {
                 alternatives.forEach((combination, index) => {
                     if (index > 0) container.append(element("span", "or", "or"));
                     const together = element("span", "combination");
-                    for (const key of combination) together.append(element("kbd", null, key));
+                    for (const key of combination) together.append(createKeycap(key));
                     container.append(together);
                 });
             }
 
             function formatAlternativesText(alternatives) {
                 if (!alternatives || alternatives.length === 0) return "";
-                return alternatives.map(combo => combo.join(" ")).join(" or ");
+                return alternatives.map(combo => combo.map(readableKeyText).join(" ")).join(" or ");
             }
 
             function renderKeys(shortcut) {
@@ -587,7 +667,9 @@
 
                     row.append(renderKeys(shortcut), desc);
                     if (isListening && listeningError) {
-                        row.append(element("div", "rebind-error", listeningError));
+                        const errorNode = element("div", "rebind-error");
+                        appendRichKeyText(errorNode, listeningError);
+                        row.append(errorNode);
                     }
                     list.append(row);
                 }
@@ -600,8 +682,10 @@
                 tile.style.setProperty("--hue", `var(${GROUPS[starter.group].hue})`);
 
                 const about = element("div");
-                about.append(element("h3", null, starter.description), element("p", null, starter.detail));
-                tile.append(element("kbd", null, starter.keys[0].join(" ")), about);
+                const detail = element("p");
+                appendRichKeyText(detail, starter.detail);
+                about.append(element("h3", null, starter.description), detail);
+                tile.append(createKeycap(starter.keys[0].join(" ")), about);
                 return tile;
             }
 

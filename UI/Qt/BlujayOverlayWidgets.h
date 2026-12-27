@@ -96,7 +96,7 @@ inline constexpr int AUDIO_STATE_NONE = 0;
 inline constexpr int AUDIO_STATE_PLAYING = 1;
 inline constexpr int AUDIO_STATE_MUTED = 2;
 
-inline constexpr int TREE_INDENT_PX = 20;
+inline constexpr int TREE_INDENT_PX = 40;
 inline constexpr int MAX_VISUAL_TREE_DEPTH = 4;
 inline constexpr int LEFT_NUMBER_GUTTER_PX = 32;
 inline constexpr int DESK_LEFT_GUTTER_PX = 4;
@@ -111,6 +111,10 @@ inline QColor blujay_with_alpha(QColor color, qreal alpha)
 
 // Whether a favicon would all but vanish against the background, such as a black logo on a dark theme.
 bool blujay_icon_needs_contrast(QImage const& icon, QColor const& background);
+
+// Measures and draws short UI labels/keycaps while replacing Unicode arrows and icon glyphs with crisp vector paths.
+qreal blujay_measure_vector_symbol_text(QString const& text, QFont const& font, QFontMetrics const& metrics);
+void blujay_draw_vector_symbol_text(QPainter& painter, QRectF const& rect, Qt::Alignment alignment, QString const& text, QFont const& font, QFontMetrics const& metrics, QColor const& color);
 
 struct KeycapHint {
     QString key;

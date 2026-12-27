@@ -1348,6 +1348,7 @@ void BlujayOverlay::apply_theme()
         #BlujayInPlaceEdit { font-size: 13.5px; font-weight: 600; padding: 0 8px; border-radius: 6px;
                              border: 1.5px solid %6; background: %2; color: %3;
                              selection-background-color: %4; selection-color: %5; }
+        #BlujayInPlaceEdit[scopeEdit="true"] { font-size: 16px; }
         #BlujayInPlaceEdit[addressEdit="true"] { font-size: 12.5px; font-weight: 400; }
     )")
                              .arg(blujay_qss_color(subtle_border), blujay_qss_color(colors.field_background), blujay_qss_color(colors.text),
@@ -4137,7 +4138,8 @@ void BlujayOverlay::promote_tab_to_folder(Tab* root, bool allow_auto_revert)
     rebuild_rows();
     update_hint();
     if (allow_auto_revert) {
-        show_toast(tr("Stepped into “%1” — ← to go back").arg(display_title_for_desk_folder(folder_id)));
+        auto nav_out = qstring_from_ak_string(blujay_key_label_for(BlujayCommand::NavigateOut));
+        show_toast(tr("Stepped into “%1” — %2 to go back").arg(display_title_for_desk_folder(folder_id), nav_out));
     } else {
         show_toast(enclosing_folder.has_value()
                 ? tr("Created subfolder “%1”").arg(display_title_for_desk_folder(folder_id))
@@ -4517,9 +4519,11 @@ void BlujayOverlay::start_in_place_edit(InlineEditKind kind, QRect const& target
         list->viewport()->update();
 
     bool is_address_edit = editing_mode == OverlayRowDelegate::EditingMode::Address;
+    bool is_scope_edit = !list && kind == InlineEditKind::RenameDeskFolder;
     if (!is_address_edit)
         m_in_place_edit->setPlaceholderText({});
     m_in_place_edit->setProperty("addressEdit", is_address_edit);
+    m_in_place_edit->setProperty("scopeEdit", is_scope_edit);
     m_in_place_edit->style()->unpolish(m_in_place_edit);
     m_in_place_edit->style()->polish(m_in_place_edit);
 

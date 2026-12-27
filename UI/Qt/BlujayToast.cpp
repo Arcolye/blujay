@@ -7,6 +7,7 @@
 #include <AK/Platform.h>
 #include <AK/StdLibExtras.h>
 #include <UI/Qt/BlujayHistoryTrail.h>
+#include <UI/Qt/BlujayOverlayWidgets.h>
 #include <UI/Qt/BlujayToast.h>
 #include <UI/Qt/BrowserWindow.h>
 #if defined(AK_OS_MACOS)
@@ -17,25 +18,94 @@
 
 #include <QFontMetrics>
 #include <QImage>
-#include <QLabel>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QPalette>
 #include <QPen>
 #include <QTimer>
+#include <QWidget>
+#include <cmath>
 
 namespace Ladybird {
+
+static constexpr int TOAST_HORIZONTAL_PADDING = 18;
+static constexpr int TOAST_VERTICAL_PADDING = 8;
+
+static QFont toast_font_for(QFont base)
+{
+    base.setPixelSize(13);
+    base.setWeight(QFont::DemiBold);
+    return base;
+}
+
+static void paint_toast_pill(QPainter& painter, QSize const& size, QString const& text, QFont const& font, QFontMetrics const& metrics, BlujayOverlayColors const& colors, QPalette const& fallback_palette)
+{
+    painter.setRenderHint(QPainter::Antialiasing);
+    qreal pill_radius = size.height() / 2.0;
+    if (colors.selection_border.isValid()) {
+        painter.setPen(QPen(colors.selection_border, 1.0));
+        painter.setBrush(colors.selection);
+        painter.drawRoundedRect(QRectF { QPointF {}, QSizeF { size } }.adjusted(0.5, 0.5, -0.5, -0.5), pill_radius, pill_radius);
+    } else {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(colors.selection.isValid() ? colors.selection : fallback_palette.color(QPalette::Highlight));
+        painter.drawRoundedRect(QRectF { QPointF {}, QSizeF { size } }, pill_radius, pill_radius);
+    }
+    auto text_color = colors.selection_text.isValid() ? colors.selection_text : fallback_palette.color(QPalette::HighlightedText);
+    blujay_draw_vector_symbol_text(painter, QRectF { QPointF {}, QSizeF { size } }, Qt::AlignCenter, text, font, metrics, text_color);
+}
+
+class BlujayToastPillWidget final : public QWidget {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    explicit BlujayToastPillWidget(QWidget* parent)
+        : QWidget(parent)
+    {
+        setObjectName("BlujayToast");
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_TranslucentBackground);
+#if defined(AK_OS_MACOS)
+        setAttribute(Qt::WA_DontCreateNativeAncestors);
+        setAttribute(Qt::WA_NativeWindow);
+#endif
+    }
+
+    void set_colors(BlujayOverlayColors const& colors)
+    {
+        m_colors = colors;
+        update();
+    }
+
+    void set_text(QString text)
+    {
+        m_text = AK::move(text);
+        auto font = toast_font_for(this->font());
+        QFontMetrics metrics(font);
+        int text_w = static_cast<int>(std::ceil(blujay_measure_vector_symbol_text(m_text, font, metrics)));
+        resize(text_w + 2 * TOAST_HORIZONTAL_PADDING, metrics.height() + 2 * TOAST_VERTICAL_PADDING);
+        update();
+    }
+
+protected:
+    virtual void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        auto font = toast_font_for(this->font());
+        QFontMetrics metrics(font);
+        paint_toast_pill(painter, size(), m_text, font, metrics, m_colors, palette());
+    }
+
+private:
+    QString m_text;
+    BlujayOverlayColors m_colors;
+};
 
 BlujayToast::BlujayToast(BrowserWindow& window, QObject* timer_parent)
     : m_window(window)
 {
-    m_label = new QLabel(&m_window);
-    m_label->setObjectName("BlujayToast");
-    m_label->setAttribute(Qt::WA_TransparentForMouseEvents);
-#if defined(AK_OS_MACOS)
-    m_label->setAttribute(Qt::WA_DontCreateNativeAncestors);
-    m_label->setAttribute(Qt::WA_NativeWindow);
-#endif
-    m_label->hide();
+    m_pill = new BlujayToastPillWidget(&m_window);
+    m_pill->hide();
 
     m_timer = new QTimer(timer_parent);
     m_timer->setSingleShot(true);
@@ -46,12 +116,7 @@ BlujayToast::BlujayToast(BrowserWindow& window, QObject* timer_parent)
 void BlujayToast::apply_theme(BlujayOverlayColors const& colors)
 {
     m_colors = colors;
-    auto toast_border = colors.selection_border.isValid()
-        ? QStringLiteral(" border: 1px solid %1;").arg(blujay_qss_color(colors.selection_border))
-        : QString {};
-    m_label->setStyleSheet(
-        QStringLiteral("#BlujayToast { background: %1; color: %2;%3 border-radius: 16px; padding: 8px 18px; font-size: 13px; font-weight: 600; }")
-            .arg(blujay_qss_color(colors.selection), blujay_qss_color(colors.selection_text), toast_border));
+    m_pill->set_colors(colors);
 }
 
 QPoint BlujayToast::position_for_viewport(QSize const& viewport_size, QSize const& toast_size, Optional<QPoint> anchor)
@@ -87,21 +152,20 @@ void BlujayToast::show(QString const& message, bool overlay_is_visible, Tab* tab
     hide();
 
     if (overlay_is_visible) {
-        auto font = m_label->font();
+        auto font = toast_font_for(m_pill->font());
         QFontMetrics metrics(font);
         auto text = metrics.elidedText(message, Qt::ElideMiddle, qMax(100, m_window.width() / 2));
-        m_label->setText(text);
-        m_label->adjustSize();
-        auto y = qMax(24, m_window.height() - m_label->height() - 72);
-        m_label->move({ (m_window.width() - m_label->width()) / 2, y });
+        m_pill->set_text(text);
+        auto y = qMax(24, m_window.height() - m_pill->height() - 72);
+        m_pill->move({ (m_window.width() - m_pill->width()) / 2, y });
         if (tab_under_overlay && tab_under_overlay->is_loaded()) {
             m_tab = tab_under_overlay;
-            tab_under_overlay->view().add_floating_surface(*m_label);
+            tab_under_overlay->view().add_floating_surface(*m_pill);
         }
-        m_label->show();
-        m_label->raise();
+        m_pill->show();
+        m_pill->raise();
 #if defined(AK_OS_MACOS)
-        round_appkit_view_corners(*m_label, m_label->height() / 2.0, Qt::transparent);
+        round_appkit_view_corners(*m_pill, m_pill->height() / 2.0, Qt::transparent);
 #endif
         m_timer->start();
         return;
@@ -116,14 +180,11 @@ void BlujayToast::show(QString const& message, bool overlay_is_visible, Tab* tab
     auto view_is_laid_out = view.width() > 100 && view.height() > 100;
     auto viewport_size = view_is_laid_out ? view.size() : m_window.size();
 
-    auto font = m_label->font();
-    font.setPixelSize(13);
-    font.setWeight(QFont::DemiBold);
+    auto font = toast_font_for(m_pill->font());
     QFontMetrics metrics(font);
     auto text = metrics.elidedText(message, Qt::ElideMiddle, qMax(100, viewport_size.width() / 2));
-    static constexpr int horizontal_padding = 18;
-    static constexpr int vertical_padding = 8;
-    QSize size { metrics.horizontalAdvance(text) + 2 * horizontal_padding, metrics.height() + 2 * vertical_padding };
+    int text_w = static_cast<int>(std::ceil(blujay_measure_vector_symbol_text(text, font, metrics)));
+    QSize size { text_w + 2 * TOAST_HORIZONTAL_PADDING, metrics.height() + 2 * TOAST_VERTICAL_PADDING };
     auto position = position_for_viewport(viewport_size, size, anchor);
 
     auto device_pixel_ratio = view.devicePixelRatioF();
@@ -132,34 +193,20 @@ void BlujayToast::show(QString const& message, bool overlay_is_visible, Tab* tab
     image.fill(Qt::transparent);
     {
         QPainter painter(&image);
-        painter.setRenderHint(QPainter::Antialiasing);
-        qreal pill_radius = size.height() / 2.0;
-        if (m_colors.selection_border.isValid()) {
-            painter.setPen(QPen(m_colors.selection_border, 1.0));
-            painter.setBrush(m_colors.selection);
-            painter.drawRoundedRect(QRectF { QPointF {}, QSizeF { size } }.adjusted(0.5, 0.5, -0.5, -0.5), pill_radius, pill_radius);
-        } else {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(m_colors.selection.isValid() ? m_colors.selection : m_window.palette().color(QPalette::Highlight));
-            painter.drawRoundedRect(QRectF { QPointF {}, QSizeF { size } }, pill_radius, pill_radius);
-        }
-        painter.setFont(font);
-        painter.setPen(m_colors.selection_text.isValid() ? m_colors.selection_text : m_window.palette().color(QPalette::HighlightedText));
-        painter.drawText(QRect { QPoint {}, size }, Qt::AlignCenter, text);
+        paint_toast_pill(painter, size, text, font, metrics, m_colors, m_window.palette());
     }
 
     if (view_is_laid_out && view.show_image_over_page(image, position)) {
         m_is_on_page = true;
     } else {
-        m_label->setText(text);
-        m_label->adjustSize();
-        auto fallback_position = position_for_viewport(viewport_size, m_label->size(), anchor);
-        m_label->move(view_is_laid_out ? view.mapTo(&m_window, fallback_position) : fallback_position);
-        view.add_floating_surface(*m_label);
-        m_label->show();
-        m_label->raise();
+        m_pill->set_text(text);
+        auto fallback_position = position_for_viewport(viewport_size, m_pill->size(), anchor);
+        m_pill->move(view_is_laid_out ? view.mapTo(&m_window, fallback_position) : fallback_position);
+        view.add_floating_surface(*m_pill);
+        m_pill->show();
+        m_pill->raise();
 #if defined(AK_OS_MACOS)
-        round_appkit_view_corners(*m_label, m_label->height() / 2.0, Qt::transparent);
+        round_appkit_view_corners(*m_pill, m_pill->height() / 2.0, Qt::transparent);
 #endif
     }
     m_timer->start();
@@ -168,8 +215,8 @@ void BlujayToast::show(QString const& message, bool overlay_is_visible, Tab* tab
 void BlujayToast::hide()
 {
     m_timer->stop();
-    auto label_was_visible = m_label->isVisible();
-    m_label->hide();
+    auto pill_was_visible = m_pill->isVisible();
+    m_pill->hide();
     if (!m_tab)
         return;
     if (m_is_on_page) {
@@ -177,8 +224,8 @@ void BlujayToast::hide()
             m_tab->view().hide_image_over_page();
             m_tab->update_hover_label();
         }
-    } else if (label_was_visible && m_tab->is_loaded()) {
-        m_tab->view().remove_floating_surface(*m_label);
+    } else if (pill_was_visible && m_tab->is_loaded()) {
+        m_tab->view().remove_floating_surface(*m_pill);
     }
     m_tab = nullptr;
     m_is_on_page = false;

@@ -977,14 +977,16 @@ QImage BlujayHistoryTrail::render_trail_image(BlujayHistoryTrailState const& sta
     overflow_font.setWeight(QFont::DemiBold);
     QFontMetrics overflow_metrics(overflow_font);
 
-    QString left_overflow_text = window.hidden_left > 0 ? QStringLiteral("« %1").arg(window.hidden_left) : QString {};
-    QString right_overflow_text = window.hidden_right > 0 ? QStringLiteral("%1 »").arg(window.hidden_right) : QString {};
+    QString left_overflow_text = window.hidden_left > 0 ? QString::number(window.hidden_left) : QString {};
+    QString right_overflow_text = window.hidden_right > 0 ? QString::number(window.hidden_right) : QString {};
+    constexpr int OVERFLOW_CHEVRON_WIDTH = 10;
+    constexpr int OVERFLOW_CHEVRON_GAP = 4;
 
     int left_end_width = window.hidden_left > 0
-        ? max(32, overflow_metrics.horizontalAdvance(left_overflow_text) + 14) + OVERFLOW_PILL_RAIL_LENGTH
+        ? max(32, overflow_metrics.horizontalAdvance(left_overflow_text) + OVERFLOW_CHEVRON_WIDTH + OVERFLOW_CHEVRON_GAP + 14) + OVERFLOW_PILL_RAIL_LENGTH
         : END_CAP_WIDTH + END_CAP_RAIL_LENGTH;
     int right_end_width = window.hidden_right > 0
-        ? max(32, overflow_metrics.horizontalAdvance(right_overflow_text) + 14) + OVERFLOW_PILL_RAIL_LENGTH
+        ? max(32, overflow_metrics.horizontalAdvance(right_overflow_text) + OVERFLOW_CHEVRON_WIDTH + OVERFLOW_CHEVRON_GAP + 14) + OVERFLOW_PILL_RAIL_LENGTH
         : END_CAP_WIDTH + END_CAP_RAIL_LENGTH;
 
     int nodes_width = 0;
@@ -1116,6 +1118,17 @@ QImage BlujayHistoryTrail::render_trail_image(BlujayHistoryTrailState const& sta
         draw_rail(x1, x2, is_visited);
     }
 
+    auto draw_overflow_chevrons = [&](qreal center_x, qreal center_y, qreal dir, QColor const& color) {
+        painter.setPen(QPen(color, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setBrush(Qt::NoBrush);
+        for (qreal offset : { -2.2, 1.8 }) {
+            qreal tip_x = center_x + offset + dir * 1.8;
+            qreal base_x = center_x + offset - dir * 1.8;
+            painter.drawLine(QPointF(base_x, center_y - 3.0), QPointF(tip_x, center_y));
+            painter.drawLine(QPointF(tip_x, center_y), QPointF(base_x, center_y + 3.0));
+        }
+    };
+
     // Left end indicator: overflow pill or start dead-end cap.
     qreal first_node_left = node_centers_x.first() - node_radii.first();
     if (window.hidden_left > 0) {
@@ -1127,9 +1140,14 @@ QImage BlujayHistoryTrail::render_trail_image(BlujayHistoryTrailState const& sta
         painter.setBrush(with_alpha(node_surface, 230));
         painter.setPen(QPen(with_alpha(border_color, 150), 1.0));
         painter.drawRoundedRect(pill_rect, OVERFLOW_PILL_HEIGHT / 2.0, OVERFLOW_PILL_HEIGHT / 2.0);
+
+        qreal text_w = overflow_metrics.horizontalAdvance(left_overflow_text);
+        qreal content_w = OVERFLOW_CHEVRON_WIDTH + OVERFLOW_CHEVRON_GAP + text_w;
+        qreal start_x = pill_rect.center().x() - content_w / 2.0;
+        draw_overflow_chevrons(start_x + OVERFLOW_CHEVRON_WIDTH / 2.0, pill_rect.center().y(), -1.0, muted_color);
         painter.setFont(overflow_font);
         painter.setPen(muted_color);
-        painter.drawText(pill_rect, Qt::AlignCenter, left_overflow_text);
+        painter.drawText(QRectF(start_x + OVERFLOW_CHEVRON_WIDTH + OVERFLOW_CHEVRON_GAP, pill_rect.top(), text_w + 2.0, pill_rect.height()), Qt::AlignVCenter | Qt::AlignLeft, left_overflow_text);
     } else {
         bool left_bumped = state.hit_boundary && state.last_direction < 0;
         QRectF cap_rect(trail_left, trail_y - END_CAP_HEIGHT / 2.0, END_CAP_WIDTH, END_CAP_HEIGHT);
@@ -1157,9 +1175,14 @@ QImage BlujayHistoryTrail::render_trail_image(BlujayHistoryTrailState const& sta
         painter.setBrush(with_alpha(node_surface, 200));
         painter.setPen(QPen(with_alpha(border_color, 120), 1.0));
         painter.drawRoundedRect(pill_rect, OVERFLOW_PILL_HEIGHT / 2.0, OVERFLOW_PILL_HEIGHT / 2.0);
+
+        qreal text_w = overflow_metrics.horizontalAdvance(right_overflow_text);
+        qreal content_w = text_w + OVERFLOW_CHEVRON_GAP + OVERFLOW_CHEVRON_WIDTH;
+        qreal start_x = pill_rect.center().x() - content_w / 2.0;
         painter.setFont(overflow_font);
         painter.setPen(muted_color);
-        painter.drawText(pill_rect, Qt::AlignCenter, right_overflow_text);
+        painter.drawText(QRectF(start_x, pill_rect.top(), text_w + 2.0, pill_rect.height()), Qt::AlignVCenter | Qt::AlignLeft, right_overflow_text);
+        draw_overflow_chevrons(start_x + text_w + OVERFLOW_CHEVRON_GAP + OVERFLOW_CHEVRON_WIDTH / 2.0, pill_rect.center().y(), 1.0, muted_color);
     } else {
         bool right_bumped = state.hit_boundary && state.last_direction > 0;
         QRectF cap_rect(trail_right - END_CAP_WIDTH, trail_y - END_CAP_HEIGHT / 2.0, END_CAP_WIDTH, END_CAP_HEIGHT);

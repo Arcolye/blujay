@@ -112,6 +112,7 @@ public:
     }
 
     bool is_loaded() const { return m_view != nullptr; }
+    bool is_pending_first_load() const { return !is_loaded() && m_deferred_tab.has_value() && !m_deferred_tab->first_load.has<Empty>(); }
     bool is_pointer_over_link() const { return !m_hover_text.isEmpty(); }
     // Builds the tab's view and toolbar, and restores its history, if it hasn't loaded yet.
     void ensure_loaded();

@@ -1030,3 +1030,130 @@ TEST_CASE(pane_header_scoped_folder_renders_cleanly_with_larger_title_and_hover_
     header.render(&hovered);
     EXPECT(normal != hovered);
 }
+
+TEST_CASE(unloaded_duplicate_tabs_keep_most_recent_and_preserve_stateful_or_distinct_tabs)
+{
+    using Candidate = BlujayOverlay::DedupTabCandidate;
+
+    auto tab_ptr = [](uintptr_t id) { return reinterpret_cast<void*>(id); };
+    auto make_tab = [&](uintptr_t id, StringView url, bool is_loaded = false) {
+        Candidate candidate;
+        candidate.tab = tab_ptr(id);
+        candidate.serialized_url = MUST(String::from_utf8(url));
+        candidate.is_loaded = is_loaded;
+        return candidate;
+    };
+
+    // 1. Multiple unloaded copies of the same URL keep the most recent and drop older ones.
+    {
+        auto release = "https://github.com/Arcolye/blujay/releases/tag/v0.1.0"sv;
+        Vector<Candidate> tabs {
+            make_tab(1, release, false),
+            make_tab(2, release, false),
+            make_tab(3, release, false),
+        };
+        auto removed = BlujayOverlay::find_unloaded_duplicate_tabs(tabs);
+        EXPECT_EQ(removed.size(), 2u);
+        EXPECT_EQ(removed[0], tab_ptr(2));
+        EXPECT_EQ(removed[1], tab_ptr(3));
+    }
+
+    // 2. Loaded duplicates are never removed, while older unloaded duplicates behind a loaded tab are removed.
+    {
+        auto url = "https://example.com/page"sv;
+        Vector<Candidate> tabs {
+            make_tab(10, url, true),
+            make_tab(11, url, true),
+            make_tab(12, url, false),
+        };
+        auto removed = BlujayOverlay::find_unloaded_duplicate_tabs(tabs);
+        EXPECT_EQ(removed.size(), 1u);
+        EXPECT_EQ(removed[0], tab_ptr(12));
+    }
+
+    // 3. Unloaded most-recent + loaded older keeps both.
+    {
+        auto url = "https://example.com/page"sv;
+        Vector<Candidate> tabs {
+            make_tab(20, url, false),
+            make_tab(21, url, true),
+        };
+        auto removed = BlujayOverlay::find_unloaded_duplicate_tabs(tabs);
+        EXPECT(removed.is_empty());
+    }
+
+    // 4. Distinct fragments, blank tabs, sessions, and Desk folders do not collide; same-folder duplicates do.
+    {
+        auto url = "https://example.com/docs"sv;
+        auto url_frag_a = "https://example.com/docs#a"sv;
+        auto url_frag_b = "https://example.com/docs#b"sv;
+
+        auto iso_a = make_tab(30, url, false);
+        iso_a.session_key = "iso-work"_string;
+        auto iso_b = make_tab(31, url, false);
+        iso_b.session_key = "iso-personal"_string;
+        auto priv = make_tab(32, url, false);
+        priv.is_private = WebView::IsPrivate::Yes;
+
+        auto folder1_new = make_tab(33, url, false);
+        folder1_new.folder_id = 1;
+        auto folder1_old = make_tab(34, url, false);
+        folder1_old.folder_id = 1;
+        auto folder2 = make_tab(35, url, false);
+        folder2.folder_id = 2;
+
+        auto blank1 = make_tab(36, "about:blank"sv, false);
+        blank1.is_blank = true;
+        auto blank2 = make_tab(37, "about:blank"sv, false);
+        blank2.is_blank = true;
+
+        Vector<Candidate> tabs {
+            make_tab(29, url, false),
+            make_tab(28, url_frag_a, false),
+            make_tab(27, url_frag_b, false),
+            iso_a,
+            iso_b,
+            priv,
+            folder1_new,
+            folder1_old,
+            folder2,
+            blank1,
+            blank2,
+        };
+        auto removed = BlujayOverlay::find_unloaded_duplicate_tabs(tabs);
+        EXPECT_EQ(removed.size(), 1u);
+        EXPECT_EQ(removed[0], tab_ptr(34));
+    }
+
+    // 5. Older unloaded duplicates with children, custom titles, pending first load, pinned, active, or being edited are preserved.
+    {
+        auto url = "https://example.com/protected"sv;
+        auto with_children = make_tab(41, url, false);
+        with_children.has_children = true;
+        auto renamed = make_tab(42, url, false);
+        renamed.has_custom_title = true;
+        auto pending_load = make_tab(43, url, false);
+        pending_load.is_pending_first_load = true;
+        auto pinned = make_tab(44, url, false);
+        pinned.is_pinned = true;
+        auto active = make_tab(45, url, false);
+        active.is_current_in_window = true;
+        auto editing = make_tab(46, url, false);
+        editing.is_being_edited = true;
+        auto plain_old = make_tab(47, url, false);
+
+        Vector<Candidate> tabs {
+            make_tab(40, url, true),
+            with_children,
+            renamed,
+            pending_load,
+            pinned,
+            active,
+            editing,
+            plain_old,
+        };
+        auto removed = BlujayOverlay::find_unloaded_duplicate_tabs(tabs);
+        EXPECT_EQ(removed.size(), 1u);
+        EXPECT_EQ(removed[0], tab_ptr(47));
+    }
+}

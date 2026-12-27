@@ -2137,7 +2137,8 @@ void BlujayOverlay::did_close_tab(Tab& tab)
 {
     m_backdrop.forget_tab(&tab);
     bool const is_private_tab = tab.is_private() == WebView::IsPrivate::Yes;
-    if (!is_private_tab) {
+    bool const suppress_undo = m_suppress_single_tab_undo_capture || m_shared.is_deduplicating_tabs;
+    if (!m_shared.is_deduplicating_tabs && !is_private_tab) {
         if (auto session_tab_id = tab.session_tab_id(); session_tab_id.has_value()) {
             if (auto const& key = tab.session_key(); key.has_value() && !key->is_empty())
                 record_closed_tab_session(*session_tab_id, *key);
@@ -2149,12 +2150,12 @@ void BlujayOverlay::did_close_tab(Tab& tab)
         }
     }
 
-    if (!m_suppress_single_tab_undo_capture && is_private_tab) {
+    if (!suppress_undo && is_private_tab) {
         if (isVisible())
             show_toast(tr("Closed Private tab"));
     }
 
-    if (!m_suppress_single_tab_undo_capture && !is_private_tab) {
+    if (!suppress_undo && !is_private_tab) {
         auto existing_folder = m_tab_tree.folder_of(&tab);
         auto direct_children = m_tab_tree.direct_children(&tab);
         auto custom_title = m_tab_tree.custom_title(&tab);
@@ -2307,6 +2308,145 @@ void BlujayOverlay::did_replace_tab(Tab& old_tab, Tab& new_tab)
     if (isVisible())
         schedule_rows_refresh();
     notify_desk_changed();
+    if (!new_tab.is_loaded() && !is_blank_url(new_tab.url()))
+        schedule_deduplicate_unloaded_tabs();
+}
+
+void BlujayOverlay::did_change_tab_url(Tab& tab)
+{
+    if (!is_blank_url(tab.url()))
+        schedule_deduplicate_unloaded_tabs();
+}
+
+Vector<void*> BlujayOverlay::find_unloaded_duplicate_tabs(ReadonlySpan<DedupTabCandidate> tabs_by_recency)
+{
+    struct DedupKey {
+        String serialized_url;
+        bool is_private { false };
+        Optional<String> session_key;
+        Optional<BlujayTabTree::DeskFolderId> folder_id;
+
+        bool operator==(DedupKey const&) const = default;
+    };
+    struct DedupKeyTraits : public DefaultTraits<DedupKey> {
+        static unsigned hash(DedupKey const& key)
+        {
+            unsigned h = key.serialized_url.hash();
+            h = pair_int_hash(h, key.is_private ? 1u : 0u);
+            h = pair_int_hash(h, key.session_key.has_value() ? key.session_key->hash() : 0u);
+            h = pair_int_hash(h, key.folder_id.has_value() ? u64_hash(*key.folder_id) : 0u);
+            return h;
+        }
+    };
+
+    HashTable<DedupKey, DedupKeyTraits> seen;
+    Vector<void*> to_remove;
+    for (auto const& candidate : tabs_by_recency) {
+        if (!candidate.tab || candidate.is_blank || candidate.serialized_url.is_empty())
+            continue;
+        DedupKey key {
+            .serialized_url = candidate.serialized_url,
+            .is_private = candidate.is_private == WebView::IsPrivate::Yes,
+            .session_key = candidate.session_key,
+            .folder_id = candidate.folder_id,
+        };
+        if (seen.set(AK::move(key)) == AK::HashSetResult::InsertedNewEntry)
+            continue;
+        if (candidate.is_loaded
+            || candidate.is_pending_first_load
+            || candidate.is_current_in_window
+            || candidate.is_pinned
+            || candidate.has_children
+            || candidate.has_custom_title
+            || candidate.is_being_edited) {
+            continue;
+        }
+        to_remove.append(candidate.tab);
+    }
+    return to_remove;
+}
+
+void BlujayOverlay::schedule_deduplicate_unloaded_tabs()
+{
+    if (m_deduplicate_tabs_is_pending || m_shared.is_deduplicating_tabs || m_is_restoring_undo)
+        return;
+    m_deduplicate_tabs_is_pending = true;
+    QTimer::singleShot(0, this, [this] {
+        m_deduplicate_tabs_is_pending = false;
+        deduplicate_unloaded_tabs();
+    });
+}
+
+void BlujayOverlay::deduplicate_unloaded_tabs()
+{
+    if (m_shared.is_deduplicating_tabs || m_is_restoring_undo || m_window.is_closing())
+        return;
+
+    auto ordered_tabs = tabs_by_recency();
+    if (ordered_tabs.size() < 2)
+        return;
+
+    auto windows = desk_windows();
+    Vector<DedupTabCandidate> candidates;
+    candidates.ensure_capacity(ordered_tabs.size());
+    for (auto* tab : ordered_tabs) {
+        if (!tab)
+            continue;
+        auto* owner = tab->browser_window();
+        if (!owner || owner->is_closing())
+            continue;
+        auto url = tab->url();
+        bool is_editing = false;
+        for (auto* window : windows) {
+            if (auto* overlay = window->blujay_overlay(); overlay && overlay->m_inline_edit_tab == tab) {
+                is_editing = true;
+                break;
+            }
+        }
+        candidates.append({
+            .tab = tab,
+            .serialized_url = url.serialize(),
+            .is_blank = is_blank_url(url),
+            .is_loaded = tab->is_loaded(),
+            .is_pending_first_load = tab->is_pending_first_load(),
+            .is_current_in_window = owner->current_tab() == tab,
+            .is_pinned = tab->is_pinned(),
+            .has_children = !m_tab_tree.direct_children(tab).is_empty(),
+            .has_custom_title = m_tab_tree.custom_title(tab).has_value(),
+            .is_being_edited = is_editing,
+            .is_private = tab->is_private(),
+            .session_key = tab->session_key(),
+            .folder_id = m_tab_tree.folder_of(tab),
+        });
+    }
+
+    auto raw_duplicates = find_unloaded_duplicate_tabs(candidates);
+    if (raw_duplicates.is_empty())
+        return;
+
+    Vector<QPointer<Tab>> duplicates;
+    duplicates.ensure_capacity(raw_duplicates.size());
+    for (auto* raw : raw_duplicates)
+        duplicates.append(static_cast<Tab*>(raw));
+
+    TemporaryChange deduplicating { m_shared.is_deduplicating_tabs, true };
+    bool closed_any = false;
+    for (auto const& dup : duplicates) {
+        if (!dup || dup->is_loaded() || dup->is_pending_first_load() || dup->is_pinned())
+            continue;
+        auto* owner = dup->browser_window();
+        if (!owner || owner->is_closing() || owner->current_tab() == dup || owner->tab_count() <= 1)
+            continue;
+        if (!m_tab_tree.direct_children(dup.data()).is_empty() || m_tab_tree.custom_title(dup.data()).has_value())
+            continue;
+        int index = owner->tab_index(dup.data());
+        if (index >= 0) {
+            owner->close_tab_without_keeping_it(index);
+            closed_any = true;
+        }
+    }
+    if (closed_any)
+        schedule_persist_last_used();
 }
 
 void BlujayOverlay::restore_tab_tree()
@@ -2333,34 +2473,32 @@ void BlujayOverlay::restore_tab_tree()
     }
 
     auto path = tab_tree_persistence_path();
-    if (path.is_empty())
-        return;
-
-    auto json = WebView::read_json_file(path);
-    if (json.is_error())
-        return;
-
-    auto state = BlujayTabTree::deserialize_session_state(json.value());
-    HashMap<i64, void*> tab_for_session_id;
-    for (auto* window : desk_windows()) {
-        for (int i = 0; i < window->tab_count(); ++i) {
-            if (auto* tab = window->tab_at(i)) {
-                if (auto session_tab_id = tab->session_tab_id(); session_tab_id.has_value())
-                    tab_for_session_id.set(*session_tab_id, tab);
+    if (!path.is_empty()) {
+        if (auto json = WebView::read_json_file(path); !json.is_error()) {
+            auto state = BlujayTabTree::deserialize_session_state(json.value());
+            HashMap<i64, void*> tab_for_session_id;
+            for (auto* window : desk_windows()) {
+                for (int i = 0; i < window->tab_count(); ++i) {
+                    if (auto* tab = window->tab_at(i)) {
+                        if (auto session_tab_id = tab->session_tab_id(); session_tab_id.has_value())
+                            tab_for_session_id.set(*session_tab_id, tab);
+                    }
+                }
+            }
+            m_tab_tree.clear();
+            m_tab_tree.restore_from_session_state(state, tab_for_session_id);
+            for (auto* window : desk_windows()) {
+                if (auto* trail = window->blujay_history_trail()) {
+                    for (int i = 0; i < window->tab_count(); ++i) {
+                        auto* tab = window->tab_at(i);
+                        if (auto* parent = parent_tab_of(tab); tab && parent && parent->browser_window() == window)
+                            trail->did_open_child_tab(*tab, *parent);
+                    }
+                }
             }
         }
     }
-    m_tab_tree.clear();
-    m_tab_tree.restore_from_session_state(state, tab_for_session_id);
-    for (auto* window : desk_windows()) {
-        if (auto* trail = window->blujay_history_trail()) {
-            for (int i = 0; i < window->tab_count(); ++i) {
-                auto* tab = window->tab_at(i);
-                if (auto* parent = parent_tab_of(tab); tab && parent && parent->browser_window() == window)
-                    trail->did_open_child_tab(*tab, *parent);
-            }
-        }
-    }
+    schedule_deduplicate_unloaded_tabs();
 }
 
 void BlujayOverlay::schedule_persist_tab_tree()

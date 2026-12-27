@@ -134,6 +134,7 @@ public:
     void did_close_tab(Tab&);
     void did_detach_tab(Tab&);
     void did_replace_tab(Tab& old_tab, Tab& new_tab);
+    void did_change_tab_url(Tab&);
     Tab* preferred_tab_after_closing(Tab const& closing_tab) const;
     Tab* find_hidden_desk_tab_for_viewport() const;
     bool is_untouched_blank_tab(Tab const*) const;
@@ -206,6 +207,24 @@ public:
         bool erase_history { false };
     };
     static DroppedTabSessionAction resolve_dropped_tab_session(BlujayTabTree::FolderMode dragged_mode, BlujayTabTree::FolderMode dest_mode, Optional<String> const& dest_session_key);
+
+    struct DedupTabCandidate {
+        void* tab { nullptr };
+        String serialized_url;
+        bool is_blank { false };
+        bool is_loaded { false };
+        bool is_pending_first_load { false };
+        bool is_current_in_window { false };
+        bool is_pinned { false };
+        bool has_children { false };
+        bool has_custom_title { false };
+        bool is_being_edited { false };
+        WebView::IsPrivate is_private { WebView::IsPrivate::No };
+        Optional<String> session_key;
+        Optional<BlujayTabTree::DeskFolderId> folder_id;
+    };
+    // Given Desk tabs ordered from most recent to oldest, returns older unloaded duplicates that are safe to remove.
+    static Vector<void*> find_unloaded_duplicate_tabs(ReadonlySpan<DedupTabCandidate> tabs_by_recency);
 
 protected:
     virtual bool eventFilter(QObject*, QEvent*) override;
@@ -343,6 +362,7 @@ private:
         bool last_used_persist_is_pending { false };
         bool suppress_single_tab_undo_capture { false };
         bool is_restoring_undo { false };
+        bool is_deduplicating_tabs { false };
         u64 next_private_session_counter { 0 };
     };
     static SharedState& shared_desk_state();
@@ -355,6 +375,8 @@ private:
     Tab* tab_from_item(QListWidgetItem const*) const;
     void activate_desk_tab(Tab*);
     void cleanup_untouched_blank_placeholder(Tab* placeholder);
+    void schedule_deduplicate_unloaded_tabs();
+    void deduplicate_unloaded_tabs();
 
     BlujayOverlayList* active_list() const;
     BlujayOverlayList* list_for_pane(Pane) const;
@@ -606,6 +628,7 @@ private:
     Optional<QPoint> m_last_hover_global_pos;
     bool m_rows_refresh_is_pending { false };
     bool m_tab_change_refresh_is_pending { false };
+    bool m_deduplicate_tabs_is_pending { false };
     bool& m_tab_tree_persist_is_pending;
     QPointer<Tab> m_tab_under_overlay;
     // The tab whose address is being edited, when editing started from a highlighted Desk tab.

@@ -585,7 +585,7 @@ QSize BlujayNewTabTip::card_size_hint() const
     QFontMetrics key_metrics(key_font);
 
     QFont text_font = font();
-    text_font.setPixelSize(13.5);
+    text_font.setPixelSize(13);
     text_font.setWeight(QFont::DemiBold);
     QFontMetrics text_metrics(text_font);
 
@@ -754,7 +754,7 @@ void BlujayNewTabTip::paintEvent(QPaintEvent*)
     QFontMetrics key_metrics(key_font);
 
     QFont text_font = font();
-    text_font.setPixelSize(13.5);
+    text_font.setPixelSize(13);
     text_font.setWeight(QFont::DemiBold);
 
     int const key_width = max(26, static_cast<int>(std::ceil(blujay_measure_vector_symbol_text(m_key, key_font, key_metrics))) + 12);

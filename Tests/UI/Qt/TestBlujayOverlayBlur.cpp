@@ -971,6 +971,122 @@ TEST_CASE(dropping_on_a_divider_goes_next_to_the_row_above_it)
     EXPECT(placement == Ladybird::BlujayOverlayDropPlacement::Below);
 }
 
+TEST_CASE(dropping_just_below_an_expanded_folder_or_parent_targets_above_its_first_child)
+{
+    using Kind = Ladybird::BlujayOverlayRowKind;
+    using Placement = Ladybird::BlujayOverlayDropPlacement;
+
+    struct DropResult {
+        QListWidgetItem* target { nullptr };
+        Optional<Placement> zone {};
+    };
+
+    auto send_desk_drop = [](Ladybird::BlujayOverlayList& list, QPoint pos) {
+        DropResult result;
+        list.on_desk_drop = [&](quintptr, QListWidgetItem* target, Placement zone) {
+            result.target = target;
+            result.zone = zone;
+        };
+
+        QMimeData mime;
+        mime.setData("application/x-blujay-desk-tab", "1");
+        QDragEnterEvent enter(QPointF(pos), Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(list.viewport(), &enter);
+        QDropEvent drop(pos, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(list.viewport(), &drop);
+        return result;
+    };
+
+    // Desk: expanded folder, expanded parent tab, and collapsed folder.
+    {
+        Ladybird::BlujayOverlayList list(Ladybird::BlujayOverlayPane::Desk);
+        list.setItemDelegate(new Ladybird::OverlayRowDelegate(Ladybird::DESK_LEFT_GUTTER_PX, &list));
+        list.set_drag_drop_enabled(true);
+        list.resize(400, 500);
+
+        auto add_row = [&](QString const& title, Kind kind, int depth, bool collapsed = false) {
+            auto* item = new QListWidgetItem(title, &list);
+            item->setData(Ladybird::ROW_KIND_ROLE, to_underlying(kind));
+            item->setData(Ladybird::ROW_DEPTH_ROLE, depth);
+            item->setData(Ladybird::ROW_IS_COLLAPSED_ROLE, collapsed);
+            return item;
+        };
+
+        auto* expanded_folder = add_row("Work", Kind::DeskFolder, 0, false);
+        auto* first_child = add_row("Docs", Kind::OpenTab, 1, false);
+        auto* nested_child = add_row("Spec", Kind::OpenTab, 2, false);
+        auto* collapsed_folder = add_row("Later", Kind::DeskFolder, 0, true);
+        add_row("Loose", Kind::OpenTab, 0, false);
+        list.show();
+        QCoreApplication::processEvents();
+
+        auto folder_rect = list.visualItemRect(expanded_folder);
+        auto top_pos = QPoint(folder_rect.center().x(), folder_rect.top() + 2);
+        auto mid_pos = folder_rect.center();
+        auto bottom_pos = QPoint(folder_rect.center().x(), folder_rect.bottom() - 2);
+
+        auto [top_target, top_zone] = send_desk_drop(list, top_pos);
+        EXPECT_EQ(top_target, expanded_folder);
+        EXPECT(top_zone == Placement::Above);
+
+        auto [mid_target, mid_zone] = send_desk_drop(list, mid_pos);
+        EXPECT_EQ(mid_target, expanded_folder);
+        EXPECT(mid_zone == Placement::Onto);
+
+        // Just below the expanded folder (above its first child) drops inside the folder, not outside it.
+        auto [bottom_target, bottom_zone] = send_desk_drop(list, bottom_pos);
+        EXPECT_EQ(bottom_target, first_child);
+        EXPECT(bottom_zone == Placement::Above);
+
+        // Same for an expanded parent tab with visible children.
+        auto parent_rect = list.visualItemRect(first_child);
+        auto parent_bottom = QPoint(parent_rect.center().x(), parent_rect.bottom() - 2);
+        auto [parent_bottom_target, parent_bottom_zone] = send_desk_drop(list, parent_bottom);
+        EXPECT_EQ(parent_bottom_target, nested_child);
+        EXPECT(parent_bottom_zone == Placement::Above);
+
+        // A collapsed folder has no visible children below it, so its bottom zone still targets Below.
+        auto collapsed_rect = list.visualItemRect(collapsed_folder);
+        auto collapsed_bottom = QPoint(collapsed_rect.center().x(), collapsed_rect.bottom() - 2);
+        auto [collapsed_target, collapsed_zone] = send_desk_drop(list, collapsed_bottom);
+        EXPECT_EQ(collapsed_target, collapsed_folder);
+        EXPECT(collapsed_zone == Placement::Below);
+    }
+
+    // Shelf: expanded non-empty folder vs empty expanded folder.
+    {
+        Ladybird::BlujayOverlayList list(Ladybird::BlujayOverlayPane::Shelf);
+        list.setItemDelegate(new Ladybird::OverlayRowDelegate(Ladybird::LEFT_NUMBER_GUTTER_PX, &list));
+        list.set_drag_drop_enabled(true);
+        list.resize(400, 500);
+
+        auto add_row = [&](QString const& title, Kind kind, int depth, bool collapsed = false) {
+            auto* item = new QListWidgetItem(title, &list);
+            item->setData(Ladybird::ROW_KIND_ROLE, to_underlying(kind));
+            item->setData(Ladybird::ROW_DEPTH_ROLE, depth);
+            item->setData(Ladybird::ROW_IS_COLLAPSED_ROLE, collapsed);
+            return item;
+        };
+
+        auto* expanded_folder = add_row("Reading", Kind::ShelfFolder, 0, false);
+        auto* first_bookmark = add_row("Article", Kind::Bookmark, 1, false);
+        auto* empty_folder = add_row("Empty", Kind::ShelfFolder, 0, false);
+        add_row("Standalone", Kind::Bookmark, 0, false);
+        list.show();
+        QCoreApplication::processEvents();
+
+        auto folder_rect = list.visualItemRect(expanded_folder);
+        auto [bottom_target, bottom_zone] = send_desk_drop(list, QPoint(folder_rect.center().x(), folder_rect.bottom() - 2));
+        EXPECT_EQ(bottom_target, first_bookmark);
+        EXPECT(bottom_zone == Placement::Above);
+
+        auto empty_rect = list.visualItemRect(empty_folder);
+        auto [empty_target, empty_zone] = send_desk_drop(list, QPoint(empty_rect.center().x(), empty_rect.bottom() - 2));
+        EXPECT_EQ(empty_target, empty_folder);
+        EXPECT(empty_zone == Placement::Below);
+    }
+}
+
 TEST_CASE(vector_symbol_renderer_draws_arrows_and_icons_without_font_fallback)
 {
     QFont font;

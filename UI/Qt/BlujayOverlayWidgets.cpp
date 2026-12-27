@@ -3168,6 +3168,17 @@ void BlujayOverlayList::update_drop_target(QPoint pos, QMimeData const*)
     } else {
         m_drop_zone = rel_y < 0.5 ? DropZone::Above : DropZone::Below;
     }
+
+    // Visually, the space directly below an expanded folder or parent tab sits above its first visible child,
+    // so dropping there inserts inside that container rather than outside it.
+    if (m_drop_zone == DropZone::Below && m_drop_row + 1 < count()) {
+        auto* next = item(m_drop_row + 1);
+        if (next && (next->flags() & Qt::ItemIsSelectable)
+            && next->data(ROW_DEPTH_ROLE).toInt() > target->data(ROW_DEPTH_ROLE).toInt()) {
+            m_drop_row = m_drop_row + 1;
+            m_drop_zone = DropZone::Above;
+        }
+    }
     viewport()->update();
 }
 

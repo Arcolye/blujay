@@ -9,10 +9,11 @@
 //! https://drafts.fxtf.org/filter-effects-1/#FilterElement
 
 use core::ffi::c_void;
+use core::ptr::NonNull;
 
 use libgfx_rust::image_frame::ImageFrameHandle;
 use libgfx_rust::{
-    Color, CompositingAndBlendingOperator, FloatRect, IntRect, InterpolationColorSpace, enclosing_int_rect,
+    Color, CompositingAndBlendingOperator, FloatRect, IntRect, IntSize, InterpolationColorSpace, enclosing_int_rect,
 };
 
 use crate::css::css_enums::color_interpolation;
@@ -22,12 +23,14 @@ use crate::css::style_value::StyleValueData;
 use crate::css::value_codes::{VALUE_TYPE_LENGTH_PERCENTAGE, VALUE_TYPE_NUMBER};
 use crate::dom::element::Element;
 use crate::dom::id_map::get_an_element_by_id;
-use crate::dom::node::{Node, NodeCell};
+use crate::dom::node::Node;
 use crate::dom::node_class::NodeClassId;
-use crate::dom::node_ref::NodeRef;
+use crate::dom::node_ref::{NodeRef, RawNodeRef};
 use crate::dom::strings::units_equal_ascii;
+use crate::html::decoded_image::{DecodedImageKind, facts_of};
+use crate::html::image_provider::natural_size_of_image_data;
 use crate::html::microsyntaxes::code_units;
-use crate::html::presentational_hints::{attribute_in_no_namespace, equals_ignoring_case};
+use crate::html::presentational_hints::attribute_in_no_namespace;
 use crate::layout::node_data::NodeSlotId;
 use crate::layout::svg_formatting_context::FfiSvgNumberPercentage;
 use crate::painting::host::visual_context::{
@@ -35,7 +38,7 @@ use crate::painting::host::visual_context::{
     SUBREGION_SPECIFIES_X, SUBREGION_SPECIFIES_Y, SvgFilterPrimitiveValues,
 };
 use crate::painting::paint_read::GeometryRead;
-use crate::painting::paintable_geometry::absolute_rect_or_default;
+use crate::painting::paintable_geometry::page_rect_or_default;
 use crate::painting::svg_filter::SvgFilterPrimitive;
 use crate::painting::svg_paint_resources::PublishedSvgFilter;
 use crate::painting::svg_paint_resources::SvgPaintResourceResolution;
@@ -44,21 +47,19 @@ use crate::svg::attribute_parser::{
     parse_svg_integer, parse_svg_number, parse_svg_number_optional_number, parse_svg_preserve_aspect_ratio,
     parse_svg_table_values,
 };
-
-crate::stage::main_thread_ffi_entries!(without_host);
+use crate::svg::style_references::decode_fragment_identifier;
+use crate::svg::svg_fe_image_element;
+use liburl_rust::url::ExcludeFragment;
 
 unsafe extern "C" {
-    /// The natural size of the image of the feImage `element`, zero along an axis where it has none, and its natural
-    /// aspect ratio, zero where it has none, or false if it has no image.
-    fn web_svg_fe_image_natural_size(
-        element: &NodeCell,
-        width: &mut f32,
-        height: &mut f32,
-        aspect_ratio: &mut f32,
-    ) -> bool;
-    /// A frame of the image of the feImage `element` of `width` by `height` pixels, allocated with `new` for the caller
-    /// to adopt, or null if it has none.
-    fn web_svg_fe_image_frame(element: &NodeCell, width: i32, height: i32) -> *mut c_void;
+    /// A frame of the C++ HTML::DecodedImageData `image_data` of `width` by `height` pixels, as `element` draws it,
+    /// allocated with `new` for the caller to adopt, or null if it has none.
+    fn web_html_decoded_image_data_frame(
+        image_data: NonNull<c_void>,
+        element: RawNodeRef,
+        width: i32,
+        height: i32,
+    ) -> *mut c_void;
 }
 
 /// The value of the attribute of `element` in no namespace whose local name is `name`, as the code units of a filter
@@ -307,21 +308,18 @@ fn color_table(element: Element<'_>) -> Box<[u8; 256]> {
 /// The image an feImage draws, and what the builder needs to know of it, or none where it has no frame to draw.
 fn set_image(primitive: &mut SvgFilterPrimitive, element: Element<'_>, dest_width: i32, dest_height: i32) {
     let values = &mut primitive.values;
-    let mut natural_width = 0.0;
-    let mut natural_height = 0.0;
-    let mut aspect_ratio = 0.0;
-    // SAFETY: The element is a live feImage element.
-    let has_image = unsafe {
-        web_svg_fe_image_natural_size(
-            element.node().cell(),
-            &mut natural_width,
-            &mut natural_height,
-            &mut aspect_ratio,
-        )
-    };
-    if !has_image {
+    let Some(image_data) = svg_fe_image_element::image_data(NodeRef::from(element.node())) else {
         return;
-    }
+    };
+    // SAFETY: The element keeps its image data alive, and the filter graph is built on the main thread.
+    let natural_size = unsafe { natural_size_of_image_data(image_data) };
+    let mut natural_width = natural_size.width.value.to_float();
+    let mut natural_height = natural_size.height.value.to_float();
+    let aspect_ratio = if natural_size.has_aspect_ratio {
+        natural_size.aspect_ratio_numerator.to_float() / natural_size.aspect_ratio_denominator.to_float()
+    } else {
+        0.0
+    };
     // A vector image draws at whatever size it's asked for, letterboxing itself into a size of another aspect
     // ratio. So ask for a frame of the image's own aspect ratio, large enough to cover the filtered element,
     // but no larger along either axis than the largest frame that size would ask for anyway.
@@ -345,8 +343,10 @@ fn set_image(primitive: &mut SvgFilterPrimitive, element: Element<'_>, dest_widt
         frame_width = ((natural_width * scale).ceil() as i32).max(1);
         frame_height = ((natural_height * scale).ceil() as i32).max(1);
     }
-    // SAFETY: The element is a live feImage element.
-    let frame = unsafe { web_svg_fe_image_frame(element.node().cell(), frame_width, frame_height) };
+    // SAFETY: The element keeps its image data alive.
+    let frame = unsafe {
+        web_html_decoded_image_data_frame(image_data, NodeRef::from(element.node()), frame_width, frame_height)
+    };
     if frame.is_null() {
         return;
     }
@@ -456,6 +456,7 @@ fn filter_primitive(element: Element<'_>, dest_width: i32, dest_height: i32) -> 
                     ("atop", 4),
                     ("xor", 5),
                     ("arithmetic", 6),
+                    ("lighter", 7),
                 ],
                 0,
             ) as u8,
@@ -506,19 +507,18 @@ fn filter_primitive(element: Element<'_>, dest_width: i32, dest_height: i32) -> 
     } else if class_id == NodeClassId::SVGFEMorphologyElement {
         values.kind = Kind::Morphology;
         // https://drafts.fxtf.org/filter-effects/#element-attrdef-femorphology-operator
-        // NB: Erode is 1 and dilate is 2. A value other than erode, which matches without its case, dilates.
-        values.morphology_operator = match attribute_in_no_namespace(element, ak::fly_string_raw!("operator")) {
-            Some(value) if !equals_ignoring_case(value.units(), "erode") => 2,
-            _ => 1,
-        };
+        values.morphology_operator = enumeration_attribute(
+            element,
+            ak::fly_string_raw!("operator"),
+            &[("erode", 1), ("dilate", 2)],
+            1,
+        ) as u8;
         (values.radius_x, values.radius_y) =
             number_optional_number_attribute(element, ak::fly_string_raw!("radius"), 0.0);
     } else if class_id == NodeClassId::SVGFEOffsetElement {
         values.kind = Kind::Offset;
-        // NB: Each of dx and dy is read as a number followed by an optional second number, of which dx is the first
-        //     number of its attribute and dy the second of its own.
-        values.dx = number_optional_number_attribute(element, ak::fly_string_raw!("dx"), 0.0).0;
-        values.dy = number_optional_number_attribute(element, ak::fly_string_raw!("dy"), 0.0).1;
+        values.dx = number_attribute(element, ak::fly_string_raw!("dx"), 0.0);
+        values.dy = number_attribute(element, ak::fly_string_raw!("dy"), 0.0);
     } else if class_id == NodeClassId::SVGFEDropShadowElement {
         values.kind = Kind::DropShadow;
         // The initial value for stdDeviation is 2.
@@ -602,18 +602,19 @@ pub(crate) fn filter_fits_primitive_budget(filter: Node<'_>, primitives_used: &m
     true
 }
 
-/// Adds the primitives of the `<filter>` `filter` to `primitives_used`, and answers whether they fit, as
-/// filter_fits_primitive_budget() does.
-///
-/// # Safety
-///
-/// `filter` must be a live SVGFilterElement, and the call must be made on the main thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_svg_filter_fits_primitive_budget(filter: &NodeCell, primitives_used: &mut usize) -> bool {
-    // SAFETY: Guaranteed by the caller.
-    let main_thread = unsafe { main_thread() };
-    // SAFETY: The filter is live.
-    filter_fits_primitive_budget(unsafe { Node::from_cell(filter, &main_thread) }, primitives_used)
+/// The size that a filter of the box in `slot` renders the images it draws for.
+pub(crate) fn filtered_box_size(rows: &impl GeometryRead, slot: NodeSlotId) -> IntSize {
+    let rect = page_rect_or_default(rows, slot).on_page();
+    let rect = enclosing_int_rect(FloatRect {
+        x: rect.x.to_float(),
+        y: rect.y.to_float(),
+        width: rect.width.to_float(),
+        height: rect.height.to_float(),
+    });
+    IntSize {
+        width: rect.width,
+        height: rect.height,
+    }
 }
 
 /// Resolves the SVG filter that the `url()` value `url` of the filter list of the row in `slot` names, of the layout of
@@ -653,38 +654,81 @@ pub(crate) fn resolve_filter_reference(
     if primitive_has_no_style {
         return SvgPaintResourceResolution::NotYet;
     }
-    let rect = absolute_rect_or_default(rows, slot);
-    let dest_size = enclosing_int_rect(FloatRect {
-        x: rect.x.to_float(),
-        y: rect.y.to_float(),
-        width: rect.width.to_float(),
-        height: rect.height.to_float(),
-    });
-    push_filter_primitives(filter, published, dest_size.width, dest_size.height);
+    let size = filtered_box_size(rows, slot);
+    push_filter_primitives(filter, published, size.width, size.height);
+    published.vector_images_rendered_for = filter
+        .children()
+        .filter(|child| child.class_id() == NodeClassId::SVGFEImageElement)
+        .filter_map(|child| svg_fe_image_element::image_data(NodeRef::from(child)))
+        // SAFETY: The element keeps its image data alive.
+        .any(|image_data| unsafe { facts_of(image_data) }.kind == DecodedImageKind::Vector)
+        .then_some(size);
     SvgPaintResourceResolution::Resolved
 }
 
-/// Builds the filter graph of the `<filter>` `filter` into `sink`, for an element whose painted size is `dest_width` by
-/// `dest_height` device pixels: its filter region and each of its primitives, in order.
-///
-/// # Safety
-///
-/// `filter` must be a live SVGFilterElement and `sink` a live PublishedSvgFilter that nothing else uses during the call,
-/// and the call must be made on the main thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_svg_filter_push_primitives(
-    filter: &NodeCell,
-    sink: *mut c_void,
-    dest_width: i32,
-    dest_height: i32,
-) {
-    // SAFETY: Guaranteed by the caller.
-    let main_thread = unsafe { main_thread() };
-    // SAFETY: Guaranteed by the caller.
-    let published = unsafe { &mut *sink.cast::<PublishedSvgFilter>() };
-    // SAFETY: The filter is live.
-    let filter = unsafe { Node::from_cell(filter, &main_thread) };
-    push_filter_primitives(filter, published, dest_width, dest_height);
+/// The code units of the fragment of `url`, percent-decoded, if `url` is a URL of the document of `node`.
+fn fragment_of_local_url(node: NodeRef, url: &ak::Utf16String) -> Option<Vec<u16>> {
+    let units = code_units(url.as_units());
+    if let Some(fragment) = units.strip_prefix(&[u16::from(b'#')]) {
+        return Some(decode_fragment_identifier(fragment));
+    }
+    let url = node.document_object().encoding_parse_url(url.as_units())?;
+    let document_url = node.document().document_core().url.get();
+    if url.serialize(ExcludeFragment::Yes) != document_url.serialize(ExcludeFragment::Yes) {
+        return None;
+    }
+    Some(decode_fragment_identifier(
+        &url.fragment()?.encode_utf16().collect::<Vec<_>>(),
+    ))
+}
+
+/// The filter graph of the `<filter>` that `url` in the filter list of the 2D context of `canvas` names, whose style is
+/// up to date, for a bitmap of `width` by `height` pixels, if there is one that applies. Its primitives are added to
+/// `primitives_used`, and `origin_clean` is unset if it draws an image that is not origin-clean.
+pub(crate) fn resolve_canvas_filter_reference(
+    main_thread: &mut MainThread<'_>,
+    canvas: NodeRef,
+    url: &ak::Utf16String,
+    (width, height): (i32, i32),
+    primitives_used: &mut usize,
+    origin_clean: &mut bool,
+) -> Option<PublishedSvgFilter> {
+    let id = fragment_of_local_url(canvas, url).filter(|id| !id.is_empty())?;
+    let filter = get_an_element_by_id(canvas.document(), ak::Utf16StringUnits::Utf16(&id))
+        .filter(|element| element.class_id() == NodeClassId::SVGFilterElement)?;
+
+    // A filter inside a display:none subtree isn't rendered, and leaves the draw unfiltered.
+    let is_rendered = |element: Element<'_>| {
+        element
+            .installed_style()
+            .is_some_and(|style| !style.computed_values().display().is_none())
+    };
+    let mut ancestor = Some(filter);
+    while let Some(element) = ancestor.and_then(|node| node.read(main_thread).as_element()) {
+        if !is_rendered(element) {
+            return None;
+        }
+        ancestor = ancestor.and_then(NodeRef::parent);
+    }
+
+    // NB: Every filter a list refers to counts toward one budget, as a CSS filter's one resolved filter does.
+    let filter = filter.read(main_thread);
+    if !filter_fits_primitive_budget(filter, primitives_used) {
+        return None;
+    }
+    // NB: An image that hasn't loaded yet draws nothing, since only the frames available now go to the compositor.
+    let draws_cross_origin_image = filter
+        .children()
+        .filter(|child| child.class_id() == NodeClassId::SVGFEImageElement)
+        .filter_map(|child| svg_fe_image_element::image_data(NodeRef::from(child)))
+        // SAFETY: The element keeps its image data alive.
+        .any(|image_data| unsafe { facts_of(image_data) }.is_cors_cross_origin.get());
+    if draws_cross_origin_image {
+        *origin_clean = false;
+    }
+    let mut published = PublishedSvgFilter::default();
+    push_filter_primitives(filter, &mut published, width, height);
+    Some(published)
 }
 
 /// Builds the filter graph of the `<filter>` `filter` into `published`, for an element whose painted size is

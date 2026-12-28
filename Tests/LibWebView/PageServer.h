@@ -21,15 +21,22 @@
 namespace Test {
 
 struct PageResponse {
+    StringView status { "200 OK"sv };
     StringView content_type { "text/html"sv };
     StringView headers {};
     StringView body {};
     bool hold { false };
+    bool hold_last_byte { false };
 };
 
 class PageServer {
 public:
     explicit PageServer(Function<PageResponse(StringView path)> respond)
+        : PageServer([respond = move(respond)](StringView path, StringView) { return respond(path); })
+    {
+    }
+
+    explicit PageServer(Function<PageResponse(StringView path, StringView request_head)> respond)
         : m_respond(move(respond))
     {
         m_server = MUST(Core::TCPServer::try_create());
@@ -57,6 +64,22 @@ public:
             MUST(connection->socket->write_until_depleted(connection->held_response->bytes()));
             connection->held_response.clear();
         }
+    }
+
+    void drop_held_responses()
+    {
+        for (auto& connection : m_connections) {
+            if (!connection->held_response.has_value() || connection->closed)
+                continue;
+            connection->socket->on_ready_to_read = nullptr;
+            connection->socket->close();
+            connection->closed = true;
+        }
+    }
+
+    bool holds_a_response() const
+    {
+        return any_of(m_connections, [](auto const& connection) { return connection->held_response.has_value() && !connection->closed; });
     }
 
     // Whether the client closed every connection whose response is held.
@@ -98,9 +121,16 @@ private:
             return;
 
         auto path = data.split_view("\r\n"sv)[0].split_view(' ')[1];
-        auto response = m_respond(path);
-        auto response_text = ByteString::formatted("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n{}\r\n{}",
-            response.content_type, response.body.length(), response.headers, response.body);
+        auto response = m_respond(path, data);
+        auto response_text = ByteString::formatted("HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n{}\r\n{}",
+            response.status, response.content_type, response.body.length(), response.headers, response.body);
+        if (response.hold_last_byte) {
+            VERIFY(!response.body.is_empty());
+            auto prefix_length = response_text.length() - 1;
+            connection.held_response = response_text.substring(prefix_length);
+            MUST(connection.socket->write_until_depleted(response_text.bytes().trim(prefix_length)));
+            return;
+        }
         if (response.hold) {
             connection.held_response = move(response_text);
             return;
@@ -110,7 +140,7 @@ private:
         connection.data.clear();
     }
 
-    Function<PageResponse(StringView path)> m_respond;
+    Function<PageResponse(StringView path, StringView request_head)> m_respond;
     RefPtr<Core::TCPServer> m_server;
     Vector<NonnullOwnPtr<Connection>> m_connections;
 };

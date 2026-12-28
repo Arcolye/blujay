@@ -9,6 +9,7 @@ if (LINUX AND NOT ANDROID)
     pkg_check_modules(WAYLAND_CLIENT IMPORTED_TARGET wayland-client)
     # The Wayland scanner is used for external activation, direct page presentation and pointer lock.
     pkg_check_modules(WAYLAND_SCANNER wayland-scanner)
+    pkg_check_modules(XSCRNSAVER IMPORTED_TARGET xscrnsaver)
     pkg_check_modules(XCB_ICCCM REQUIRED IMPORTED_TARGET xcb-icccm)
 endif()
 
@@ -46,11 +47,13 @@ add_library(ladybird_impl STATIC
     DownloadPresentation.cpp
     DownloadsPage.cpp
     BrowserWindow.cpp
+    CardDialog.cpp
     ChromeStyle.cpp
     CompositorLayersWindow.cpp
     ContextMenus.cpp
     CrashReportReviewWidget.cpp
     DevToolsBanner.cpp
+    DisplaySourcePicker.cpp
     ElidedLabel.cpp
     EventLoopImplementationQt.cpp
     EventLoopImplementationQtEventTarget.cpp
@@ -74,6 +77,7 @@ add_library(ladybird_impl STATIC
     NativeWindowContainer.cpp
     NotificationBar.cpp
     PageCard.cpp
+    PageCover.cpp
     PageDialogs.cpp
     PerformanceMonitorWidget.cpp
     PageHost.cpp
@@ -96,6 +100,7 @@ add_library(ladybird_impl STATIC
     StringUtils.cpp
     SuggestionProvider.cpp
     SystemAppearance.cpp
+    SystemIdleTime.cpp
     Tab.cpp
     TabBar.cpp
     Theme.cpp
@@ -127,8 +132,12 @@ if (TARGET Qt6::Positioning)
 endif()
 
 if (LINUX AND NOT ANDROID)
-    target_sources(ladybird_impl PRIVATE DefaultBrowserLinux.cpp ExternalURLActivationToken.cpp ExternalURLHandler.cpp X11Window.cpp X11Window.h)
-    target_link_libraries(ladybird_impl PRIVATE LibThreading PkgConfig::GIO PkgConfig::XCB_ICCCM)
+    target_sources(ladybird_impl PRIVATE DefaultBrowserLinux.cpp ExternalURLActivationToken.cpp ExternalURLHandler.cpp VerticalTextCursorLinux.cpp X11Window.cpp X11Window.h)
+    target_link_libraries(ladybird_impl PRIVATE LibThreading Qt::DBus PkgConfig::GIO PkgConfig::XCB_ICCCM)
+    if (XSCRNSAVER_FOUND)
+        target_link_libraries(ladybird_impl PRIVATE PkgConfig::XSCRNSAVER)
+        target_compile_definitions(ladybird_impl PRIVATE LADYBIRD_HAS_XSCREENSAVER)
+    endif()
     if (WAYLAND_CLIENT_FOUND)
         target_sources(ladybird_impl PRIVATE WaylandWindow.cpp WaylandWindow.h)
         target_link_libraries(ladybird_impl PRIVATE PkgConfig::WAYLAND_CLIENT)
@@ -208,6 +217,7 @@ if (APPLE)
         SpellCheckerMac.mm
         SystemAppearanceMac.mm
         TranslateIconMac.mm
+        VerticalTextCursorMac.mm
         WebContentViewAccessibility.mm
         WebContentViewMac.mm
     )
@@ -222,6 +232,7 @@ if (APPLE)
         SpellCheckerMac.mm
         TranslateIconMac.mm
         TranslatorMac.mm
+        VerticalTextCursorMac.mm
         WebContentViewAccessibility.mm
         PROPERTIES COMPILE_FLAGS "-fobjc-arc"
     )
@@ -325,12 +336,18 @@ if (HAS_DIRECTX)
 endif()
 
 if (WIN32)
-    target_sources(ladybird_impl PRIVATE CaptureAuthorizerWindows.cpp DefaultBrowserWindows.cpp SpellCheckerWindows.cpp TouchpadGesturesWindows.cpp)
+    target_sources(ladybird_impl PRIVATE CaptureAuthorizerWindows.cpp DefaultBrowserWindows.cpp DisplaySourcesWindows.cpp SpellCheckerWindows.cpp TouchpadGesturesWindows.cpp)
     target_link_libraries(ladybird_impl PRIVATE dwmapi runtimeobject shlwapi)
+else()
+    target_sources(ladybird_impl PRIVATE DisplaySources.cpp)
 endif()
 
 qt_add_executable(ladybird main.cpp ladybird.qrc)
 target_link_libraries(ladybird PRIVATE ladybird_impl)
+
+if (LINUX AND (LADYBIRD_BUILD_QT OR LADYBIRD_BUNDLED_QT))
+    target_compile_definitions(ladybird PRIVATE LADYBIRD_BUNDLED_QT)
+endif()
 
 if (LINUX AND TARGET TestUIQt)
     # TestUIQt also launches the browser offscreen. Static Qt needs the plugin in both executables.

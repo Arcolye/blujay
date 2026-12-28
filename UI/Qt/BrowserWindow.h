@@ -9,6 +9,7 @@
 
 #include <AK/Array.h>
 #include <AK/HashMap.h>
+#include <AK/HashTable.h>
 #include <AK/Optional.h>
 #include <AK/ScopeGuard.h>
 #include <AK/kmalloc.h>
@@ -31,6 +32,7 @@
 #include <QMainWindow>
 #include <QPushButton>
 
+class QShortcut;
 class QIcon;
 class QPropertyAnimation;
 class QTimer;
@@ -198,6 +200,9 @@ public:
     Tab* tab_at(int index) const { return m_tabs_container->tab(index); }
     ExtensionSidePanel* extension_side_panel(u64 view_id) const { return m_extension_side_panels.get(view_id).value_or(nullptr); }
     ExtensionSidePanel& open_extension_side_panel(Optional<u64> hub_view_id, String extension_id);
+    static QList<QKeySequence> window_shortcuts();
+    void update_extension_shortcuts();
+    void activate_extension_command(String const&);
     void update_extension_side_panel_header();
     void set_extension_side_panel_visible(ExtensionSidePanel&, bool);
     void close_extension_side_panel(ExtensionSidePanel&);
@@ -206,7 +211,13 @@ public:
     BookmarksBar& bookmarks_bar() const { return m_tabs_container->bookmarks_bar(); }
     // Closes a tab that isn't worth reopening, such as an empty tab that other tabs took the place of.
     void close_tab_without_keeping_it(int index);
-    void discard_tab(Tab&);
+
+    enum class TabsToClose {
+        Other,
+        Following,
+    };
+    void request_to_close_tabs(Tab& reference_tab, TabsToClose);
+    void discard_tab(Tab&, u64 generation);
     // If the user may unload the tab, the views of the other tabs unloaded along with it.
     Optional<Vector<u64>> other_tabs_to_unload_with(Tab&);
     void unload_tab(Tab&);
@@ -242,13 +253,15 @@ public:
     void reposition_page_cards();
 
     Tab* activate_tab_with_url(URL::URL const&, URL::ExcludeFragment);
+    virtual void request_window_close(Function<void(bool closed)> on_complete) override;
     virtual void request_close_preflight(Function<void(bool approved)> on_complete) override;
     // Brings the window forward for a page's beforeunload prompt during an application-wide close check.
     void raise_for_close_prompt();
     // The tab showing this view, if it's one of this window's.
     Tab* tab_for_view(RemoteView const&) const;
     Tab& create_new_tab(Web::HTML::ActivateTab, Optional<u64> hub_view_id, Optional<WebView::IsPrivate> = {}, Optional<String> session_key = {});
-    virtual bool is_window_close_approved() const override { return m_window_close_approved; }
+    virtual bool is_window_close_approved() const override;
+    bool is_deciding_on_downloads() const { return m_is_deciding_on_downloads; }
     void report_activation_to_session_store();
     virtual void cancel_window_close_preflight() override;
     void on_tab_load_start(Tab&);
@@ -305,8 +318,9 @@ public:
     // Returns the rect made no larger than the bounds, and moved to be inside them.
     static QRect rect_fitted_into(QRect, QRect const& bounds);
     void place_popup_window(Web::HTML::WebViewHints const&, QScreen const& opener_screen);
+    bool close_tab_for_extension(int index);
     // Opens the window that a page asked for with window.open(), for the view of the page in it.
-    static void open_popup_window(Web::HTML::WebViewHints const&, WebView::IsPrivate, u64 hub_view_id, QScreen const& opener_screen);
+    static BrowserWindow& open_popup_window(Web::HTML::WebViewHints const&, WebView::IsPrivate, u64 hub_view_id, QScreen const& opener_screen);
 
 public slots:
     void tab_title_changed(int index, QString const&);
@@ -314,7 +328,7 @@ public slots:
     void tab_audio_state_changed(int index);
     Tab& new_tab_from_url(URL::URL const&, Web::HTML::ActivateTab, TabLocation, Optional<WebView::IsPrivate> = {}, Optional<String> session_key = {});
     Tab& new_deferred_tab_from_url(URL::URL const&, Optional<String> title = {}, TabLocation = TabLocation::end(), Optional<WebView::IsPrivate> = {}, Optional<String> session_key = {});
-    void open_new_tab(TabLocation = TabLocation::end());
+    void open_new_tab(TabLocation = TabLocation::end(), bool allow_scripts_to_close = false);
     void activate_tab(int index);
     bool definitely_close_tab(int index);
     void move_tab(int old_index, int new_index);
@@ -344,7 +358,12 @@ public:
 
 private:
     void update_pointer_lock_toast();
-    bool close_tab(int index, SessionStore::KeepForReopening);
+    enum class CloseForExtension {
+        No,
+        Yes,
+    };
+    bool close_tab(int index, SessionStore::KeepForReopening, CloseForExtension = CloseForExtension::No);
+    class TabCloseOperation;
     virtual bool event(QEvent*) override;
     virtual bool eventFilter(QObject*, QEvent*) override;
     virtual void resizeEvent(QResizeEvent*) override;
@@ -363,19 +382,22 @@ private:
     void initialize_tab(Tab*, Optional<SessionStore::ReopenedTab> = {});
     void initialize_tab_view(Tab*);
     void uninitialize_tab(Tab*);
+    virtual void title_preface_changed() override;
     void update_window_title(QString const&);
     void register_window_with_session_store();
     void sync_session_tab_order();
     // Sends the Hub a complete report of the window, as each change of its tabs, its state or its focus does, with the
     // view of the tab that the user moved, if a move made the report.
     void report_window_to_hub(Optional<u64> moved_view_id = {});
+    bool close_after_preflight();
+    Function<void()> confirm_stopping_downloads();
     void begin_window_close_preflight(Function<void(bool approved)> on_complete = {});
 
     void set_current_tab(Tab* tab);
     Qt::Edges resize_edges_for_position(QPoint const&) const;
     Optional<Qt::CursorShape> resize_cursor_for_edges(Qt::Edges) const;
     void update_resize_cursor(QPoint const&);
-    void refresh_resize_cursor_at_current_position(bool force_reapply = false);
+    void refresh_resize_cursor(QPoint const&);
     void clear_resize_cursor();
     void set_client_side_decoration_flags(bool);
 #if defined(AK_OS_WINDOWS)
@@ -424,6 +446,8 @@ private:
 
     TabWidget* m_tabs_container { nullptr };
     HashMap<u64, ExtensionSidePanel*> m_extension_side_panels;
+    Vector<QShortcut*> m_extension_shortcuts;
+    HashTable<String> m_extension_digit_shortcuts;
     Tab* m_current_tab { nullptr };
 
     struct SidebarLayout {
@@ -478,11 +502,11 @@ private:
     Function<void(bool approved)> m_window_close_preflight_on_complete;
     bool m_window_close_approved { false };
     bool m_is_closing { false };
+    bool m_is_deciding_on_downloads { false };
+    QPointer<TabCloseOperation> m_tab_close_operation;
 
     ExclusiveAccessToast* m_toast { nullptr };
     FullscreenMode* m_fullscreen_mode { nullptr };
-    // Determine if window should restore to maximized or normal, when exiting fullscreen.
-    bool m_resize_cursor_active { false };
     // The widget the last left button press in the window landed on, so a double click can tell whether its first
     // click landed on the same widget as its second.
     QPointer<QWidget> m_last_left_press_widget;

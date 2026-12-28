@@ -1,41 +1,23 @@
 set(SOURCES
-    AnimatedImage.cpp
     BackingStoreFactory.cpp
     BitmapExport.cpp
     CanvasHost.cpp
     ColorSpaceSkia.cpp
     CompositorState.cpp
-    ContextRasterTargets.cpp
     DisplayListRasterCache.cpp
     DrawnResources.cpp
     FontSkia.cpp
     GainMapSkia.cpp
-    ConnectionFromClient.cpp
-    ConnectionFromPresentation.cpp
-    ConnectionFromWebContent.cpp
     OpenGLContext.cpp
+    OverlayLabel.cpp
     PaintingSurface.cpp
     PresentableSurface.cpp
-    RenderClockConnection.cpp
     SkiaBackendContext.cpp
     SkiaPainter.cpp
     SkiaUtils.cpp
-    VideoFrameHolds.cpp
     VideoFrameSkia.cpp
     VideoFrameView.cpp
-    VideoPresentationClient.cpp
     VSyncScheduler.cpp
-)
-
-set(GENERATED_SOURCES
-    CompositorControlClientEndpoint.h
-    CompositorControlServerEndpoint.h
-    CompositorPresentationClientEndpoint.h
-    CompositorPresentationServerEndpoint.h
-    CompositorWebContentClientEndpoint.h
-    CompositorWebContentServerEndpoint.h
-    RenderClockClientEndpoint.h
-    RenderClockServerEndpoint.h
 )
 
 import_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME compositor_core FEATURES allocator FFI_HEADER CompositorCoreRustFFI.h)
@@ -44,8 +26,7 @@ target_link_libraries(compositor_core INTERFACE LibCore LibGfx LibMediaCodecs)
 target_link_libraries(compositor_core INTERFACE $<LINK_ONLY:harfbuzz>)
 test_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME compositor_core)
 
-add_library(compositorservice STATIC ${SOURCES} ${GENERATED_SOURCES})
-ladybird_generated_sources(compositorservice)
+add_library(compositorservice STATIC ${SOURCES})
 
 add_executable(Compositor main.cpp)
 
@@ -61,7 +42,7 @@ target_include_directories(compositorservice PRIVATE ${LADYBIRD_SOURCE_DIR}/Serv
 target_link_libraries(Compositor PRIVATE compositorservice LibCore LibGfx LibMain LibPlatformFeatures LibSandbox)
 # ANGLE must precede Skia so macOS GLES symbols bind to ANGLE rather than the
 # OpenGL framework pulled in by Skia.
-target_link_libraries(compositorservice PRIVATE LibCore LibGfx LibImageDecoderClient LibIPC LibMediaCodecs LibCompositing compositor_core ${ANGLE_TARGETS} skia)
+target_link_libraries(compositorservice PRIVATE LibCore LibGfx LibIPC LibMediaCodecs LibCompositing compositor_core ${ANGLE_TARGETS} skia)
 
 if (HAS_FONTCONFIG)
     target_link_libraries(compositorservice PRIVATE Fontconfig::Fontconfig)
@@ -69,7 +50,7 @@ if (HAS_FONTCONFIG)
 endif()
 
 if (HAS_DIRECTX)
-    target_sources(compositorservice PRIVATE Direct3DCompletionFence.cpp)
+    target_sources(compositorservice PRIVATE Direct3DCompletionFence.cpp SkiaDirect3DMemoryAllocator.cpp)
 endif()
 
 if (HAS_VULKAN)
@@ -86,7 +67,7 @@ if (HAS_DIRECTX)
 endif()
 
 if (APPLE)
-    target_sources(compositorservice PRIVATE MainDispatchQueue.mm VideoFrameSkia.mm)
+    target_sources(compositorservice PRIVATE VideoFrameSkia.mm)
     target_link_libraries(compositorservice PUBLIC "-framework AVFoundation" "-framework CoreGraphics" "-framework CoreMedia" "-framework CoreVideo" "-framework IOSurface" "-framework QuartzCore")
 endif()
 

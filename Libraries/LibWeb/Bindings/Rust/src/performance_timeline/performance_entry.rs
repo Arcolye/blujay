@@ -7,10 +7,8 @@
 
 //! PerformanceEntry, https://w3c.github.io/performance-timeline/#the-performanceentry-interface
 
-use core::cell::Cell;
-
 use ak::Utf16String;
-use libjs_rust::api::{MarkedVec, ThrowCompletionOr, Trace, Value};
+use libjs_rust::api::{MarkedVec, RecordedCell, ThrowCompletionOr, Trace, Value};
 
 use crate::bindings::WebIdlResult;
 use crate::bindings::conversions::ToJs;
@@ -32,8 +30,8 @@ pub(crate) struct PerformanceEntry {
     name: Utf16String,
     entry_type: Utf16String,
     start_time: f64,
-    duration: Cell<f64>,
-    object: Cell<Option<AnyPerformanceEntry>>,
+    duration: f64,
+    object: RecordedCell<Option<AnyPerformanceEntry>>,
 }
 
 impl Wrappable for PerformanceEntry {}
@@ -44,8 +42,8 @@ impl PerformanceEntry {
             name,
             entry_type,
             start_time,
-            duration: Cell::new(duration),
-            object: Cell::new(None),
+            duration,
+            object: RecordedCell::new(None),
         }
     }
 
@@ -88,10 +86,6 @@ impl PerformanceEntry {
 
     pub(crate) fn duration(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<f64> {
         Ok(self.object().duration())
-    }
-
-    pub(crate) fn set_duration(&self, duration: f64) {
-        self.duration.set(duration);
     }
 }
 
@@ -205,7 +199,7 @@ impl AnyPerformanceEntry {
         // The getter steps for the duration attribute are to return 0 if this’s end time is 0; otherwise this’s end time
         // - this’s startTime.
         // NB: initialize() keeps the result of these steps, and the specs that set the duration attribute keep theirs.
-        self.entry().duration.get()
+        self.entry().duration
     }
 
     /// https://w3c.github.io/timing-entrytypes-registry/#dfn-should-add-entry

@@ -91,33 +91,12 @@ void CellAllocator::initialize_block(void* context, void* block)
     HeapBlock::initialize(block, allocator.m_heap, allocator);
 }
 
-// Frees the slot of a cell for LibGC's Rust core: runs its destructor first if it died, and marks it dead.
-void CellAllocator::free_cell(void* context, void* address, bool destroy)
-{
-    auto& allocator = *static_cast<CellAllocator*>(context);
-    auto* cell = static_cast<Cell*>(address);
-    VERIFY(cell->state() == Cell::State::Live);
-    if (auto* destroy_cell = allocator.type_info().destroy; destroy && destroy_cell) {
-        allocator.m_heap.will_destroy_swept_cell({});
-        destroy_cell(cell);
-        allocator.m_heap.did_destroy_swept_cell({});
-    }
-    cell->set_state(Cell::State::Dead);
-
-#ifdef HAS_ADDRESS_SANITIZER
-    // NB: The header of a free cell, where its state is, stays accessible.
-    auto after_header = round_up_to_power_of_two(reinterpret_cast<uintptr_t>(cell) + HeapBlock::min_possible_cell_size, 8);
-    VERIFY(after_header - reinterpret_cast<uintptr_t>(cell) <= allocator.cell_size());
-    ASAN_POISON_MEMORY_REGION(reinterpret_cast<void*>(after_header), allocator.cell_size() - (after_header - reinterpret_cast<uintptr_t>(cell)));
-#endif
-}
-
 CellAllocator::CellAllocator(Heap& heap, CellAllocatorDescriptorBase& descriptor)
     : m_descriptor(descriptor)
     , m_block_allocator(descriptor.block_allocator())
     , m_heap(heap)
 {
-    m_local.cell_size = cell_size();
+    m_local.stride = cell_size();
     FFI::AllocatorConfig config {
         .heap_region_base = heap_region_base(),
         .heap = &heap,
@@ -128,10 +107,13 @@ CellAllocator::CellAllocator(Heap& heap, CellAllocatorDescriptorBase& descriptor
         .cell_size = static_cast<u32>(cell_size()),
         .traced_on_owner_thread_only = descriptor.trace_thread() == TraceThread::OwnerThreadOnly,
         .movable = descriptor.is_movable(),
+        .has_write_barriers = descriptor.has_write_barriers(),
+        .cache_external_memory_size = descriptor.has_write_barriers() && type_info().external_memory_size,
+        .values_offset = descriptor.values_offset(),
         .large = descriptor.is_large(),
         .context = this,
         .initialize_block = initialize_block,
-        .free_cell = free_cell,
+        .block_sweeps_in_progress = &heap.block_sweeps_in_progress({}),
     };
     m_allocator = FFI::rust_gc_allocator_create(&config);
 }
@@ -141,12 +123,12 @@ CellAllocator::~CellAllocator()
     FFI::rust_gc_allocator_destroy(m_allocator);
 }
 
-// NB: LibGC's Rust core reads whether a type has a destructor from here, see TYPE_INFO_DESTROY_OFFSET.
+// NB: LibGC's Rust core reads the destructor of a type from here, see TYPE_INFO_DESTROY_OFFSET.
 static_assert(__builtin_offsetof(CellTypeInfo, destroy) == 32);
 static_assert(sizeof(CellAllocator::LocalFreeCells) == sizeof(FFI::LocalFreeCells));
 static_assert(__builtin_offsetof(CellAllocator::LocalFreeCells, cursor) == __builtin_offsetof(FFI::LocalFreeCells, cursor));
 static_assert(__builtin_offsetof(CellAllocator::LocalFreeCells, end) == __builtin_offsetof(FFI::LocalFreeCells, end));
-static_assert(__builtin_offsetof(CellAllocator::LocalFreeCells, cell_size) == __builtin_offsetof(FFI::LocalFreeCells, cell_size));
+static_assert(__builtin_offsetof(CellAllocator::LocalFreeCells, stride) == __builtin_offsetof(FFI::LocalFreeCells, stride));
 
 Cell* CellAllocator::allocate_cell_slow(Heap& heap)
 {

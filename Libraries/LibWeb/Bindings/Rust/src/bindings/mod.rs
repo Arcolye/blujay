@@ -19,10 +19,10 @@
     reason = "the asynchronous iterator steps are built-in functions, which can throw"
 )]
 pub(crate) mod async_iterable;
+pub(crate) mod attr_associated_elements;
 pub(crate) mod callback;
 pub(crate) mod conversions;
 pub(crate) mod cpp_cell;
-pub(crate) mod cpp_steps;
 pub(crate) mod custom_element_prototype;
 pub(crate) mod dom_event_target;
 pub(crate) mod dom_node;
@@ -33,11 +33,12 @@ pub(crate) mod event_target;
 #[cfg(web_idl_bindings)]
 pub(crate) mod generated;
 pub(crate) mod global_object;
+#[cfg(web_idl_bindings)]
+pub(crate) mod host_member;
 pub(crate) mod interface;
 pub(crate) mod intrinsics;
 pub(crate) mod iterable;
 pub(crate) mod lent_string;
-pub(crate) mod location;
 pub(crate) mod maplike;
 pub(crate) mod new_global_object;
 pub(crate) mod pending_exception;
@@ -55,6 +56,7 @@ pub(crate) mod world_boundary;
 pub(crate) mod world_realms;
 mod world_value;
 pub(crate) mod wrapper;
+pub(crate) mod wrapper_world;
 
 use ak::Utf16String;
 use libjs_rust::api::{ErrorKind, Gc, Realm, Throw, ThrowCompletionOr, Value, Vm};
@@ -130,6 +132,10 @@ impl Exception {
 
     pub(crate) fn syntax_error(message: Utf16String) -> Self {
         Self::Dom("SyntaxError", message)
+    }
+
+    pub(crate) fn security_error(message: &str) -> Self {
+        Self::Dom("SecurityError", Utf16String::from_utf8(message))
     }
 
     /// https://webidl.spec.whatwg.org/#es-exceptions

@@ -23,6 +23,16 @@ pub(crate) fn inline_advance(
     leading_margin + leading_size + content_inline_size + trailing_size + trailing_margin
 }
 
+#[derive(Default)]
+pub(super) struct FragmentEdges {
+    pub(super) leading_size: CssPixels,
+    pub(super) trailing_size: CssPixels,
+    pub(super) leading_margin: CssPixels,
+    pub(super) trailing_margin: CssPixels,
+    pub(super) bidi_edges_on_left: CssPixels,
+    pub(super) bidi_inline_box_edges: Option<Box<bidi::InlineBoxEdges>>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct StaticPositionMarker {
     pub(crate) box_: Node,
@@ -44,7 +54,6 @@ impl StaticPositionMarker {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct InlineBoxBaseline {
-    pub(crate) box_: Node,
     pub(crate) baseline: CssPixels,
     pub(crate) accumulated_vertical_shift: CssPixels,
 }
@@ -59,7 +68,7 @@ pub(crate) struct InlineBoxStrut {
 }
 
 /// What text-overflow elided from the end of a line.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct TextOverflowElision {
     /// The inline length of the line before the ellipsis.
     pub(crate) inline_length: CssPixels,
@@ -69,6 +78,7 @@ pub(crate) struct TextOverflowElision {
     /// How much of its inline length that fragment lost at its left end, where the ellipsis is on the left. And there,
     /// the fragments are still where the content put them, rather than where the line box starts.
     pub(crate) ellipsis_fragment_inline_length_lost_on_left: Option<CssPixels>,
+    pub(crate) ellipsis_fragment_glyphs_before_cut: Option<Box<libgfx_rust::text_layout::GlyphBuffer>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -100,10 +110,11 @@ struct BidiFragmentPlacement {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct LineBoxData {
+    pub(crate) original_available_inline_size: AvailableSize,
     pub(crate) start: super::fragmentation::LinePosition,
     pub(crate) fragments: Vec<line_box_fragment::LineBoxFragmentData>,
     pub(crate) static_position_markers: Vec<StaticPositionMarker>,
-    pub(crate) inline_box_baselines: Vec<InlineBoxBaseline>,
+    pub(crate) inline_box_baselines: HashMap<Node, InlineBoxBaseline>,
     /// The inline boxes that are on the line whether or not a fragment on it belongs to them. One that no fragment
     /// belongs to takes part in the height and alignment of the line box by its strut (a box as wide as nothing, with
     /// its font and line height) — but only where the line holds content or ends in a forced break.
@@ -142,27 +153,43 @@ impl LineBoxData {
         cut_fragment_start: CssPixels,
         original_fragment_inline_length: CssPixels,
         fragment_inline_length_lost_on_left: Option<CssPixels>,
-    ) {
+    ) -> &mut TextOverflowElision {
+        self.hanging_space_inline_size = CssPixels::default();
         let origin = if self.uses_last_line_alignment.is_some() {
             TextOverflowOrigin::LineBoxStart(self.placed_inline_start)
         } else {
             TextOverflowOrigin::CutFragmentStart(cut_fragment_start)
         };
-        self.text_overflow_elision = Some(TextOverflowElision {
+        self.text_overflow_elision.insert(TextOverflowElision {
             inline_length: self.inline_length,
             origin,
             ellipsis_fragment_inline_length: original_fragment_inline_length,
             ellipsis_fragment_inline_length_lost_on_left: fragment_inline_length_lost_on_left,
-        });
-        self.hanging_space_inline_size = CssPixels::default();
+            ellipsis_fragment_glyphs_before_cut: None,
+        })
+    }
+
+    /// The inline offset and length of a fragment on this line without the ellipsis.
+    pub(crate) fn unelided_inline_extent(
+        &self,
+        fragment: &line_box_fragment::LineBoxFragmentData,
+    ) -> (CssPixels, CssPixels) {
+        match &self.text_overflow_elision {
+            Some(elision) if fragment.has_text_overflow_ellipsis => (
+                fragment.inline_offset - elision.ellipsis_fragment_inline_length_lost_on_left.unwrap_or_default(),
+                elision.ellipsis_fragment_inline_length,
+            ),
+            _ => (fragment.inline_offset, fragment.inline_length),
+        }
     }
 
     pub(crate) fn new(direction: u8, writing_mode: u8, start: super::fragmentation::LinePosition) -> Self {
         Self {
+            original_available_inline_size: Default::default(),
             start,
             fragments: Vec::new(),
             static_position_markers: Vec::new(),
-            inline_box_baselines: Vec::new(),
+            inline_box_baselines: HashMap::default(),
             inline_box_struts: Vec::new(),
             text_overflow_elision: None,
             block_level_box: None,
@@ -195,16 +222,16 @@ impl LineBoxData {
         self.fragments.push(fragment);
     }
 
+    // The text loop calls this once per word or space. Let it discard
+    // the checks for edges, bidi and justification it knows are absent.
+    #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn add_fragment(
         &mut self,
         layout_node: Node,
         start: usize,
         length: usize,
-        leading_size: CssPixels,
-        trailing_size: CssPixels,
-        leading_margin: CssPixels,
-        trailing_margin: CssPixels,
+        edges: FragmentEdges,
         content_inline_size: CssPixels,
         content_block_size: impl FnOnce() -> CssPixels,
         border_box_block_start: CssPixels,
@@ -214,37 +241,29 @@ impl LineBoxData {
         text_align_is_justify: bool,
         trailing_whitespace: line_box_fragment::TrailingWhitespace,
         bidi: Option<(bidi::Position, &bidi::Paragraph)>,
-        bidi_edges_on_left: CssPixels,
-        bidi_inline_box_edges: Option<Box<bidi::InlineBoxEdges>>,
     ) {
+        let FragmentEdges {
+            leading_size,
+            trailing_size,
+            leading_margin,
+            trailing_margin,
+            bidi_edges_on_left,
+            bidi_inline_box_edges,
+        } = edges;
         let bidi_position = bidi.map(|(position, _)| position);
         if let Some((_, paragraph)) = bidi {
             self.record.direction = paragraph.alignment_direction;
         }
         if let Some(glyphs) = glyphs.as_ref()
             && !text_align_is_justify
+            && leading_margin == CssPixels::default()
+            && leading_size == CssPixels::default()
             && let Some(last) = self.fragments.last_mut()
-            && !last.has_soft_wrap_opportunity_after
-            && last.layout_node == layout_node
-            && last.glyphs.as_ref().is_some_and(|last_glyphs| {
-                last_glyphs.font == *glyphs.font
-                    && last_glyphs.language == glyphs.language
-                    && last_glyphs.is_upright == glyphs.is_upright
-            })
-            && last.start + last.length_in_code_units == start
-            && match (last.bidi_position, bidi) {
-                (None, None) => true,
-                (Some(previous), Some((position, paragraph))) => {
-                    previous.paragraph == position.paragraph
-                        && previous.offset + last.length_in_code_units == position.offset
-                        && paragraph.shaping_level_at(previous.offset) == paragraph.shaping_level_at(position.offset)
-                }
-                _ => false,
-            }
+            && last.can_merge_text(layout_node, start, glyphs)
+            && bidi::can_merge_text(last.bidi_position, last.length_in_code_units(), bidi)
         {
             debug_assert_eq!(last.block_length, content_block_size());
-            last.length_in_code_units += length;
-            last.append_glyph_run(glyphs, content_inline_size, start - last.start);
+            last.merge_text(length, glyphs, content_inline_size, trailing_whitespace);
             last.bidi_edges.1 += trailing_size + trailing_margin;
             last.bidi_edges_on_left += bidi_edges_on_left;
             if let Some(mut edges) = bidi_inline_box_edges {
@@ -254,11 +273,6 @@ impl LineBoxData {
                 } else {
                     last.bidi_inline_box_edges = Some(edges);
                 }
-            }
-            if trailing_whitespace.length_in_code_units as usize == length {
-                last.trailing_whitespace += trailing_whitespace;
-            } else {
-                last.trailing_whitespace = trailing_whitespace;
             }
         } else {
             // Merging more text from the same node in the same font doesn't
@@ -319,13 +333,13 @@ impl LineBoxData {
             .filter_map(|fragment| {
                 let position = fragment.bidi_position?;
                 debug_assert_eq!(position.paragraph, first.paragraph);
-                Some(position.offset + fragment.length_in_code_units.max(1))
+                Some(position.offset + fragment.length_in_code_units().max(1))
             })
             .max()
             .unwrap();
         let (indices, trailing_whitespace_start) = paragraph.visual_indices(first.offset..end);
         for fragment in &mut self.fragments {
-            if fragment.length_in_code_units != 0
+            if fragment.length_in_code_units() != 0
                 && !fragment.is_fully_truncated
                 && fragment
                     .bidi_position
@@ -408,7 +422,7 @@ impl LineBoxData {
             };
             if previous.is_fully_truncated
                 || next.is_fully_truncated
-                || previous_position.offset + previous.length_in_code_units.max(1) != next_position.offset
+                || previous_position.offset + previous.length_in_code_units().max(1) != next_position.offset
                 || level_at(previous_position) != level_at(next_position)
             {
                 continue;
@@ -561,22 +575,14 @@ impl LineBoxData {
         baseline: CssPixels,
         accumulated_vertical_shift: CssPixels,
     ) -> bool {
-        if self.inline_box_baselines.iter().any(|entry| entry.box_ == box_) {
+        let std::collections::hash_map::Entry::Vacant(entry) = self.inline_box_baselines.entry(box_) else {
             return false;
-        }
-        self.inline_box_baselines.push(InlineBoxBaseline {
-            box_,
+        };
+        entry.insert(InlineBoxBaseline {
             baseline,
             accumulated_vertical_shift,
         });
         true
-    }
-
-    pub(crate) fn inline_box_baseline(&self, box_: Node) -> Option<InlineBoxBaseline> {
-        self.inline_box_baselines
-            .iter()
-            .find(|entry| entry.box_ == box_)
-            .copied()
     }
 
     /// Puts `box_` on the line, with its content beginning `leading_edges` past the content the line holds so far.
@@ -660,8 +666,8 @@ impl LineBoxData {
             } else {
                 fragment.trailing_whitespace
             };
-            let is_all_trailing_whitespace = fragment.length_in_code_units > 0
-                && trailing_whitespace.length_in_code_units as usize == fragment.length_in_code_units;
+            let is_all_trailing_whitespace = fragment.length_in_code_units() > 0
+                && trailing_whitespace.length_in_code_units as usize == fragment.length_in_code_units();
             let carries_bidi_edges = fragment.bidi_position.is_some() && fragment.bidi_edges != Default::default();
             if is_all_trailing_whitespace && (!fragment.is_justifiable_whitespace() || carries_bidi_edges) {
                 whitespace_inline_size += trailing_whitespace.inline_size;
@@ -680,7 +686,7 @@ impl LineBoxData {
             whitespace_inline_size += fragment.inline_length;
             if should_remove {
                 let removed = line_box_fragment::TrailingWhitespace {
-                    length_in_code_units: line_box_fragment::code_units_u32(fragment.length_in_code_units),
+                    length_in_code_units: line_box_fragment::code_units_u32(fragment.length_in_code_units()),
                     inline_size: fragment.inline_length,
                     ascii_inline_size: fragment.inline_length,
                 };
@@ -735,6 +741,35 @@ impl LineBoxData {
         self.calculate_or_trim_trailing_whitespace(false)
     }
 
+    /// Compresses the line to `inline_size` where it is longer, by drawing its fragments and their glyphs narrower.
+    // https://drafts.csswg.org/css-writing-modes-4/#text-combine-compression
+    // "The UA must ensure that the combined advance width of the composition fits within 1em by compressing the
+    //  combined text if necessary. [...] the UA may use any means to compress the text, including [...] scaling the
+    //  text geometrically [...]"
+    pub(crate) fn compress_to_inline_size(&mut self, inline_size: CssPixels) {
+        if self.inline_length <= inline_size || inline_size <= CssPixels::default() {
+            return;
+        }
+        let scale = inline_size.to_float() / self.inline_length.to_float();
+        let scaled = |length: CssPixels| CssPixels::nearest_value_for_f32(length.to_float() * scale);
+        for fragment in &mut self.fragments {
+            fragment.record.inline_offset = scaled(fragment.record.inline_offset);
+            fragment.record.inline_length = scaled(fragment.record.inline_length);
+            for whitespace in [
+                &mut fragment.trailing_whitespace,
+                &mut fragment.record.trimmed_trailing_whitespace,
+            ] {
+                whitespace.inline_size = scaled(whitespace.inline_size);
+                whitespace.ascii_inline_size = scaled(whitespace.ascii_inline_size);
+            }
+            if let Some(glyphs) = &mut fragment.glyphs {
+                glyphs.horizontal_scale *= scale;
+            }
+        }
+        self.hanging_space_inline_size = scaled(self.hanging_space_inline_size);
+        self.inline_length = inline_size;
+    }
+
     pub(crate) fn trim_trailing_whitespace(&mut self) {
         let trimmed_inline_size = self.calculate_or_trim_trailing_whitespace(true);
         // An inline box after the trimmed whitespace is at the end of what the line keeps.
@@ -777,7 +812,7 @@ impl LineBoxData {
             if fragment.is_atomic_inline {
                 break;
             }
-            if fragment.length_in_code_units == 0 {
+            if fragment.length_in_code_units() == 0 {
                 continue;
             }
             if !matches!(
@@ -787,7 +822,7 @@ impl LineBoxData {
                 break;
             }
             let whitespace = fragment.trailing_whitespace;
-            let is_all_whitespace = whitespace.length_in_code_units as usize == fragment.length_in_code_units;
+            let is_all_whitespace = whitespace.length_in_code_units as usize == fragment.length_in_code_units();
             if !is_all_whitespace && fragment.current_insert_direction != self.direction {
                 break;
             }
@@ -806,11 +841,11 @@ impl LineBoxData {
                 break;
             }
             self.record.inline_length -= whitespace.inline_size;
-            if whitespace.length_in_code_units as usize == fragment.length_in_code_units {
+            if whitespace.length_in_code_units as usize == fragment.length_in_code_units() {
                 self.fragments.pop();
                 continue;
             }
-            fragment.length_in_code_units -= whitespace.length_in_code_units as usize;
+            fragment.length_in_code_units -= whitespace.length_in_code_units;
             fragment.inline_length -= whitespace.inline_size;
             fragment.record.trimmed_trailing_whitespace += whitespace;
             break;

@@ -27,14 +27,17 @@
 use super::engine_calls::with_engine;
 use super::rule_writes::RuleWrite;
 use crate::render_state::DocumentHost;
+pub use libweb_css_parser::css::style::input_types::{FfiStateFact, decode_state_fact};
 use std::ffi::c_void;
 
 use crate::abort_on_panic;
-use crate::css::animated_overlay::AnimatedOverlay;
 use crate::css::custom_properties::CustomPropertyRegistry;
+use crate::css::declaration_block::{DeclarationBlockBuilder, DeclaredProperty};
 use crate::css::host_shared::HostShared;
 use crate::css::selector::SelectorListRef;
+use crate::css::style_compute::FfiFontMetrics;
 use crate::css::style_value::RetainedStyleValueData;
+use crate::dom::entry_node::EntryNode;
 
 use super::compiler::ImplicitScopeRoot;
 use super::index::FeatureValue;
@@ -50,9 +53,7 @@ use super::input_types::ElementDeclarationKind;
 use super::input_types::InputKey;
 #[cfg(test)]
 use super::input_types::InputValue;
-use super::input_types::StateFact;
 use super::input_types::TreeRelations;
-use super::instrumentation::Counter;
 use super::pipeline::rule_store::RuleID;
 use super::pipeline::rule_store::SheetID;
 use super::tree::StyleNodeID;
@@ -111,13 +112,10 @@ pub struct FfiAnimationInvalidation {
 
 /// One final style assignment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(C)]
 pub struct FfiStyleDelta {
     pub style_node: u32,
     pub old_style_record: u64,
     pub new_style_record: u64,
-    pub reaction: u8,
-    pub inherited_style_groups: u8,
     pub pseudo_kind: u8,
     /// The non-inherited style groups an engine-computed element read straight from its parent
     /// through an explicit `inherit`, which the host marks the parent with; all of them when
@@ -141,7 +139,23 @@ pub struct FfiStyleDelta {
     pub composed_by_the_host: bool,
 }
 
-impl FfiStyleDelta {}
+impl FfiStyleDelta {
+    /// Each element with its pseudo-elements. Skip rows for a hidden element's pseudo-elements
+    /// where the element has no row of its own.
+    pub(crate) fn element_groups(rows: &[Self]) -> impl Iterator<Item = &[Self]> {
+        rows.chunk_by(|a, b| a.style_node == b.style_node && b.pseudo_kind != u8::MAX)
+            .filter(|group| group[0].pseudo_kind == u8::MAX)
+    }
+
+    /// A published element always receives a recomputed style. Its pseudo-elements follow in the same update.
+    pub(crate) fn reaction(&self) -> u8 {
+        use super::input_types::{STYLE_REACTION_PUBLISHED_STYLE, STYLE_REACTION_RECOMPUTE_STYLE};
+        match self.pseudo_kind {
+            u8::MAX => STYLE_REACTION_PUBLISHED_STYLE | STYLE_REACTION_RECOMPUTE_STYLE,
+            _ => STYLE_REACTION_PUBLISHED_STYLE,
+        }
+    }
+}
 
 /// An engine record a demand settled.
 #[derive(Clone, Copy, Debug)]
@@ -166,9 +180,9 @@ impl Default for FfiEngineComputedRecord {
 pub const PSEUDO_RECORD_SLOTS: usize = 11;
 
 #[derive(Default)]
-pub(crate) struct FfiStyleUpdateOutput {
-    answers: Vec<FfiStyleDelta>,
-    reclaimed_style_atoms: Vec<super::atoms::ReclaimedStyleAtom>,
+pub(super) struct StyleUpdateOutput {
+    pub(super) rows: Vec<FfiStyleDelta>,
+    pub(super) reclaimed_style_atoms: Vec<super::atoms::ReclaimedStyleAtom>,
 }
 
 /// A host-owned object the engine names but never follows.
@@ -214,22 +228,6 @@ pub struct FfiDocumentStyleComputationInputs {
     pub in_quirks_mode: bool,
     pub viewport_width: f64,
     pub viewport_height: f64,
-    pub root_font_size: f64,
-    pub root_font_x_height: f64,
-    pub root_font_cap_height: f64,
-    pub root_font_zero_advance: f64,
-    pub root_line_height: f64,
-    pub root_font_metrics_depend_on_viewport_metrics: bool,
-    /// https://drafts.csswg.org/css-viewport/#effective-zoom
-    /// The effective zoom of the document element, which its font metrics above are zoomed by.
-    pub root_effective_zoom: f64,
-    /// The metrics of the document's initial font, which the document element's own font
-    /// resolves against.
-    pub initial_font_size: f64,
-    pub initial_font_x_height: f64,
-    pub initial_font_cap_height: f64,
-    pub initial_font_zero_advance: f64,
-    pub initial_line_height: f64,
     pub initial_font_size_raw: i32,
     pub default_font_size_raw: i32,
     pub device_pixels_per_css_pixel: f64,
@@ -253,13 +251,9 @@ pub struct FfiDocumentStyleComputationInputs {
     pub style_sheet_resource_context_count: usize,
     /// Which collection of the contexts the host lends, which the engine need not read where it holds that one.
     pub style_sheet_resource_contexts_version: u64,
-    /// What `media()` conditions in `if()` read, lent for the boundary call only as the style
-    /// update's media environment holds them: an `FfiMediaFeatureValue` for each media feature,
-    /// and the `FfiLengthResolutionContext` lengths in a media query resolve against. The engine
-    /// copies them and clears these fields before it keeps the inputs.
-    pub media_feature_values: FfiHostHandle,
-    pub media_feature_value_count: usize,
-    pub media_length_resolution_context: FfiHostHandle,
+    /// The inputs for media() conditions in if(), lent for the boundary call only. The engine
+    /// copies the window and page features before it keeps the inputs.
+    pub media_features: FfiHostHandle,
     /// What a custom function call reads, lent for the boundary call only: an
     /// `FfiCustomFunctionEntry` for each `@function` rule of each scope. None where no scope holds
     /// an `@function` rule. The engine retains the definitions and clears these fields before it
@@ -298,6 +292,10 @@ pub struct FfiStyleSheetResourceContextEntry {
 }
 
 impl FfiDocumentStyleComputationInputs {
+    pub(super) fn viewport_size(&self) -> (f64, f64) {
+        (self.viewport_width, self.viewport_height)
+    }
+
     /// The document's custom-property registry. Every document publishes the one it creates with
     /// itself, so inputs naming none are a test's, for a document that registers nothing.
     pub(crate) fn custom_property_registry(&self) -> &CustomPropertyRegistry {
@@ -319,18 +317,6 @@ impl Default for FfiDocumentStyleComputationInputs {
             in_quirks_mode: false,
             viewport_width: 0.0,
             viewport_height: 0.0,
-            root_font_size: 0.0,
-            root_font_x_height: 0.0,
-            root_font_cap_height: 0.0,
-            root_font_zero_advance: 0.0,
-            root_line_height: 0.0,
-            root_effective_zoom: 1.0,
-            root_font_metrics_depend_on_viewport_metrics: false,
-            initial_font_size: 0.0,
-            initial_font_x_height: 0.0,
-            initial_font_cap_height: 0.0,
-            initial_font_zero_advance: 0.0,
-            initial_line_height: 0.0,
             initial_font_size_raw: 0,
             default_font_size_raw: 0,
             device_pixels_per_css_pixel: 0.0,
@@ -346,9 +332,7 @@ impl Default for FfiDocumentStyleComputationInputs {
             style_sheet_resource_contexts: FfiHostHandle { address: 0 },
             style_sheet_resource_context_count: 0,
             style_sheet_resource_contexts_version: 0,
-            media_feature_values: FfiHostHandle { address: 0 },
-            media_feature_value_count: 0,
-            media_length_resolution_context: FfiHostHandle { address: 0 },
+            media_features: FfiHostHandle { address: 0 },
             custom_functions: FfiHostHandle { address: 0 },
             custom_function_count: 0,
             has_starting_style_rules: false,
@@ -407,16 +391,15 @@ pub enum GenericFontLanguage {
 pub const FONT_RESOLUTION_FEATURE_INPUT_COUNT: usize = 12;
 const _: () = assert!(FontResolutionFeatureInput::FontPalette as usize + 1 == FONT_RESOLUTION_FEATURE_INPUT_COUNT);
 
-/// The bits of `FfiFontResolutionRequest::font_synthesis`.
+/// The bits of `FontResolutionRequest::font_synthesis`.
 pub const FONT_SYNTHESIS_NO_WEIGHT: u8 = 1;
 pub const FONT_SYNTHESIS_STYLE_SHIFT: u8 = 1;
 pub const FONT_SYNTHESIS_STYLE_NONE: u8 = 1;
 pub const FONT_SYNTHESIS_STYLE_OBLIQUE_ONLY: u8 = 2;
 pub const FONT_SYNTHESIS_NO_SMALL_CAPS: u8 = 1 << 3;
 
-#[repr(C)]
 #[derive(Clone, Copy)]
-pub struct FfiFontResolutionRequest {
+pub struct FontResolutionRequest {
     pub font_family: FfiHostHandle,
     /// The computed values the resolver reads beside the family, by `FontResolutionFeatureInput`,
     /// each null when the property has its initial value. They select shaping features and
@@ -446,7 +429,7 @@ pub struct FfiFontResolutionRequest {
     pub font_environment_generation: u64,
 }
 
-impl FfiFontResolutionRequest {
+impl FontResolutionRequest {
     /// The font size the element's own lengths resolve against: the C++ working set's
     /// `CSSPixels` value, not the computed value's double.
     #[must_use]
@@ -469,11 +452,10 @@ impl FfiFontResolutionRequest {
     }
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct FfiResolvedFont {
+pub struct ResolvedFont {
     /// The two host font objects a resolution names. The engine holds them as handles and hands
-    /// them straight back to C++ when it publishes a record; nothing in Rust follows either.
+    /// them straight back to C++ when it publishes a record.
     pub first_available_font: FfiHostHandle,
     pub font_cascade_list: FfiHostHandle,
     pub ascent: f32,
@@ -482,18 +464,33 @@ pub struct FfiResolvedFont {
     pub x_height: f32,
     pub cap_height: f32,
     pub zero_advance: f32,
+    /// https://drafts.csswg.org/css-values-4/#ic
+    /// The advance of the CJK water ideograph in the first font of the cascade with a glyph for it, or NaN where no
+    /// font has one: read [`ResolvedFont::ideographic_advance`].
+    /// NB: An f32 rather than an Option keeps the resolution within its size.
+    pub ideographic_advance_or_nan: f32,
     /// For a request naming `from-font`, the number it computes to: the request's metric of the
     /// first available font, divided by that font's size. Zero for other requests, and where the
     /// font has no size to divide by.
-    pub font_size_adjust_from_font: f64,
+    /// NB: The number is an f32 ratio of the font's metrics, so an f32 holds it exactly.
+    pub font_size_adjust_from_font: f32,
 }
 
-/// One final base-style assignment. Zero names the absent side of an insertion or removal.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(C)]
-pub struct FfiStyleRecordDelta {
-    pub old_style_record: u64,
-    pub new_style_record: u64,
+impl ResolvedFont {
+    /// The metrics that lengths relative to the font resolve against, beside a font size and a line height.
+    pub(super) fn metrics_for_lengths(&self, font_size: f64, line_height: f64) -> FfiFontMetrics {
+        FfiFontMetrics::new(
+            font_size,
+            [self.x_height, self.cap_height, self.zero_advance],
+            line_height,
+        )
+        .with_ideographic_advance(self.ideographic_advance())
+    }
+
+    /// The advance of the CJK water ideograph in the first font of the cascade with a glyph for it, if any.
+    pub fn ideographic_advance(&self) -> Option<f32> {
+        (!self.ideographic_advance_or_nan.is_nan()).then_some(self.ideographic_advance_or_nan)
+    }
 }
 
 /// A synchronous borrowed view of one final style record.
@@ -537,33 +534,12 @@ impl FfiStyleRecordView {
         }
     }
 
-    /// The longhands of the record, the base record's where it carries an overlay, which reading
-    /// does not make a style record's table for.
-    ///
-    /// # Safety
-    ///
-    /// The view must name a record that stays live for as long as the borrow.
-    pub(crate) unsafe fn longhands(&self) -> Option<super::ViewLonghands<'_>> {
-        // SAFETY: Guaranteed by the caller.
-        unsafe { self.longhand_table_record.as_ref() }.map(super::ViewLonghands::of_record)
-    }
-
-    /// The record's animation overlay, if it carries one.
-    ///
-    /// # Safety
-    ///
-    /// As for [`Self::longhands`].
-    pub(crate) unsafe fn animated_overlay(&self) -> Option<&AnimatedOverlay> {
-        // SAFETY: Guaranteed by the caller.
-        unsafe { self.animated_overlay.cast::<AnimatedOverlay>().as_ref() }
-    }
-
     /// The group payloads beneath the record's animation overlay, which are its own payloads where
     /// it carries none, or null where the view is missing.
     ///
     /// # Safety
     ///
-    /// As for [`Self::longhands`].
+    /// The view must name a record that stays live for as long as the borrow.
     pub(crate) unsafe fn base_groups(&self) -> Option<&crate::css::computed_values::StyleGroups> {
         // SAFETY: Guaranteed by the caller.
         match unsafe { self.longhand_table_record.as_ref() } {
@@ -745,6 +721,8 @@ impl MainEffects {
     pub(crate) const TRANSITION_STEP: Self = Self(1 << 18);
     /// The style update could decide the transition step from the element's records alone.
     pub(crate) const DECIDED_TRANSITION_STEP: Self = Self(1 << 19);
+    /// The element enters or leaves content-visibility:hidden.
+    pub(crate) const CONTENT_VISIBILITY_HIDDEN_FLIP: Self = Self(1 << 20);
 
     pub(crate) fn with(self, other: Self, condition: bool) -> Self {
         if condition { self | other } else { self }
@@ -772,6 +750,8 @@ impl LayoutTreeRebuildRoot {
     pub(crate) const PSEUDO_ELEMENTS: Self = Self(0);
     pub(crate) const SELF: Self = Self(1);
     pub(crate) const SELF_UNLESS_DOCUMENT_ELEMENT_OR_BODY: Self = Self(2);
+    /// The principal box appears or disappears while every sibling box keeps its kind.
+    pub(crate) const BOX_PRESENCE_CHANGE: Self = Self(3);
     pub(crate) const PARENT: Self = Self(4);
 
     pub(crate) const fn from_raw(raw: u8) -> Self {
@@ -837,7 +817,6 @@ pub mod element_construction_fact {
 /// order and crosses the boundary as its underlying byte.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[repr(u8)]
-#[cfg_attr(not(test), expect(dead_code, reason = "C++ constructs the variants Rust does not"))]
 pub enum ElementBoxKind {
     /// The computed display decides the box on its own.
     #[default]
@@ -1001,10 +980,6 @@ pub struct FfiLocalFeatureDelta {
     pub new_atom: u32,
 }
 
-// An element or document state fact. Values mirror `StateFact` one for one, so the boundary can
-// publish every boolean pseudo-class the parser can produce.
-include!(concat!(env!("OUT_DIR"), "/ffi_state_fact_generated.rs"));
-
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct FfiStateDelta {
@@ -1131,12 +1106,10 @@ impl super::projection_writes::ProjectionWrites<'_> {
         let Some(node) = StyleNodeID::from_raw(delta.node) else {
             return;
         };
-        let arriving = self.projection.arrival_is_pending(node);
-        self.record_feature(
+        self.apply_feature(
             node,
             decode_feature_key(delta),
             decode_feature_value(delta.new_kind, delta.new_atom),
-            arriving,
         );
     }
 
@@ -1145,8 +1118,7 @@ impl super::projection_writes::ProjectionWrites<'_> {
         let Some(node) = StyleNodeID::from_raw(delta.node) else {
             return;
         };
-        let arriving = self.projection.arrival_is_pending(node);
-        self.record_state(node, decode_state_fact(delta.fact), delta.new_value, arriving);
+        self.record_state(node, decode_state_fact(delta.fact), delta.new_value);
     }
 }
 
@@ -1244,8 +1216,6 @@ impl StyleEngine {
             // host: the host says only that the node has one.
             let new_block =
                 (delta.new_block != 0).then(|| DeclarationBlockID::new(self.retained.next_declaration_block_version()));
-            self.retained.counters.bump(Counter::RawMutationRecords);
-            self.retained.counters.bump(Counter::ElementDeclarationDeltas);
             if block(delta.old_block) != new_block {
                 self.host.element_inputs.note_declaration(node);
             }
@@ -1253,34 +1223,9 @@ impl StyleEngine {
     }
 }
 
-/// Keeps the store behind an environment an element holds, and what a child inherits of it,
-/// `inheritable` with its store: the engine resolves the environments of an element's children
-/// over it, and substitutes the element's own values under an animation overlay.
-///
-/// # Safety
-/// `host` must be a live document host, on its document's thread, and `store` and
-/// `inheritable_store` null or live raw `Arc` pointers to a `CustomPropertyStore`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_engine_note_custom_property_environment(
-    host: &DocumentHost,
-    identity: u64,
-    store: *const c_void,
-    inheritable: u64,
-    inheritable_store: *const c_void,
-) {
-    use super::custom_property_environments::retained_store;
-    let write = super::engine_calls::EngineWrite::NoteCustomPropertyEnvironment {
-        identity,
-        // SAFETY: Guaranteed by the caller.
-        store: unsafe { retained_store(store) },
-        inheritable,
-        // SAFETY: Guaranteed by the caller.
-        inheritable_store: unsafe { retained_store(inheritable_store) },
-    };
-    super::engine_calls::queue(host, write);
-}
-
-/// [`style_engine_note_custom_property_environment`] on `engine`.
+/// Keeps the store behind an environment an element holds, and what a child inherits of it, `inheritable` with its
+/// store: the engine resolves the environments of an element's children over it, and substitutes the element's own
+/// values under an animation overlay.
 pub fn note_custom_property_environment(
     engine: &mut StyleEngine,
     identity: u64,
@@ -1292,19 +1237,6 @@ pub fn note_custom_property_environment(
     engine
         .custom_property_environments
         .note_inheritable(identity, inheritable, inheritable_store);
-}
-
-/// The environment a child inherits from one the engine resolved: itself, unless a registration
-/// keeps some of its custom properties from inheriting.
-#[unsafe(no_mangle)]
-pub extern "C" fn style_engine_inheritable_custom_property_environment(
-    host: &DocumentHost,
-    read: &crate::render_state::BegunRead,
-    identity: u64,
-) -> u64 {
-    with_engine(read, host, |engine| {
-        engine.custom_property_environments.inheritable(identity)
-    })
 }
 
 #[derive(Clone, Default)]
@@ -1373,7 +1305,7 @@ fn collect_native_custom_declarations(
         .iter()
         .map(|property| {
             let name = property.name.to_fly_string();
-            let atom = engine.atoms.intern_raw(name.raw());
+            let atom = engine.atoms.intern_retained(&name);
             // SAFETY: The fly string is live for the call, and the engine takes a reference of its own.
             unsafe { engine.note_custom_property_name(atom, name.raw()) };
             let declaration = &property.declaration;
@@ -1424,15 +1356,17 @@ pub extern "C" fn style_engine_set_element_inline_style_properties(
     host: &DocumentHost,
     node: u32,
     block: Option<&crate::css::declaration_block::DeclarationBlock>,
-) -> bool {
+) {
     use crate::css::declaration_block::DeclarationBlock;
     let Some(node) = StyleNodeID::from_raw(node) else {
-        return false;
+        return;
     };
-    let has_transitions = block.is_some_and(DeclarationBlock::declares_transitions);
     let reads_attributes = block.is_some_and(DeclarationBlock::reads_attributes);
     let declares_custom = block.is_some_and(DeclarationBlock::has_custom_properties);
     let memo = host.engine_memo();
+    if block.is_some_and(DeclarationBlock::declares_transitions) {
+        memo.css_transitions_may_observe_style_changes.set(true);
+    }
     let previous_had_custom = memo.projection.borrow().inline_declarations_has_custom_properties(node);
 
     // OPTIMIZATION: Defer freezing a mutable inline declaration block into a packed
@@ -1441,7 +1375,7 @@ pub extern "C" fn style_engine_set_element_inline_style_properties(
     if !reads_attributes && !declares_custom && !previous_had_custom {
         let staged = block.filter(|block| !block.is_empty()).cloned();
         memo.unpublished.borrow_mut().inline_declarations.insert(node, staged);
-        return has_transitions;
+        return;
     }
 
     memo.unpublished.borrow_mut().inline_declarations.remove(&node);
@@ -1461,10 +1395,9 @@ pub extern "C" fn style_engine_set_element_inline_style_properties(
             super::engine_calls::EngineWrite::InlineCustomProperties { node, data },
         );
     }
-    has_transitions
 }
 
-/// Registers borrowed presentation hints and returns whether they can define transitions.
+/// Registers borrowed presentation hints.
 ///
 /// # Safety
 /// `host` must be a live document host, on its document's thread. `properties` must borrow `count`
@@ -1476,10 +1409,10 @@ pub unsafe extern "C" fn style_engine_set_element_presentational_hint_properties
     kind: FfiElementDeclarationKind,
     properties: *const c_void,
     count: usize,
-) -> bool {
+) {
     use crate::css::declaration_block::{FfiDeclaredProperty, declaration_from_view};
     let Some(node) = StyleNodeID::from_raw(node) else {
-        return false;
+        return;
     };
     let properties = if count == 0 {
         &[]
@@ -1489,17 +1422,47 @@ pub unsafe extern "C" fn style_engine_set_element_presentational_hint_properties
     };
     // A hint may name a shorthand. Expanded as any declaration block is, it declares every longhand it decides, and so
     // do all declarations the engine is given.
-    let mut hints = crate::css::declaration_block::DeclarationBlockBuilder::default();
-    for property in properties {
+    let hints = DeclarationBlockBuilder::from_specified_properties(
         // SAFETY: Guaranteed by the caller.
-        hints.append_in_specified_order(unsafe { declaration_from_view(property) });
-    }
-    let has_transitions = declares_transitions(
-        hints
-            .properties
+        properties
             .iter()
-            .map(crate::css::declaration_block::DeclaredProperty::borrowed),
+            .map(|property| unsafe { declaration_from_view(property) }),
     );
+    queue_presentational_hints(host, node, kind, hints);
+}
+
+/// Publishes the presentation attributes of an SVG element whose hints all come from its own attributes.
+#[unsafe(no_mangle)]
+pub extern "C" fn style_engine_publish_svg_presentation_attributes(host: &DocumentHost, element: EntryNode<'_>) {
+    let (main_thread, element) = element.enter();
+    let node = element
+        .style_node_id()
+        .expect("a published element has a style node identity");
+    let element = element
+        .read(&main_thread)
+        .as_element()
+        .expect("an SVG element is an element");
+    // NB: Each attribute maps to a distinct property on a given element. Only one of transform,
+    //     gradientTransform and patternTransform applies to any one class.
+    let hints = crate::svg::svg_element::with_presentation_attribute_style(element, |style| {
+        DeclarationBlockBuilder::from_specified_properties(style.iter().map(|(property_id, value)| DeclaredProperty {
+            property_id: *property_id,
+            important: false,
+            value: value.clone(),
+        }))
+    });
+    queue_presentational_hints(host, node, FfiElementDeclarationKind::SvgPresentationAttribute, hints);
+}
+
+fn queue_presentational_hints(
+    host: &DocumentHost,
+    node: StyleNodeID,
+    kind: FfiElementDeclarationKind,
+    hints: DeclarationBlockBuilder,
+) {
+    if declares_transitions(hints.properties.iter().map(DeclaredProperty::borrowed)) {
+        host.engine_memo().css_transitions_may_observe_style_changes.set(true);
+    }
     super::engine_calls::queue(
         host,
         super::engine_calls::EngineWrite::PresentationalHints {
@@ -1508,62 +1471,6 @@ pub unsafe extern "C" fn style_engine_set_element_presentational_hint_properties
             properties: hints.properties.into_boxed_slice(),
         },
     );
-    has_transitions
-}
-
-/// Installs the record of a style the host made outside the engine, as for a layout node, holding
-/// `payloads`, every computed group, with the inherited bits `inherited_bits` and the effective
-/// zoom's bits `effective_zoom_bits` beside the inherited ones, and answers its identity. Nothing holds the record yet: the
-/// host pins it before the engine sweeps its records again.
-///
-/// # Safety
-/// `host` must be a live document host, on its document's thread. `payloads` must point at
-/// `count` readable group payloads, which must remain live for this call. `source_record` must
-/// be null for an anonymous layout style or be a style record the caller holds, which the
-/// installed record derives from.
-/// `custom_property_store` must be null or the live store `custom_property_environment` resolves
-/// to.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn style_engine_install_host_style_record(
-    host: &DocumentHost,
-    read: &crate::render_state::BegunRead,
-    payloads: *const *const c_void,
-    count: usize,
-    inherited_bits: u32,
-    effective_zoom_bits: u32,
-    reset_bits: u32,
-    custom_property_environment: u64,
-    counter_style_environment_identity: u64,
-    source_record: *const c_void,
-    custom_property_store: *const c_void,
-) -> u64 {
-    assert!(!payloads.is_null() && count == crate::css::table_group_builder::group_index::COUNT);
-    let bits = crate::css::computed_value_types::StyleBits {
-        inherited: crate::css::computed_value_types::InheritedSetValues {
-            bits: crate::css::computed_value_types::InheritedBits(inherited_bits),
-            effective_zoom_bits,
-        },
-        reset: crate::css::computed_value_types::ResetBits(reset_bits),
-    };
-    // SAFETY: Guaranteed by the caller.
-    let payloads =
-        &unsafe { crate::css::computed_values::StyleGroups::retained(ak::slice_from_raw_parts(payloads, count), bits) };
-    // SAFETY: Guaranteed by the caller.
-    let source_record = unsafe { source_record.cast::<super::pipeline::Record>().as_ref() };
-    with_engine(read, host, |engine| {
-        let record = match source_record {
-            Some(source) => engine.install_record_derived(source, payloads, Some(counter_style_environment_identity)),
-            None => engine.install_initial_derived_record(payloads, counter_style_environment_identity),
-        };
-        // The store is what the environment resolves to; an engine-computed environment builds on it.
-        // SAFETY: Guaranteed by the caller.
-        unsafe {
-            engine
-                .custom_property_environments
-                .retain_raw(custom_property_environment, custom_property_store);
-        }
-        record.raw()
-    })
 }
 
 /// The record of the document's own style, whose computed values are `values`, with the flags
@@ -1654,18 +1561,18 @@ pub enum FfiNodeRecordReads {
 /// Interns the UTF-16 name `units` in `engine` as a native style atom.
 pub(crate) fn intern_native_text(engine: &mut StyleEngine, units: &[u16]) -> StyleAtomID {
     let name = ak::Utf16FlyString::from_utf16(units);
-    engine.atoms.intern_raw(name.raw_identity())
+    engine.atoms.intern(&name)
 }
 
 /// Takes the pending style update under `root` and answers its rows.
 ///
 /// # Safety
 /// The host lends the buffers `computation_inputs` names for this call.
-pub(crate) unsafe fn run_style_update(
+pub(super) unsafe fn run_style_update(
     engine: &mut StyleEngine,
     root: StyleNodeID,
     mut computation_inputs: FfiDocumentStyleComputationInputs,
-) -> FfiStyleUpdateOutput {
+) -> StyleUpdateOutput {
     // SAFETY: Guaranteed by the caller.
     unsafe { engine.document_resource_contexts.take_in(&mut computation_inputs) };
     // SAFETY: The host lends the media environment the inputs name for this call.
@@ -1703,21 +1610,10 @@ pub(crate) unsafe fn run_style_update(
         )
     };
     engine.document_style_computation_inputs = computation_inputs;
-    FfiStyleUpdateOutput {
-        answers: engine.run_style_update(root),
+    engine.document_fonts.root = engine.root_font();
+    StyleUpdateOutput {
+        rows: engine.run_style_update(root),
         reclaimed_style_atoms: std::mem::take(&mut engine.host.reclaimed_style_atoms),
-    }
-}
-
-impl FfiStyleUpdateOutput {
-    /// The rows the transaction answered.
-    pub(crate) fn answers(&self) -> &[FfiStyleDelta] {
-        &self.answers
-    }
-
-    /// The atoms the engine reclaimed as it took the transaction.
-    pub(crate) fn reclaimed_style_atoms(&self) -> &[super::atoms::ReclaimedStyleAtom] {
-        &self.reclaimed_style_atoms
     }
 }
 
@@ -1733,6 +1629,7 @@ pub(crate) unsafe fn borrow<'a, T>(pointer: *const T, count: usize) -> &'a [T] {
 mod tests {
     use super::*;
     use crate::css::style::index::AttributeFact;
+    use crate::css::style::input_types::StateFact;
     use crate::css::style::instrumentation::Counter;
     use crate::css::style::pipeline::projection::ElementChange;
 
@@ -1809,9 +1706,6 @@ mod tests {
         assert!(transaction.has_no_element_inputs());
         assert!([root, child, grandchild].into_iter().all(|node| arrived(&engine, node)));
         engine.release_transaction(transaction);
-
-        assert_eq!(engine.counters().get(Counter::RawMutationRecords), 3);
-        assert_eq!(engine.counters().get(Counter::TreeDeltas), 3);
 
         let later_arrival = [FfiTreeDelta {
             node: nodes[3],
@@ -2149,11 +2043,6 @@ mod tests {
             vec![node1]
         );
         engine.release_transaction(transaction);
-
-        assert_eq!(engine.counters().get(Counter::TreeDeltas), 4);
-        assert_eq!(engine.counters().get(Counter::LocalFeatureDeltas), 1);
-        assert_eq!(engine.counters().get(Counter::StateDeltas), 1);
-        assert_eq!(engine.counters().get(Counter::ElementDeclarationDeltas), 1);
     }
 
     #[test]

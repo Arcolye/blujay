@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-#include <AK/JsonObject.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/ContextMenuRequest.h>
@@ -87,23 +86,7 @@ TEST_CASE(blur_handles_tiny_images_and_large_radius)
 
 TEST_CASE(context_menu_opens_overlay_only_for_page_dead_space)
 {
-    auto make_link_navigation = []() {
-        return Web::HTML::PreparedNavigationDescriptor {
-            .url = {},
-            .document_resource = {},
-            .history_handling = Web::Bindings::NavigationHistoryBehavior::Auto,
-            .navigation_api_state = {},
-            .referrer_policy = Web::ReferrerPolicy::ReferrerPolicy::EmptyString,
-            .user_involvement = Web::HTML::UserNavigationInvolvement::Activation,
-            .navigation_id = {},
-            .initial_insertion = Web::HTML::InitialInsertion::No,
-            .csp_navigation_type = Web::ContentSecurityPolicy::Directives::NavigationType::Other,
-            .source_snapshot_params = {},
-            .initiator_origin_snapshot = URL::Origin::create_opaque(),
-            .initiator_base_url_snapshot = {},
-            .source_page_id = {},
-        };
-    };
+    auto link_url = URL::Parser::basic_parse("https://example.com/"sv).release_value();
 
     WebView::ContextMenuRequest page_request;
     page_request.kind = WebView::ContextMenuKind::Page;
@@ -138,12 +121,12 @@ TEST_CASE(context_menu_opens_overlay_only_for_page_dead_space)
 
     WebView::ContextMenuRequest link_request;
     link_request.kind = WebView::ContextMenuKind::Link;
-    link_request.link_navigation = make_link_navigation();
+    link_request.link_url = link_url;
     EXPECT(!BlujayOverlay::should_open_for_context_menu(link_request, Qt::ArrowCursor));
 
     WebView::ContextMenuRequest linked_image_request;
     linked_image_request.kind = WebView::ContextMenuKind::Image;
-    linked_image_request.link_navigation = make_link_navigation();
+    linked_image_request.link_url = link_url;
     EXPECT(!BlujayOverlay::should_open_for_context_menu(linked_image_request, Qt::ArrowCursor));
 }
 
@@ -368,7 +351,7 @@ TEST_CASE(power_supply_battery_classification)
     EXPECT(!BlujayBackdrop::is_on_battery_power(battery_only_charging));
 }
 
-TEST_CASE(overlay_blur_mode_resolution_and_parsing)
+TEST_CASE(overlay_blur_mode_resolution)
 {
     EXPECT(BlujayBackdrop::should_use_live_backdrop(WebView::OverlayBlurMode::Live, false));
     EXPECT(BlujayBackdrop::should_use_live_backdrop(WebView::OverlayBlurMode::Live, true));
@@ -380,18 +363,6 @@ TEST_CASE(overlay_blur_mode_resolution_and_parsing)
     // Default appearance uses Auto.
     WebView::Appearance default_appearance;
     EXPECT_EQ(default_appearance.overlay_blur_mode, WebView::OverlayBlurMode::Auto);
-
-    JsonObject live_json;
-    live_json.set("overlayBlurMode"sv, "live"sv);
-    EXPECT_EQ(WebView::Settings::parse_appearance(live_json).overlay_blur_mode, WebView::OverlayBlurMode::Live);
-
-    JsonObject still_json;
-    still_json.set("overlayBlurMode"sv, "still"sv);
-    EXPECT_EQ(WebView::Settings::parse_appearance(still_json).overlay_blur_mode, WebView::OverlayBlurMode::Still);
-
-    JsonObject unknown_json;
-    unknown_json.set("overlayBlurMode"sv, "invalid"sv);
-    EXPECT_EQ(WebView::Settings::parse_appearance(unknown_json).overlay_blur_mode, WebView::OverlayBlurMode::Auto);
 }
 
 TEST_CASE(folder_mode_inheritance_and_choices_enforce_private_monotonicity)

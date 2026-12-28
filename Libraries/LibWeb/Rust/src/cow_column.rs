@@ -34,33 +34,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[repr(align(64))]
 struct Chunk<T, const CHUNK: usize>([T; CHUNK]);
 
-/// How many chunks a group holds: a write after a publication copies this many chunk pointers.
+/// How many chunks a full group holds: a write after a publication copies this many chunk pointers. Only the last group
+/// of a column holds fewer.
 const GROUP: usize = 64;
 
-/// The chunks of a group, the column's last group holding fewer than it has room for.
-struct Group<T, const CHUNK: usize> {
-    chunks: [Option<Arc<Chunk<T, CHUNK>>>; GROUP],
-    /// The edit token of the column that last made each chunk its own. See [`CowColumn::edit_token`].
-    owners: [u64; GROUP],
-}
-
-impl<T, const CHUNK: usize> Group<T, CHUNK> {
-    fn new() -> Self {
-        Self {
-            chunks: std::array::from_fn(|_| None),
-            owners: [0; GROUP],
-        }
-    }
-}
-
-impl<T, const CHUNK: usize> Clone for Group<T, CHUNK> {
-    fn clone(&self) -> Self {
-        Self {
-            chunks: self.chunks.clone(),
-            owners: self.owners,
-        }
-    }
-}
+/// The chunks of a group. The column's last group can have room for more than it holds, which is `None`.
+type Group<T, const CHUNK: usize> = [Option<Arc<Chunk<T, CHUNK>>>];
 
 /// An edit token no column held before, and no chunk names yet.
 pub(crate) fn new_edit_token() -> u64 {
@@ -75,7 +54,7 @@ type Spine<T, const CHUNK: usize> = Arc<[Arc<Group<T, CHUNK>>]>;
 
 #[inline]
 fn chunk_of<T, const CHUNK: usize>(spine: &Spine<T, CHUNK>, chunk_index: usize) -> Option<&Arc<Chunk<T, CHUNK>>> {
-    spine.get(chunk_index / GROUP)?.chunks[chunk_index % GROUP].as_ref()
+    spine.get(chunk_index / GROUP)?.get(chunk_index % GROUP)?.as_ref()
 }
 
 #[inline]
@@ -83,9 +62,13 @@ fn row_of<T, const CHUNK: usize>(spine: &Spine<T, CHUNK>, index: usize) -> Optio
     Some(&chunk_of(spine, index / CHUNK)?.0[index % CHUNK])
 }
 
-/// The group of the chunk at `chunk_index` of `spine`, made the spine's own, for the caller to make the chunk its own.
-fn group_mut<T, const CHUNK: usize>(spine: &mut Spine<T, CHUNK>, chunk_index: usize) -> &mut Group<T, CHUNK> {
-    Arc::make_mut(&mut Arc::make_mut(spine)[chunk_index / GROUP])
+/// The place of the chunk at `chunk_index` of `spine`, in a group made the spine's own, for the caller to make the chunk
+/// its own.
+fn place_mut<T, const CHUNK: usize>(
+    spine: &mut Spine<T, CHUNK>,
+    chunk_index: usize,
+) -> &mut Option<Arc<Chunk<T, CHUNK>>> {
+    &mut Arc::make_mut(&mut Arc::make_mut(spine)[chunk_index / GROUP])[chunk_index % GROUP]
 }
 
 pub(crate) struct CowColumn<T, const CHUNK: usize> {
@@ -97,14 +80,16 @@ pub(crate) struct CowColumn<T, const CHUNK: usize> {
     /// the table, which would make forking cost a pointer per chunk, and walks the spine instead: only the column a fork
     /// was made from reads at full speed.
     chunks: Vec<*const Chunk<T, CHUNK>>,
-    /// What a chunk's group names it by once the column made it its own. A chunk that names this token is unshared, with
+    /// The edit token the column last made each chunk its own with, as far as it wrote chunks. See [`Self::edit_token`].
+    owners: Vec<u64>,
+    /// What `owners` names a chunk by once the column made it its own. A chunk that names this token is unshared, with
     /// its group and the spine, as only sharing the column shares them, and sharing it takes a new token. So what the
     /// column owns is forgotten at once, however many chunks it holds. Atomic because a fork takes `&self`.
     edit_token: AtomicU64,
     /// Advanced as the column is written. See [`Self::version`].
     version: u64,
     /// The chunk that stands in every place whose rows are all the default, once the column holds such a place. The
-    /// column's reference keeps it shared, so a write there copies it.
+    /// column's reference keeps it shared, so a write there copies it, but for one in the last such place, which takes it.
     default_chunk: Option<Arc<Chunk<T, CHUNK>>>,
 }
 
@@ -125,6 +110,7 @@ impl<T, const CHUNK: usize> Default for CowColumn<T, CHUNK> {
             spine: Arc::new([]),
             chunk_count: 0,
             chunks: Vec::new(),
+            owners: Vec::new(),
             edit_token: AtomicU64::new(new_edit_token()),
             version: 0,
             default_chunk: None,
@@ -162,8 +148,8 @@ fn spine_heap_size<T, const CHUNK: usize>(
         if !sizer.first_sight(Arc::as_ptr(group)) {
             continue;
         }
-        bytes += ARC_HEADER_BYTES + size_of::<Group<T, CHUNK>>();
-        for chunk in group.chunks.iter().flatten() {
+        bytes += ARC_HEADER_BYTES + size_of_val::<Group<T, CHUNK>>(group);
+        for chunk in group.iter().flatten() {
             if !sizer.first_sight(Arc::as_ptr(chunk)) {
                 continue;
             }
@@ -176,6 +162,12 @@ fn spine_heap_size<T, const CHUNK: usize>(
     bytes
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SharedChunk {
+    Copy,
+    Skip,
+}
+
 impl<T: Clone + Default, const CHUNK: usize> CowColumn<T, CHUNK> {
     /// The bytes the column holds that `sizer` reaches for the first time, with what `row_heap`
     /// says each row holds.
@@ -184,7 +176,9 @@ impl<T: Clone + Default, const CHUNK: usize> CowColumn<T, CHUNK> {
         sizer: &mut crate::heap_size::HeapSizer,
         mut row_heap: impl FnMut(&T, &mut crate::heap_size::HeapSizer) -> usize,
     ) -> usize {
-        crate::heap_size::vec_bytes(&self.chunks) + spine_heap_size(&self.spine, sizer, &mut row_heap)
+        crate::heap_size::vec_bytes(&self.chunks)
+            + crate::heap_size::vec_bytes(&self.owners)
+            + spine_heap_size(&self.spine, sizer, &mut row_heap)
     }
 
     const CHUNK_IS_NOT_EMPTY: () = assert!(CHUNK > 0);
@@ -201,76 +195,98 @@ impl<T: Clone + Default, const CHUNK: usize> CowColumn<T, CHUNK> {
     /// Whether the chunk is known to be unshared, with its group and the spine.
     #[inline]
     fn names_chunk(&self, chunk_index: usize) -> bool {
-        self.spine[chunk_index / GROUP].owners[chunk_index % GROUP] == self.edit_token.load(Ordering::Relaxed)
+        self.owners
+            .get(chunk_index)
+            .is_some_and(|&owner| owner == self.edit_token.load(Ordering::Relaxed))
+    }
+
+    fn set_owner(&mut self, chunk_index: usize, owner: u64) {
+        if self.owners.len() <= chunk_index {
+            if owner == NO_OWNER {
+                return;
+            }
+            self.owners.resize(chunk_index + 1, NO_OWNER);
+        }
+        self.owners[chunk_index] = owner;
     }
 
     /// The row at `index` in a chunk made the column's own, copying the spine, the chunk's group
     /// and the chunk where a snapshot shares them.
     #[inline]
     fn owned_row(&mut self, index: usize) -> Option<&mut T> {
-        let chunk = self.owned_chunk(index / CHUNK)?;
-        // SAFETY: See `owned_chunk`. `&mut self` keeps any other reference into the column from being live.
-        Some(unsafe { &mut (*chunk).0[index % CHUNK] })
+        let (row, version) = self.try_edit_row(index, SharedChunk::Copy).ok()?;
+        *version += 1;
+        Some(row)
     }
 
-    /// The chunk at `chunk_index`, made the column's own as [`Self::owned_row`] makes a row's. It stays unshared and
+    /// Return the column if the row is missing or the caller chose to skip shared chunks.
+    /// This lets the caller compare or stage the row before paying for a copy.
+    #[inline]
+    fn try_edit_row(&mut self, index: usize, shared: SharedChunk) -> Result<(&mut T, &mut u64), &mut Self> {
+        let Some(chunk) = self.owned_chunk(index / CHUNK, shared) else {
+            return Err(self);
+        };
+        // SAFETY: See `owned_chunk`. `&mut self` keeps any other reference into the column from being live.
+        Ok((unsafe { &mut (*chunk).0[index % CHUNK] }, &mut self.version))
+    }
+
+    /// The column's own chunk at `chunk_index`, or `None` if absent or if the chunk
+    /// is shared and the caller requested `SharedChunk::Skip`. It stays unshared and
     /// in place until the column is shared or a chunk is put in its place, neither of which happens through `&self`.
     #[inline]
-    fn owned_chunk(&mut self, chunk_index: usize) -> Option<*mut Chunk<T, CHUNK>> {
+    fn owned_chunk(&mut self, chunk_index: usize, shared: SharedChunk) -> Option<*mut Chunk<T, CHUNK>> {
         if chunk_index >= self.chunk_count {
             return None;
         }
-        self.version += 1;
         if !self.names_chunk(chunk_index) {
-            self.make_chunk_own(chunk_index)?;
+            if shared == SharedChunk::Copy {
+                self.make_chunk_own(chunk_index)?;
+            } else if !self.claim_chunk(chunk_index) {
+                return None;
+            }
         }
-        let chunk = self.spine[chunk_index / GROUP].chunks[chunk_index % GROUP].as_ref()?;
+        let chunk = match self.chunks.get(chunk_index) {
+            Some(&chunk) => chunk,
+            None => Arc::as_ptr(self.spine[chunk_index / GROUP][chunk_index % GROUP].as_ref()?),
+        };
         // NB: The chunk, its group and the spine have not been shared since they were made unique: the chunk names the
         //     column's token, and sharing the column takes a new one.
-        Some(Arc::as_ptr(chunk).cast_mut())
+        Some(chunk.cast_mut())
     }
 
     /// Makes the chunk the column's own, copying the spine, its group and the chunk where a snapshot shares them.
     #[cold]
     fn make_chunk_own(&mut self, chunk_index: usize) -> Option<()> {
         let edit_token = *self.edit_token.get_mut();
-        let group = group_mut(&mut self.spine, chunk_index);
-        let chunk = group.chunks[chunk_index % GROUP].as_mut()?;
+        let chunk = place_mut(&mut self.spine, chunk_index).as_mut()?;
+        // OPTIMIZATION: The column takes over the chunk of defaults where it stands in no other place, rather than copy
+        //               it: a column with few rows would otherwise store twice what it needs.
+        if Arc::strong_count(chunk) == 2
+            && let Some(default) = self.default_chunk.take_if(|default| Arc::ptr_eq(default, chunk))
+        {
+            drop(default);
+        }
         Arc::make_mut(chunk);
         let chunk = Arc::as_ptr(chunk);
-        group.owners[chunk_index % GROUP] = edit_token;
         if let Some(entry) = self.chunks.get_mut(chunk_index) {
             *entry = chunk;
         }
+        self.set_owner(chunk_index, edit_token);
         Some(())
     }
 
-    /// Whether the row at `index` is in a chunk no snapshot shares, marking the chunk so if it is.
-    /// Returns `None` if the column does not hold the row.
-    fn owns_chunk_of(&mut self, index: usize) -> Option<bool> {
-        let chunk_index = index / CHUNK;
-        if chunk_index >= self.chunk_count {
-            return None;
-        }
-        if self.names_chunk(chunk_index) {
-            return Some(true);
-        }
+    /// Tries to take ownership of the chunk, its group and the spine without copying.
+    #[cold]
+    fn claim_chunk(&mut self, chunk_index: usize) -> bool {
         let edit_token = *self.edit_token.get_mut();
-        let owned = Arc::get_mut(&mut self.spine)
+        let claimed = Arc::get_mut(&mut self.spine)
             .and_then(|spine| Arc::get_mut(&mut spine[chunk_index / GROUP]))
-            .is_some_and(|group| {
-                let unique = group.chunks[chunk_index % GROUP]
-                    .as_mut()
-                    .is_some_and(|chunk| Arc::get_mut(chunk).is_some());
-                if unique {
-                    group.owners[chunk_index % GROUP] = edit_token;
-                }
-                unique
-            });
-        if owned {
-            self.version += 1;
+            .and_then(|group| group[chunk_index % GROUP].as_mut())
+            .is_some_and(|chunk| Arc::get_mut(chunk).is_some());
+        if claimed {
+            self.set_owner(chunk_index, edit_token);
         }
-        Some(owned)
+        claimed
     }
 
     /// Grows the column to hold at least `len` rows, the new ones default. A column never
@@ -279,21 +295,39 @@ impl<T: Clone + Default, const CHUNK: usize> CowColumn<T, CHUNK> {
         let () = Self::CHUNK_IS_NOT_EMPTY;
         while self.chunk_count * CHUNK < len {
             let chunk_index = self.chunk_count;
-            if chunk_index.is_multiple_of(GROUP) {
-                let group = Arc::new(Group::new());
-                self.spine = self.spine.iter().cloned().chain([group]).collect();
-            }
+            self.make_room_for_chunk(chunk_index);
             // OPTIMIZATION: The rows are the default until one is written, so the chunk is the one every such place
             //               shares, and a column most of whose rows stay the default stores few chunks.
             let chunk = self.default_chunk();
             if self.chunks.len() == chunk_index {
                 self.chunks.push(Arc::as_ptr(&chunk));
             }
-            let group = group_mut(&mut self.spine, chunk_index);
-            group.chunks[chunk_index % GROUP] = Some(chunk);
-            group.owners[chunk_index % GROUP] = NO_OWNER;
+            *place_mut(&mut self.spine, chunk_index) = Some(chunk);
+            self.set_owner(chunk_index, NO_OWNER);
             self.chunk_count += 1;
             self.version += 1;
+        }
+    }
+
+    /// Makes sure that a group has a place for the chunk at `chunk_index`, which is the next one the column gets.
+    fn make_room_for_chunk(&mut self, chunk_index: usize) {
+        let index_in_group = chunk_index % GROUP;
+        if index_in_group == 0 {
+            let group = Arc::new([None]);
+            self.spine = self
+                .spine
+                .iter()
+                .cloned()
+                .chain([group as Arc<Group<T, CHUNK>>])
+                .collect();
+            return;
+        }
+        // OPTIMIZATION: A group grows by doubling, as most columns of a small document only ever hold one chunk.
+        let group = &mut Arc::make_mut(&mut self.spine)[chunk_index / GROUP];
+        if index_in_group == group.len() {
+            // NB: The column goes on owning the chunks it owned: their group was not shared either, and goes away here.
+            let room = (2 * group.len()).min(GROUP);
+            *group = (0..room).map(|index| group.get(index).cloned().flatten()).collect();
         }
     }
 
@@ -318,9 +352,8 @@ impl<T: Clone + Default, const CHUNK: usize> CowColumn<T, CHUNK> {
         if let Some(entry) = self.chunks.get_mut(chunk_index) {
             *entry = Arc::as_ptr(&chunk);
         }
-        let group = group_mut(&mut self.spine, chunk_index);
-        group.chunks[chunk_index % GROUP] = Some(chunk);
-        group.owners[chunk_index % GROUP] = NO_OWNER;
+        *place_mut(&mut self.spine, chunk_index) = Some(chunk);
+        self.set_owner(chunk_index, NO_OWNER);
     }
 
     fn default_chunk(&mut self) -> Arc<Chunk<T, CHUNK>> {
@@ -372,6 +405,7 @@ impl<T: Clone + Default, const CHUNK: usize> Clone for CowColumn<T, CHUNK> {
             spine: Arc::clone(&self.spine),
             chunk_count: self.chunk_count,
             chunks: Vec::new(),
+            owners: Vec::new(),
             edit_token: AtomicU64::new(new_edit_token()),
             version: self.version,
             default_chunk: self.default_chunk.clone(),
@@ -384,19 +418,17 @@ impl<T: Clone + Default + PartialEq, const CHUNK: usize> CowColumn<T, CHUNK> {
     /// shares only if the row changes, copying the chunk then. `None` if the column does not hold
     /// the row.
     pub(crate) fn set(&mut self, index: usize, value: T) -> Option<()> {
-        if self.owns_chunk_of(index)? || *self.get(index)? != value {
-            *self.owned_row(index)? = value;
-        }
-        Some(())
+        self.replace(index, value).map(drop)
     }
 
     /// Sets the row at `index` as [`Self::set`] does, answering what the row held. `None` if the column does not hold
     /// the row.
     pub(crate) fn replace(&mut self, index: usize, value: T) -> Option<T> {
-        if self.owns_chunk_of(index)? || *self.get(index)? != value {
-            return Some(std::mem::replace(self.owned_row(index)?, value));
+        let row = self.get(index)?;
+        if !self.names_chunk(index / CHUNK) && *row == value {
+            return Some(value);
         }
-        Some(value)
+        Some(std::mem::replace(self.owned_row(index)?, value))
     }
 
     /// Stops storing the chunk at `chunk_index` if every row of it is the default, which the rows go on reading as.
@@ -408,7 +440,7 @@ impl<T: Clone + Default + PartialEq, const CHUNK: usize> CowColumn<T, CHUNK> {
     }
 
     /// The row at `index`, for writing. See [`RowMut`].
-    pub(crate) fn row_mut(&mut self, index: usize) -> Option<RowMut<&mut Self, T, CHUNK>> {
+    pub(crate) fn row_mut(&mut self, index: usize) -> Option<RowMut<'_, T, CHUNK>> {
         RowMut::new(self, index)
     }
 
@@ -450,8 +482,11 @@ impl<T: Clone + Default + PartialEq, const CHUNK: usize> ColumnWriter<'_, T, CHU
         let chunk_index = index / CHUNK;
         if chunk_index != self.chunk_index {
             self.column.grow_to(index + 1);
-            // NB: Making the row's chunk the column's own advances the version, as a write to it does.
-            self.chunk = self.column.owned_chunk(chunk_index).expect("the column was grown");
+            self.chunk = self
+                .column
+                .owned_chunk(chunk_index, SharedChunk::Copy)
+                .expect("the column was grown");
+            self.column.version += 1;
             self.chunk_index = chunk_index;
         }
         // SAFETY: The chunk is the column's own, and stays unshared and in place while the writer borrows the column
@@ -462,75 +497,71 @@ impl<T: Clone + Default + PartialEq, const CHUNK: usize> ColumnWriter<'_, T, CHU
 
 /// A row of a [`CowColumn`], for writing. While a snapshot shares the row's chunk, the writes go
 /// to a copy of the row, and the row is set from it when the guard drops, copying the chunk only if
-/// the row changed. In a chunk the column owns, they go to the row in place. `C` is how the guard
-/// holds the column: `&mut` it, or a `RefMut` of it.
-pub(crate) struct RowMut<C, T, const CHUNK: usize>
-where
-    C: DerefMut<Target = CowColumn<T, CHUNK>>,
-    T: Clone + Default + PartialEq,
-{
-    column: C,
-    index: usize,
-    staged: Option<T>,
+/// the row changed. In a chunk the column owns, they go to the row in place.
+pub(crate) enum RowMut<'a, T: Clone + Default + PartialEq, const CHUNK: usize> {
+    InPlace {
+        row: &'a mut T,
+        version: Option<&'a mut u64>,
+    },
+    Staged {
+        column: &'a mut CowColumn<T, CHUNK>,
+        index: usize,
+        row: Option<T>,
+    },
 }
 
-impl<C, T, const CHUNK: usize> RowMut<C, T, CHUNK>
-where
-    C: DerefMut<Target = CowColumn<T, CHUNK>>,
-    T: Clone + Default + PartialEq,
-{
-    /// The row at `index` of the column `column` holds. `None` if the column does not hold it.
-    pub(crate) fn new(mut column: C, index: usize) -> Option<Self> {
-        let staged = if column.owns_chunk_of(index)? {
-            None
-        } else {
-            column.get(index).cloned()
-        };
-        Some(Self { column, index, staged })
+impl<'a, T: Clone + Default + PartialEq, const CHUNK: usize> RowMut<'a, T, CHUNK> {
+    /// The row at `index` of `column`. `None` if the column does not hold it.
+    pub(crate) fn new(column: &'a mut CowColumn<T, CHUNK>, index: usize) -> Option<Self> {
+        match column.try_edit_row(index, SharedChunk::Skip) {
+            Ok((row, version)) => Some(Self::InPlace {
+                row,
+                version: Some(version),
+            }),
+            Err(column) => {
+                let row = column.get(index)?.clone();
+                Some(Self::Staged {
+                    column,
+                    index,
+                    row: Some(row),
+                })
+            }
+        }
     }
 }
 
-impl<C, T, const CHUNK: usize> Deref for RowMut<C, T, CHUNK>
-where
-    C: DerefMut<Target = CowColumn<T, CHUNK>>,
-    T: Clone + Default + PartialEq,
-{
+impl<T: Clone + Default + PartialEq, const CHUNK: usize> Deref for RowMut<'_, T, CHUNK> {
     type Target = T;
 
     #[inline]
     fn deref(&self) -> &T {
-        match &self.staged {
-            Some(row) => row,
-            None => self.column.get(self.index).expect("the guard's row is in the column"),
+        match self {
+            Self::InPlace { row, .. } => row,
+            Self::Staged { row, .. } => row.as_ref().expect("only drop takes the staged row"),
         }
     }
 }
 
-impl<C, T, const CHUNK: usize> DerefMut for RowMut<C, T, CHUNK>
-where
-    C: DerefMut<Target = CowColumn<T, CHUNK>>,
-    T: Clone + Default + PartialEq,
-{
+impl<T: Clone + Default + PartialEq, const CHUNK: usize> DerefMut for RowMut<'_, T, CHUNK> {
     #[inline]
     fn deref_mut(&mut self) -> &mut T {
-        match &mut self.staged {
-            Some(row) => row,
-            None => self
-                .column
-                .owned_row(self.index)
-                .expect("the guard's row is in the column"),
+        match self {
+            Self::InPlace { row, version } => {
+                // A guard can be read without writing. Count the first mutable access only.
+                if let Some(version) = version.take() {
+                    *version += 1;
+                }
+                row
+            }
+            Self::Staged { row, .. } => row.as_mut().expect("only drop takes the staged row"),
         }
     }
 }
 
-impl<C, T, const CHUNK: usize> Drop for RowMut<C, T, CHUNK>
-where
-    C: DerefMut<Target = CowColumn<T, CHUNK>>,
-    T: Clone + Default + PartialEq,
-{
+impl<T: Clone + Default + PartialEq, const CHUNK: usize> Drop for RowMut<'_, T, CHUNK> {
     fn drop(&mut self) {
-        if let Some(row) = self.staged.take() {
-            self.column.set(self.index, row);
+        if let Self::Staged { column, index, row } = self {
+            column.set(*index, row.take().expect("a guard drops once"));
         }
     }
 }
@@ -554,7 +585,7 @@ impl<T, const CHUNK: usize> ColumnSnapshot<T, CHUNK> {
     /// How many rows the snapshot has room for: every row index below it may be read.
     pub(crate) fn slot_capacity(&self) -> usize {
         self.spine.last().map_or(0, |last| {
-            let in_last = last.chunks.iter().take_while(|chunk| chunk.is_some()).count();
+            let in_last = last.iter().take_while(|chunk| chunk.is_some()).count();
             ((self.spine.len() - 1) * GROUP + in_last) * CHUNK
         })
     }
@@ -772,6 +803,60 @@ mod tests {
     }
 
     #[test]
+    fn the_only_chunk_of_defaults_is_written_in_place() {
+        let mut column = Column::default();
+        column.grow_to(1);
+        let defaults = Arc::as_ptr(chunk(&column.spine, 0));
+        set(&mut column, 1, 5);
+        assert_eq!(Arc::as_ptr(chunk(&column.spine, 0)), defaults);
+        assert!(column.default_chunk.is_none());
+        column.grow_to(12);
+        set(&mut column, 5, 7);
+        assert_eq!(rows(&column.publish(), 12), [0, 5, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_chunk_of_defaults_a_snapshot_or_a_fork_shares_is_copied() {
+        let mut column = Column::default();
+        column.grow_to(4);
+        let snapshot = column.publish();
+        set(&mut column, 1, 5);
+        assert_eq!(rows(&snapshot, 4), [0; 4]);
+        assert_eq!(rows(&column.publish(), 4), [0, 5, 0, 0]);
+
+        let mut column = Column::default();
+        column.grow_to(4);
+        let mut fork = column.clone();
+        set(&mut column, 1, 5);
+        set(&mut fork, 2, 6);
+        assert_eq!(rows(&column.publish(), 4), [0, 5, 0, 0]);
+        assert_eq!(rows(&fork.publish(), 4), [0, 0, 6, 0]);
+    }
+
+    #[test]
+    fn a_group_grows_with_the_column() {
+        let mut column = Column::default();
+        let mut snapshots = Vec::new();
+        for chunk_index in 0..GROUP + 3 {
+            column.grow_to(chunk_index * 4 + 1);
+            let last = column.spine.last().unwrap().len();
+            assert_eq!(last, (chunk_index % GROUP + 1).next_power_of_two());
+            set(&mut column, chunk_index * 4, chunk_index as u32 + 1);
+            // NB: The chunk written before the group grew stays the column's own, unless a snapshot was made.
+            set(&mut column, 1, chunk_index as u32);
+            if chunk_index % 3 == 0 {
+                snapshots.push((chunk_index, column.publish()));
+            }
+        }
+        for (last, snapshot) in snapshots {
+            assert_eq!(snapshot.slot_capacity(), (last + 1) * 4);
+            assert_eq!(snapshot.get(1), Some(&(last as u32)));
+            assert!((0..=last).all(|index| snapshot.get(index * 4) == Some(&(index as u32 + 1))));
+            assert_eq!(snapshot.get((last + 1) * 4), None);
+        }
+    }
+
+    #[test]
     fn a_column_reads_back_what_was_written() {
         let mut column = column_of(&[1, 2, 3, 4, 5, 6]);
         set(&mut column, 4, 50);
@@ -906,6 +991,24 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_row_in_a_fork_copies_only_when_needed() {
+        let column = column_of(&[1, 2, 3, 4]);
+        let mut fork = column.clone();
+        let initial_version = fork.version();
+        assert_eq!(fork.replace(4, 9), None);
+        assert_eq!(fork.replace(0, 1), Some(1));
+        assert_eq!(fork.version(), initial_version);
+        assert!(Arc::ptr_eq(&column.spine, &fork.spine));
+
+        assert_eq!(fork.replace(1, 12), Some(2));
+        let copied = Arc::as_ptr(chunk(&fork.spine, 0));
+        assert_eq!(fork.replace(1, 13), Some(12));
+        assert_eq!(Arc::as_ptr(chunk(&fork.spine, 0)), copied);
+        assert_eq!(column.get(1), Some(&2));
+        assert_eq!(fork.get(1), Some(&13));
+    }
+
+    #[test]
     fn a_row_guard_writes_in_place_once_the_column_owns_the_chunk() {
         let mut column = column_of(&[1, 2, 3, 4]);
         let snapshot = column.publish();
@@ -913,12 +1016,39 @@ mod tests {
         let copied = Arc::as_ptr(chunk(&column.spine, 0));
         {
             let mut row = column.row_mut(1).unwrap();
-            assert!(row.staged.is_none());
+            assert!(matches!(row, RowMut::InPlace { .. }));
             *row = 20;
         }
         assert_eq!(Arc::as_ptr(chunk(&column.spine, 0)), copied);
         assert_eq!(rows(&snapshot, 4), [1, 2, 3, 4]);
         assert_eq!(rows(&column.publish(), 4), [10, 20, 3, 4]);
+    }
+
+    #[test]
+    fn a_row_guard_publishes_all_its_writes_together() {
+        let mut column = column_of(&[1, 2, 3, 4]);
+        let before = column.publish();
+        let same_version = column.version();
+        {
+            let row = column.row_mut(1).unwrap();
+            assert_eq!(*row, 2);
+        }
+        assert_eq!(column.version(), same_version);
+
+        set(&mut column, 0, 10);
+        let after_copy = column.version();
+        assert_eq!(*column.row_mut(1).unwrap(), 2);
+        assert_eq!(column.version(), after_copy);
+        {
+            let mut row = column.row_mut(1).unwrap();
+            *row += 3;
+            *row *= 4;
+            assert_eq!(*row, 20);
+        }
+        assert_eq!(column.version(), after_copy + 1);
+        let after = column.publish();
+        assert_eq!(rows(&before, 4), [1, 2, 3, 4]);
+        assert_eq!(rows(&after, 4), [10, 20, 3, 4]);
     }
 
     #[test]

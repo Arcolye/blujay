@@ -505,12 +505,7 @@ fn start_mach_io_thread() -> std::io::Result<&'static SharedIoThread> {
         &IO_THREAD,
         "IPC IO (Mach)",
         || SharedIoThread::new().map_err(|error| KernelError(error).into()),
-        |io_thread| {
-            // NB: This thread only relays messages between the kernel and the threads that own the transports. If
-            //     it ran below them, every message would wait on a lower-priority wakeup.
-            mach::set_current_thread_qos_to_user_interactive();
-            io_thread.run();
-        },
+        SharedIoThread::run,
     )
 }
 
@@ -883,13 +878,6 @@ impl TransportMachPort {
         })
     }
 
-    /// Sends a message, or queues it behind earlier ones that wait for room in the peer's queue. Refuses it once a stop
-    /// is asked for or a send has failed, and refuses one with more attachments than a peer takes.
-    pub fn post_message(&self, bytes: Vec<u8>, attachments: Vec<Attachment>) -> std::io::Result<()> {
-        crate::validate_message_size(bytes.len(), attachments.len())?;
-        self.post_message_with_any_number_of_attachments(OutgoingPayload::Owned(bytes), attachments)
-    }
-
     /// As `post_message()`, but leaves it to the peer to refuse a message with too many attachments, as
     /// `IPC::Transport` does. Lent bytes are only handed over if the message has to wait behind others.
     pub fn post_message_with_any_number_of_attachments(
@@ -1035,6 +1023,10 @@ impl TransportMachPort {
     /// runs while the IO thread holds a lock, so it should only pass on what it hears.
     pub fn set_arrival_listener(&self, listener: ArrivalListener) {
         self.shared.inbox.set_arrival_listener(listener);
+    }
+
+    pub(crate) fn set_message_preparer(&self, preparer: crate::transport::MessagePreparer) {
+        self.shared.inbox.set_message_preparer(preparer);
     }
 
     pub(crate) fn set_response_router(&self, response_router: Arc<crate::response_router::ResponseRouter>) {

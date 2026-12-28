@@ -9,19 +9,18 @@
 //! ErrorEvent, https://html.spec.whatwg.org/multipage/webappapis.html#errorevent
 
 use core::ffi::c_void;
-use core::mem::offset_of;
 
 use ak::Utf16String;
-use core::cell::Cell;
 
-use libjs_rust::api::{Gc, Realm, Trace, Vm};
+use libjs_rust::api::{Gc, Realm, RecordedCell, Trace, Vm};
 
 use crate::bindings::WebIdlResult;
 use crate::bindings::conversions::UsvString;
 use crate::bindings::event_target::current_high_resolution_time;
-use crate::bindings::interface::{Inherits, Ref, Wrappable, allocate, cell_into_abi};
+use crate::bindings::interface::{Ref, Wrappable, allocate, cell_into_abi};
 use crate::bindings::lent_string::{LentUtf16FlyString, LentUtf16String};
 use crate::bindings::world::{self, BrandedCallContext, StoredValue};
+use crate::dom::event::inherits_event;
 use crate::dom::event::{Event, EventInit};
 
 /// The dictionary ErrorEventInit of HTML/ErrorEvent.idl.
@@ -45,16 +44,10 @@ pub(crate) struct ErrorEvent {
     colno: u32,
     error: StoredValue,
     /// The realm of the wrapper world whose listeners alone the event is dispatched to, if it is for one world.
-    world_realm: Cell<Option<Gc<Realm>>>,
+    world_realm: RecordedCell<Option<Gc<Realm>>>,
 }
 
-impl Inherits<Event> for ErrorEvent {
-    const PARENT_IS_AT_START: bool = offset_of!(Self, event) == 0;
-
-    fn parent(&self) -> &Event {
-        &self.event
-    }
-}
+inherits_event!(ErrorEvent, Event, event);
 
 impl Wrappable for ErrorEvent {}
 
@@ -73,7 +66,7 @@ impl ErrorEvent {
             lineno: event_init.lineno,
             colno: event_init.colno,
             error: event_init.error.unwrap_or(StoredValue::UNDEFINED),
-            world_realm: Cell::new(None),
+            world_realm: RecordedCell::new(None),
         })
     }
 

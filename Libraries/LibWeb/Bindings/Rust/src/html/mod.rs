@@ -32,7 +32,11 @@ pub(crate) mod before_unload_event;
 #[cfg(not(test))]
 pub(crate) mod broadcast_channel;
 #[cfg(not(test))]
+pub(crate) mod browsing_context;
+#[cfg(not(test))]
 pub(crate) mod callback_map;
+#[cfg(not(test))]
+pub(crate) mod canvas_bitmap;
 #[cfg(not(test))]
 pub(crate) mod canvas_compositing;
 #[cfg(not(test))]
@@ -128,9 +132,13 @@ pub(crate) mod drag_event;
 #[cfg(not(test))]
 pub(crate) mod element_internals;
 #[cfg(not(test))]
+pub(crate) mod embedder_policy;
+#[cfg(not(test))]
 pub(crate) mod environments;
 #[cfg(not(test))]
 pub(crate) mod error_event;
+#[cfg(not(test))]
+pub(crate) mod event_loop;
 #[cfg(not(test))]
 pub(crate) mod event_source;
 #[cfg(not(test))]
@@ -143,6 +151,8 @@ pub(crate) mod external;
 pub(crate) mod fetch_client;
 #[cfg(not(test))]
 pub(crate) mod fetching;
+#[cfg(not(test))]
+pub(crate) mod file_input;
 #[cfg(not(test))]
 pub(crate) mod finalization_registry_cleanup;
 #[cfg(not(test))]
@@ -157,6 +167,8 @@ pub(crate) mod global_event_handlers;
 pub(crate) mod hash_change_event;
 #[cfg(not(test))]
 pub(crate) mod history;
+#[cfg(not(test))]
+pub(crate) mod history_step_application;
 #[cfg(not(test))]
 pub(crate) mod host_hooks;
 #[cfg(not(test))]
@@ -266,13 +278,13 @@ pub(crate) mod import_map;
 #[cfg(not(test))]
 pub(crate) mod import_meta;
 #[cfg(not(test))]
-pub(crate) mod javascript_tokens;
-#[cfg(not(test))]
 pub(crate) mod location;
 #[cfg(not(test))]
 pub(crate) mod location_internal_methods;
 #[cfg(not(test))]
 pub(crate) mod media_error;
+#[cfg(not(test))]
+pub(crate) mod media_stream_playback;
 #[cfg(not(test))]
 pub(crate) mod media_track;
 #[cfg(not(test))]
@@ -376,8 +388,6 @@ pub(crate) mod script_registry;
 #[cfg(not(test))]
 pub(crate) mod scripts;
 #[cfg(not(test))]
-pub(crate) mod session_history_entry;
-#[cfg(not(test))]
 pub(crate) mod shared_resource_request;
 #[cfg(not(test))]
 pub(crate) mod shared_worker;
@@ -430,6 +440,8 @@ pub(crate) mod visibility_state_entry;
 #[cfg(not(test))]
 pub(crate) mod window;
 #[cfg(not(test))]
+pub(crate) mod window_environment_settings_object;
+#[cfg(not(test))]
 pub(crate) mod window_or_worker_global_scope;
 #[cfg(not(test))]
 pub(crate) mod window_proxy;
@@ -437,6 +449,8 @@ pub(crate) mod window_proxy;
 pub(crate) mod worker;
 #[cfg(not(test))]
 pub(crate) mod worker_debug_console_client;
+#[cfg(not(test))]
+pub(crate) mod worker_environment_settings_object;
 #[cfg(not(test))]
 pub(crate) mod worker_global_scope;
 #[cfg(not(test))]

@@ -340,19 +340,17 @@ impl PerformanceObserver {
             if let Some(dropped_entries_count) = dropped_entries_count {
                 callback_options.create_data_property(
                     vm,
-                    &PropertyKey::from_utf8("droppedEntriesCount"),
+                    const { &PropertyKey::from_constant_string("droppedEntriesCount") },
                     dropped_entries_count.to_js(cx)?,
                     None,
                     None,
                 )?;
             }
-            this.callback
-                .invoke_detached(
-                    vm,
-                    this,
-                    (observer_entry_list, this, Value::from_object(callback_options)),
-                )
-                .map_err(|exception| exception.throw(cx))?;
+            this.callback.invoke_and_report(
+                vm,
+                this,
+                (observer_entry_list, this, Value::from_object(callback_options)),
+            );
             Ok(())
         })
     }

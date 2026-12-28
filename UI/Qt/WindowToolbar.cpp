@@ -733,6 +733,14 @@ static constexpr int TOOLBAR_LOCATION_FOCUS_RING_ROOM = 4;
 static constexpr int UPDATE_POPOVER_WIDTH = 400;
 // The logomark is shorter than its tile, which only shows under the pointer.
 static constexpr int UPDATE_POPOVER_LADYBIRD_TILE_OVERLAP = 4;
+
+// A private window shows its own icon. Other windows show the tile that suits the theme.
+static QIcon update_popover_icon(WebView::IsPrivate is_private)
+{
+    if (is_private == WebView::IsPrivate::Yes)
+        return QIcon(":/Icons/ladybird-private.png");
+    return QIcon(Theme::is_dark() ? ":/Icons/ladybird-dark.png" : ":/Icons/ladybird.png");
+}
 // In the open sidebar, the navigation buttons have a row of their own, above the address field, and the toolbar's other
 // buttons sit in a footer at its bottom.
 static constexpr QSize SIDEBAR_NAVIGATION_BUTTON_SIZE { 26, 28 };
@@ -2205,8 +2213,10 @@ void WindowToolbar::update_chrome_style()
     if (m_extension_popover)
         m_extension_popover->update_chrome_style(palette());
     update_update_button_corner();
-    if (m_update_popover)
+    if (m_update_popover) {
+        m_update_popover->set_icon(update_popover_icon(m_is_private));
         m_update_popover->update_chrome_style(palette());
+    }
     m_is_updating_chrome_style = false;
 }
 
@@ -2404,7 +2414,8 @@ void WindowToolbar::show_extension_button_menu(String const& extension_id)
     //     itself, as other browsers show them.
     if (m_tab && m_tab->is_loaded()) {
         auto view_id = m_tab->view().view_id();
-        for (auto const& extension_menu : HubConnection::the().extension_button_menu_items(view_id, extension_id)) {
+        auto response = HubConnection::the().send_sync_but_allow_failure<Messages::HubServer::ExtensionButtonMenuItems>(view_id, extension_id);
+        for (auto const& extension_menu : response ? response->take_menus() : Vector<WebView::ExtensionMenu> {}) {
             menu->addSeparator();
             add_extension_menu_items(*menu, view_id, extension_menu.items);
         }
@@ -2571,6 +2582,8 @@ void WindowToolbar::open_extension_popup(RemoteView const& owner_view, u64 view_
             popover->dismiss();
             return;
         }
+        // NB: A Wayland compositor may not move a popup that is open, so the popover has to be in place as it is shown.
+        move_popover_to_button(*popover, extension_popup_anchor());
         popover->show();
         move_popover_to_button(*popover, extension_popup_anchor());
         popover->raise();
@@ -2737,9 +2750,9 @@ void WindowToolbar::show_update_popover(QString const& title, QString const& tex
 
 // A check that finds nothing to install has no update button to point at. Its result hangs from the Ladybird button
 // instead, whose menu has Check for Updates, and reaches over the chrome below it, where a page cannot draw.
-void WindowToolbar::show_update_check_result_popover(QString const& title, QString const& text, Optional<MessagePopover::Action> dismiss)
+void WindowToolbar::show_update_check_result_popover(QString const& title, QString const& text, Optional<MessagePopover::Action> dismiss, MessagePopover::Action accept)
 {
-    open_update_popover(browser_window().ladybird_button(), title, text, {}, AK::move(dismiss), { "OK", {} });
+    open_update_popover(browser_window().ladybird_button(), title, text, {}, AK::move(dismiss), AK::move(accept));
 }
 
 void WindowToolbar::open_update_popover(QWidget& anchor, QString const& title, QString const& text, Optional<MessagePopover::Action> link, Optional<MessagePopover::Action> dismiss, MessagePopover::Action accept)
@@ -2747,7 +2760,7 @@ void WindowToolbar::open_update_popover(QWidget& anchor, QString const& title, Q
     // NB: A popover that is still fading out is still a popup, which the new one would open as a child of on Wayland.
     if (m_update_popover)
         m_update_popover->close_immediately();
-    m_update_popover = new MessagePopover(this, UPDATE_POPOVER_WIDTH, title, text, AK::move(dismiss), AK::move(accept), QIcon(":/Icons/ladybird.png"), AK::move(link));
+    m_update_popover = new MessagePopover(this, UPDATE_POPOVER_WIDTH, title, text, AK::move(dismiss), AK::move(accept), update_popover_icon(m_is_private), AK::move(link));
     m_update_popover->setAttribute(Qt::WA_DeleteOnClose);
     auto points_at_update_button = &anchor == m_update_button;
     auto anchor_visible = anchor.isVisible();

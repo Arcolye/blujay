@@ -361,23 +361,22 @@ impl<'arena> LayoutPass<'arena> {
             .expect("text node content must be synced to the arena before layout")
     }
 
-    /// The chunks of the text row `node` for the current style and paragraph bidi levels.
-    pub(crate) fn text_chunks(
-        &self,
-        node: Node,
-        content: &super::rendered_text::TextContent,
-        key: &super::rendered_text::TextChunkCacheKey,
-        bidi_levels: Option<&[u8]>,
-        compute: impl FnOnce() -> super::text_chunker::ChunkedText,
-    ) -> std::sync::Arc<super::rendered_text::CachedTextChunks> {
-        super::parallel_layout::check_row_reached_by_forked_task(node.slot_index() as usize, true);
-        self.scratch.text_memos().text_chunks(
+    pub(super) fn has_independent_chunks(&self, node: Node, style: &super::text_chunker::TextChunkStyle) -> bool {
+        super::parallel_layout::check_row_reached_by_forked_task(node.slot_index() as usize, false);
+        self.scratch.text_memos().has_independent_chunks(
             self.text_state_index(node),
-            content.rendered(),
-            key,
-            bidi_levels,
-            compute,
+            self.text_content(node).rendered(),
+            style,
         )
+    }
+
+    pub(super) fn note_independent_chunks(&self, node: Node, style: super::text_chunker::TextChunkStyle) {
+        super::parallel_layout::check_row_reached_by_forked_task(node.slot_index() as usize, true);
+        self.scratch.text_memos().note_independent_chunks(
+            self.text_state_index(node),
+            self.text_content(node).rendered(),
+            style,
+        );
     }
 
     /// The inline content prepared for block containers, kept for the runs after the one that prepared it, unless this
@@ -497,14 +496,25 @@ impl<'arena> LayoutPass<'arena> {
         self.node_data(node).parent.get()
     }
 
+    /// The first child of `node`, which is none for a box whose element skips its contents: layout treats such a box
+    /// as empty. https://drafts.csswg.org/css-contain-2/#skips-its-contents
     #[inline]
     pub(crate) fn first_child(&self, node: Node) -> Node {
-        self.node_data(node).first_child.get()
+        let data = self.node_data(node);
+        if data.skips_contents() && !self.arena().lays_out_skipped_contents_of(node) {
+            return NodeSlotId::INVALID;
+        }
+        data.first_child.get()
     }
 
+    /// The last child of `node`, which is none where [`Self::first_child`] is.
     #[inline]
     pub(crate) fn last_child(&self, node: Node) -> Node {
-        self.node_data(node).last_child.get()
+        let data = self.node_data(node);
+        if data.skips_contents() && !self.arena().lays_out_skipped_contents_of(node) {
+            return NodeSlotId::INVALID;
+        }
+        data.last_child.get()
     }
 
     #[inline]

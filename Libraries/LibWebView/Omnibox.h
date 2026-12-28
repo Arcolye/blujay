@@ -126,6 +126,8 @@ public:
     bool selection_is_explicit() const;
     // Whether the text on display is inline completed to a suggestion.
     bool is_inline_completed() const { return m_provenance == TextProvenance::InlineCompleted; }
+    // Whether the text on display is that of a suggestion the user stepped to.
+    bool is_row_preview() const { return m_provenance == TextProvenance::RowPreview; }
     // Whether the suggestions for the text as it now stands have yet to arrive.
     bool has_pending_suggestions() const { return m_active_query_id.has_value() && m_active_query_id != m_popup_query_id; }
     // The suggestion that pressing Return would go to, if it would not go to the text as typed.
@@ -276,8 +278,20 @@ private:
     OmniboxDestinationKind m_destination_kind_for_last_commit { OmniboxDestinationKind::URL };
 };
 
+struct OmniboxNavigation {
+    URL::URL url;
+};
+struct OmniboxSearch {
+    URL::URL url;
+};
+struct OmniboxExternalURL {
+    URL::URL url;
+    Optional<URL::URL> fallback_search_url;
+};
+using OmniboxDestination = Variant<Empty, OmniboxNavigation, OmniboxSearch, OmniboxExternalURL>;
+
 // Where the text the omnibox committed goes. A search goes to the search engine, even for text that also reads as an
 // address, such as "setup.py" or "localhost:631", unless the user asked for an address with AppendTLD.
-WEBVIEW_API Optional<URL::URL> url_for_omnibox_destination(StringView text, OmniboxDestinationKind, Optional<SearchEngine> const&, AppendTLD);
+WEBVIEW_API OmniboxDestination resolve_omnibox_destination(StringView text, OmniboxDestinationKind, Optional<SearchEngine> const&, AppendTLD);
 
 }

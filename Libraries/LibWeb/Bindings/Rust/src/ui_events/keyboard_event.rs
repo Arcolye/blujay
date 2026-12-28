@@ -10,12 +10,13 @@
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
 use core::mem::offset_of;
-use core::ptr::NonNull;
 
 use ak::{Utf16FlyString, Utf16String};
 use libcompositing_rust::ipc_types::Web_UIEvents_KeyCode as KeyCode;
 use libjs_rust::api::{Trace, Vm};
-use libweb_rust::dom::bindings::{EventCell, InputType, PlatformKeyboardEvent, UserInputEventType, produces_keypress};
+use libweb_rust::dom::bindings::{
+    EventCell, InputType, PlatformKeyboardEvent, UserInputEventType, event_target_of_node, produces_keypress,
+};
 use libweb_rust::dom::direct_getters::{Field, FieldKind};
 use libweb_rust::dom::event::EventKind;
 use libweb_rust::dom::node::NodeCell;
@@ -24,9 +25,12 @@ use super::event_modifier::EventModifierInit;
 use super::ui_event::{UIEvent, UIEventData, UIEventInit};
 use crate::bindings::WebIdlResult;
 use crate::bindings::conversions::CppInterface;
-use crate::bindings::interface::{Inherits, Ref, Wrappable, allocate, cell_into_abi};
+use crate::bindings::interface::{Ref, Wrappable, allocate, cell_into_abi};
 use crate::bindings::world::BrandedCallContext;
+use crate::dom::event::inherits_event;
 use crate::dom::event::{AnyEvent, EventInit, EventInterface};
+use crate::dom::event_target::run_activation_notification_steps_before_dispatching;
+use libweb_rust::dom::bindings::EventRef;
 
 /// The KeyModifier flags of a key event from the platform, see LibWebCommon/UIEvents/KeyCode.h.
 const MOD_ALT: u32 = 1 << 0;
@@ -179,6 +183,10 @@ fn determine_key_code(platform_key: KeyCode, physical_key: KeyCode, unmodified_k
         return 0;
     }
 
+    if key_in_range(platform_key, KeyCode::Key_F13, KeyCode::Key_F19) {
+        return 124 + u32::from(platform_key as u8 - KeyCode::Key_F13 as u8);
+    }
+
     // Return the virtual key code from the operating system.
     u32::from(platform_key as u8)
 }
@@ -258,6 +266,13 @@ fn get_event_named_key(platform_key: KeyCode) -> Option<&'static str> {
         KeyCode::Key_F10 => "F10",
         KeyCode::Key_F11 => "F11",
         KeyCode::Key_F12 => "F12",
+        KeyCode::Key_F13 => "F13",
+        KeyCode::Key_F14 => "F14",
+        KeyCode::Key_F15 => "F15",
+        KeyCode::Key_F16 => "F16",
+        KeyCode::Key_F17 => "F17",
+        KeyCode::Key_F18 => "F18",
+        KeyCode::Key_F19 => "F19",
 
         _ => return None,
     })
@@ -463,6 +478,13 @@ fn get_event_code(platform_key: KeyCode, modifiers: u32) -> &'static str {
         KeyCode::Key_F10 => "F10",
         KeyCode::Key_F11 => "F11",
         KeyCode::Key_F12 => "F12",
+        KeyCode::Key_F13 => "F13",
+        KeyCode::Key_F14 => "F14",
+        KeyCode::Key_F15 => "F15",
+        KeyCode::Key_F16 => "F16",
+        KeyCode::Key_F17 => "F17",
+        KeyCode::Key_F18 => "F18",
+        KeyCode::Key_F19 => "F19",
         KeyCode::Key_PrintScreen | KeyCode::Key_SysRq => "PrintScreen",
         KeyCode::Key_ScrollLock => "ScrollLock",
         KeyCode::Key_PauseBreak => "Pause",
@@ -522,18 +544,53 @@ fn get_event_location(platform_key: KeyCode, modifiers: u32) -> u32 {
 
 /// The modifier keys of a KeyboardEvent other than ctrlKey, shiftKey, altKey and metaKey, which getModifierState()
 /// answers for, https://w3c.github.io/uievents/#dictdef-eventmodifierinit
-#[derive(Default)]
-struct OtherModifiers {
-    alt_graph: bool,
-    caps_lock: bool,
-    fn_key: bool,
-    fn_lock: bool,
-    hyper: bool,
-    num_lock: bool,
-    scroll_lock: bool,
-    super_key: bool,
-    symbol: bool,
-    symbol_lock: bool,
+///
+/// NB: One bit each, as a KeyboardEvent keeps them all and few are ever set.
+#[derive(Clone, Copy, Default)]
+struct OtherModifiers(u16);
+
+impl OtherModifiers {
+    const ALT_GRAPH: u16 = 1 << 0;
+    const CAPS_LOCK: u16 = 1 << 1;
+    const FN_KEY: u16 = 1 << 2;
+    const FN_LOCK: u16 = 1 << 3;
+    const HYPER: u16 = 1 << 4;
+    const NUM_LOCK: u16 = 1 << 5;
+    const SCROLL_LOCK: u16 = 1 << 6;
+    const SUPER_KEY: u16 = 1 << 7;
+    const SYMBOL: u16 = 1 << 8;
+    const SYMBOL_LOCK: u16 = 1 << 9;
+
+    #[allow(clippy::fn_params_excessive_bools, clippy::too_many_arguments)]
+    fn new(
+        alt_graph: bool,
+        caps_lock: bool,
+        fn_key: bool,
+        fn_lock: bool,
+        hyper: bool,
+        num_lock: bool,
+        scroll_lock: bool,
+        super_key: bool,
+        symbol: bool,
+        symbol_lock: bool,
+    ) -> Self {
+        Self(
+            (u16::from(alt_graph) * Self::ALT_GRAPH)
+                | (u16::from(caps_lock) * Self::CAPS_LOCK)
+                | (u16::from(fn_key) * Self::FN_KEY)
+                | (u16::from(fn_lock) * Self::FN_LOCK)
+                | (u16::from(hyper) * Self::HYPER)
+                | (u16::from(num_lock) * Self::NUM_LOCK)
+                | (u16::from(scroll_lock) * Self::SCROLL_LOCK)
+                | (u16::from(super_key) * Self::SUPER_KEY)
+                | (u16::from(symbol) * Self::SYMBOL)
+                | (u16::from(symbol_lock) * Self::SYMBOL_LOCK),
+        )
+    }
+
+    fn has(self, modifier: u16) -> bool {
+        self.0 & modifier != 0
+    }
 }
 
 // https://w3c.github.io/uievents/#interface-keyboardevent
@@ -567,13 +624,7 @@ pub(crate) struct KeyboardEvent {
     char_code: u32,
 }
 
-impl Inherits<UIEvent> for KeyboardEvent {
-    const PARENT_IS_AT_START: bool = offset_of!(Self, ui_event) == 0;
-
-    fn parent(&self) -> &UIEvent {
-        &self.ui_event
-    }
-}
+inherits_event!(KeyboardEvent, UIEvent, ui_event);
 
 impl Wrappable for KeyboardEvent {}
 
@@ -601,18 +652,18 @@ impl KeyboardEvent {
             shift_key: Cell::new(modifiers.shift_key),
             alt_key: Cell::new(modifiers.alt_key),
             meta_key: Cell::new(modifiers.meta_key),
-            other_modifiers: OtherModifiers {
-                alt_graph: modifiers.modifier_alt_graph,
-                caps_lock: modifiers.modifier_caps_lock,
-                fn_key: modifiers.modifier_fn,
-                fn_lock: modifiers.modifier_fn_lock,
-                hyper: modifiers.modifier_hyper,
-                num_lock: modifiers.modifier_num_lock,
-                scroll_lock: modifiers.modifier_scroll_lock,
-                super_key: modifiers.modifier_super,
-                symbol: modifiers.modifier_symbol,
-                symbol_lock: modifiers.modifier_symbol_lock,
-            },
+            other_modifiers: OtherModifiers::new(
+                modifiers.modifier_alt_graph,
+                modifiers.modifier_caps_lock,
+                modifiers.modifier_fn,
+                modifiers.modifier_fn_lock,
+                modifiers.modifier_hyper,
+                modifiers.modifier_num_lock,
+                modifiers.modifier_scroll_lock,
+                modifiers.modifier_super,
+                modifiers.modifier_symbol,
+                modifiers.modifier_symbol_lock,
+            ),
             repeat: init.repeat,
             is_composing: Cell::new(init.is_composing),
             key_code: Cell::new(init.key_code),
@@ -697,7 +748,7 @@ impl KeyboardEvent {
 
     // https://w3c.github.io/uievents/#dom-keyboardevent-getmodifierstate
     pub(crate) fn get_modifier_state(&self, _: &BrandedCallContext<'_>, key_arg: Utf16String) -> WebIdlResult<bool> {
-        let modifiers = &self.other_modifiers;
+        let modifiers = self.other_modifiers;
         Ok(if key_arg == "Control" {
             self.ctrl_key.get()
         } else if key_arg == "Shift" {
@@ -707,25 +758,25 @@ impl KeyboardEvent {
         } else if key_arg == "Meta" {
             self.meta_key.get()
         } else if key_arg == "AltGraph" {
-            modifiers.alt_graph
+            modifiers.has(OtherModifiers::ALT_GRAPH)
         } else if key_arg == "CapsLock" {
-            modifiers.caps_lock
+            modifiers.has(OtherModifiers::CAPS_LOCK)
         } else if key_arg == "Fn" {
-            modifiers.fn_key
+            modifiers.has(OtherModifiers::FN_KEY)
         } else if key_arg == "FnLock" {
-            modifiers.fn_lock
+            modifiers.has(OtherModifiers::FN_LOCK)
         } else if key_arg == "Hyper" {
-            modifiers.hyper
+            modifiers.has(OtherModifiers::HYPER)
         } else if key_arg == "NumLock" {
-            modifiers.num_lock
+            modifiers.has(OtherModifiers::NUM_LOCK)
         } else if key_arg == "ScrollLock" {
-            modifiers.scroll_lock
+            modifiers.has(OtherModifiers::SCROLL_LOCK)
         } else if key_arg == "Super" {
-            modifiers.super_key
+            modifiers.has(OtherModifiers::SUPER_KEY)
         } else if key_arg == "Symbol" {
-            modifiers.symbol
+            modifiers.has(OtherModifiers::SYMBOL)
         } else if key_arg == "SymbolLock" {
-            modifiers.symbol_lock
+            modifiers.has(OtherModifiers::SYMBOL_LOCK)
         } else {
             false
         })
@@ -830,11 +881,7 @@ pub(crate) unsafe extern "C" fn web_ui_events_create_keyboard_event_from_platfor
 
 /// Creates the trusted KeyboardEvent of user input `platform_event` that is to be fired at `target`, which the dispatch
 /// in libweb_rust calls through its event hooks.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn web_dom_create_keyboard_event(
-    target: &NodeCell,
-    platform_event: &PlatformKeyboardEvent,
-) -> NonNull<c_void> {
+pub(crate) fn create_keyboard_event(target: &NodeCell, platform_event: &PlatformKeyboardEvent) -> EventRef {
     // SAFETY: libweb_rust passes the keys that C++ handed it as UIEvents::KeyCode values.
     let (platform_key, physical_key, unmodified_key) = unsafe {
         (
@@ -844,27 +891,11 @@ pub(crate) extern "C" fn web_dom_create_keyboard_event(
         )
     };
 
-    // https://html.spec.whatwg.org/multipage/interaction.html#activation-triggering-input-event
-    // An activation triggering input event is any event whose isTrusted attribute is true and whose type is one of:
-    // - keydown, provided the key is neither the Esc key nor a shortcut key reserved by the user agent.
-    // NB: As the keyCode of the event says it, which is that of an input method's keydown where it has one.
-    let is_activation_triggering_input_event = platform_event.event_type == UserInputEventType::Keydown && {
-        let key_code = if platform_event.has_input_method_key_code {
-            platform_event.input_method_key_code
-        } else {
-            determine_key_code(platform_key, physical_key, unmodified_key, platform_event.code_point)
-        };
-        key_code != KeyCode::Key_Escape as u32
-    };
-
-    let (ui_event, _) = UIEvent::new_for_user_input::<KeyboardEvent>(
-        target,
-        platform_event.event_type,
-        InputType::InsertText,
-        is_activation_triggering_input_event,
-    );
+    let vm = Vm::of_this_thread();
+    let (ui_event, _) =
+        UIEvent::new_for_user_input::<KeyboardEvent>(target, platform_event.event_type, InputType::InsertText);
     let object = create_keyboard_event_from_platform_event(
-        Vm::of_this_thread(),
+        vm,
         ui_event,
         platform_event.event_type == UserInputEventType::Keypress,
         platform_key,
@@ -884,7 +915,10 @@ pub(crate) extern "C" fn web_dom_create_keyboard_event(
             object.is_composing.set(true);
         }
     }
-    object.as_non_null().cast()
+
+    let event = AnyEvent::from(object);
+    run_activation_notification_steps_before_dispatching(vm, event_target_of_node(target), event);
+    event.event_ref()
 }
 
 #[allow(clippy::too_many_arguments, reason = "the members of a key event from the platform")]

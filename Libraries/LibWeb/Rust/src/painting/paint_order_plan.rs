@@ -74,7 +74,7 @@ impl PaintScope {
             return false;
         }
         self.kind != PaintScopeKind::PaintedAsStackingContext
-            || !arena.paintable_data(self.owner).establishes_stacking_context
+            || !arena.paintable_data(self.owner).establishes_stacking_context()
             || self.owner_contains_the_boxes_hoisted_to_its_stacking_context(arena)
     }
 
@@ -108,7 +108,7 @@ fn contains_the_few_boxes_hoisted_to_its_stacking_context(arena: &impl PaintRead
             {
                 return false;
             }
-            if arena.paintable_data(hoisted).establishes_stacking_context {
+            if arena.paintable_data(hoisted).establishes_stacking_context() {
                 contexts_to_walk.push(hoisted);
             }
         }
@@ -182,7 +182,7 @@ fn containing_blocks_inside_stacking_context(
     let is_inside = |block: NodeSlotId| {
         !block.is_invalid()
             && arena.paintable_row_is_populated(block)
-            && !arena.paintable_data(block).establishes_stacking_context
+            && !arena.paintable_data(block).establishes_stacking_context()
     };
     std::iter::successors(Some(arena.paintable_data(node).containing_block), move |&block| {
         is_inside(block).then(|| arena.paintable_data(block).containing_block)
@@ -207,7 +207,7 @@ fn enclosing_stacking_context(
         let Some(parent) = paint_order::paint_parent(arena, box_on_walk) else {
             break None;
         };
-        if arena.paintable_data(parent).establishes_stacking_context {
+        if arena.paintable_data(parent).establishes_stacking_context() {
             break Some(parent);
         }
         box_on_walk = parent;
@@ -269,6 +269,15 @@ pub(crate) fn text_fragments_of_content_are_producers(content: &crate::layout::i
     let (Some(first), Some(last)) = (content.lines.first(), content.lines.last()) else {
         return false;
     };
+    // NB: One horizontal line, which the text of a horizontal-in-vertical composition always is, is painted in one piece.
+    if content.lines.len() == 1
+        && content
+            .fragments
+            .iter()
+            .all(|fragment| fragment.writing_mode == crate::css::css_enums::writing_mode::HORIZONTAL_TB)
+    {
+        return false;
+    }
     let top = first.rect.y.min(last.rect.y);
     let bottom = (first.rect.y + first.rect.height).max(last.rect.y + last.rect.height);
     !content.fragments.is_empty()
@@ -406,7 +415,7 @@ impl PaintOrderInputs {
             && is_an_atomic_inline_fragment_of(arena, row, containing_block);
         use PaintOrderFlag::*;
         let decisions = [
-            (EstablishesContext, paintable.establishes_stacking_context),
+            (EstablishesContext, paintable.establishes_stacking_context()),
             (Positioned, node.is_some_and(PaintRow::is_positioned)),
             (Floating, node.is_some_and(PaintRow::is_floating)),
             (Inline, display.is_inline_outside()),
@@ -449,9 +458,7 @@ fn is_an_atomic_inline_fragment_of(arena: &impl PaintRead, row: NodeSlotId, line
         return false;
     }
     let side = arena.committed_side_data(line_root);
-    side.fragment_indices_of(row)
-        .iter()
-        .any(|&index| side.fragments()[index as usize].is_atomic_inline)
+    !side.for_each_fragment_of(row, |_, fragment| !fragment.is_atomic_inline)
 }
 
 impl PaintScopePlan {
@@ -667,17 +674,22 @@ impl<R: PaintRead, LeavesOut: PlanLeavesOut> PaintOrderBuilder<'_, R, LeavesOut>
     }
 
     fn append_hoisted_stacking_context(&mut self, owner: NodeSlotId) {
-        if !is_painted_at_its_place_in_svg_content(self.layout_arena, owner) {
-            self.append_stacking_context(owner);
+        // NB: A hit test leaves out most of these, which takes less than finding what paints them.
+        let scope = PaintScope::stacking_context(owner);
+        if !self.leaves_out_child_scope(scope) && !is_painted_at_its_place_in_svg_content(self.layout_arena, owner) {
+            self.items.push(PaintOrderItem::Scope(scope));
         }
     }
 
     fn append_child_scope(&mut self, scope: PaintScope) {
-        let owner_inputs = self.inputs(scope.owner);
-        if self.leaves_out.leaves_out_child_scope(scope, owner_inputs) {
-            return;
+        if !self.leaves_out_child_scope(scope) {
+            self.items.push(PaintOrderItem::Scope(scope));
         }
-        self.items.push(PaintOrderItem::Scope(scope));
+    }
+
+    fn leaves_out_child_scope(&mut self, scope: PaintScope) -> bool {
+        let owner_inputs = self.inputs(scope.owner);
+        self.leaves_out.leaves_out_child_scope(scope, owner_inputs)
     }
 
     fn append_svg_root(&mut self) {

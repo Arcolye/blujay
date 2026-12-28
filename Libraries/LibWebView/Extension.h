@@ -19,7 +19,10 @@
 #include <AK/String.h>
 #include <AK/Vector.h>
 #include <LibCore/Forward.h>
+#include <LibGfx/Rect.h>
+#include <LibGfx/Size.h>
 #include <LibHTTP/Header.h>
+#include <LibScreenCapture/ScreenCaptureTypes.h>
 #include <LibURL/URL.h>
 #include <LibWebCommon/HTML/CrossProcessId.h>
 #include <LibWebCommon/WebExtensions/ContentScripts.h>
@@ -74,6 +77,8 @@ struct ExtensionAPIAnswer {
         Reload,
         // The browser looks up the hostname in the value, and the call resolves with dns_record().
         ResolveHost,
+        DetectLanguage,
+        Notification,
         LaunchWebAuthFlow,
         // The browser asks the user for the permissions, as JSON in the value, and the call resolves with whether
         // they were granted.
@@ -112,6 +117,8 @@ struct ExtensionDownloadsAnswer {
         Error,
         // The Hub starts the download of the JSON { "url", "filename" }, and the call resolves with its ID.
         Start,
+        Pause,
+        Resume,
         // The Hub cancels the download of the JSON ID, and the call resolves.
         Cancel,
         // The Hub forgets the downloads of the JSON list of IDs, and the call resolves with it.
@@ -203,6 +210,8 @@ struct ExtensionWebRequest {
     // The type of the request, as the webRequest API names it.
     ByteString resource_type;
     Optional<URL::URL> document_url;
+    Optional<URL::Origin> document_origin {};
+    Optional<URL::URL> parent_document_url {};
     // The headers of the request, for onBeforeSendHeaders.
     Vector<HTTP::Header> request_headers;
     // The status code and the headers of the response, for onHeadersReceived and the events after it.
@@ -210,6 +219,9 @@ struct ExtensionWebRequest {
     ByteString status_line {};
     ByteString ip {};
     Vector<HTTP::Header> response_headers;
+    // The headers that the server sent with a response that asks for authentication, if listeners of onHeadersReceived
+    // changed them, for onAuthRequired to name the challenge of the server.
+    Optional<Vector<HTTP::Header>> challenge_headers {};
     // Whether the response is one that the HTTP cache stored.
     bool from_cache { false };
     // The tab that the request is for, if any.
@@ -251,9 +263,21 @@ struct ExtensionBlockingResponse {
     Optional<ByteString> password;
 };
 
+// What a tab captures, as its sharingState tells extensions.
+struct ExtensionTabSharingState {
+    bool camera { false };
+    bool microphone { false };
+    // What kind of display the tab shares, if any.
+    Optional<ScreenCapture::SurfaceKind> screen;
+
+    bool operator==(ExtensionTabSharingState const&) const = default;
+};
+
 // A tab, as the Hub describes it to the tabs API of extensions.
 struct ExtensionTab {
     u64 id { 0 };
+    u64 successor_tab_id { 0 };
+    u64 opener_tab_id { 0 };
     // The position of the tab in its window.
     u32 index { 0 };
     u64 window_id { 0 };
@@ -264,11 +288,16 @@ struct ExtensionTab {
     bool pinned { false };
     bool audible { false };
     bool muted { false };
-    bool camera { false };
-    bool microphone { false };
+    bool discarded { false };
+    bool auto_discardable { true };
+    Optional<String> last_mute_extension_id;
+    ExtensionTabSharingState sharing_state;
     bool loading { false };
     double zoom { 1 };
     double default_zoom { 1 };
+    bool zoom_is_per_tab { false };
+    i64 last_accessed { 0 };
+    Gfx::IntSize size;
     ByteString url;
     ByteString title;
     // Empty if the tab has no favicon.
@@ -286,9 +315,12 @@ struct ExtensionTabChanges {
     bool pinned { false };
     bool audible { false };
     bool muted { false };
+    bool discarded { false };
+    bool auto_discardable { false };
+    bool opener { false };
     bool sharing_state { false };
 
-    bool is_empty() const { return !status && !url && !title && !favicon_url && !pinned && !audible && !muted && !sharing_state; }
+    bool is_empty() const { return !status && !url && !title && !favicon_url && !pinned && !audible && !muted && !discarded && !auto_discardable && !opener && !sharing_state; }
 };
 
 // What the Hub does for a request of the tabs API.
@@ -300,10 +332,14 @@ struct ExtensionTabsAction {
         Create,
         Update,
         Remove,
+        Discard,
+        DetectLanguage,
+        Capture,
         Reload,
         GoBack,
         GoForward,
         SetZoom,
+        SetZoomScope,
         DeliverMessage,
         Connect,
         ExecuteScript,
@@ -326,11 +362,19 @@ struct ExtensionTabsAction {
     // The search engine that Search uses, if not the default one.
     Optional<String> search_engine;
     u64 tab_id { 0 };
+    Optional<u64> opener_tab_id;
     Optional<URL::URL> url;
     Optional<bool> active;
     Optional<bool> muted;
+    Optional<String> discarded_title;
+    Optional<bool> auto_discardable;
     double zoom { 0 };
+    Optional<u8> jpeg_quality;
+    Optional<Gfx::IntRect> capture_rect;
+    double capture_scale { 0 };
+    bool zoom_is_per_tab { false };
     bool bypass_cache { false };
+    bool load_replace { false };
     Optional<u64> frame_id;
     Vector<u64> tab_ids;
     // For ExecuteScript, InsertCSS and RemoveCSS: the scripts or the style sheets, with the extension's URL for code,
@@ -348,6 +392,7 @@ struct ExtensionTabsAction {
     // Whether Create resolves with the window of the tab and its tabs, as windows.create() does from a window that no UI
     // reported, or Search opens a new window from such a window.
     bool opens_window { false };
+    bool allow_scripts_to_close { false };
     // Whether Update has the UI pin the tab or unpin it.
     Optional<bool> pinned;
     // The UI's name for the window that the request is of: of the tab that Update pins, of the tab that ActivateTab
@@ -373,6 +418,7 @@ struct ExtensionTabsAction {
     Optional<i32> width;
     Optional<i32> height;
     bool draw_attention { false };
+    Optional<String> title_preface;
     bool populate { false };
 };
 
@@ -450,7 +496,6 @@ public:
     // The JSON list of the items of the extension that a context menu shows, for the context as JSON, see
     // LibWebView/Rust/src/web_extensions/menus.rs.
     String menu_items_json(StringView context_json) const;
-    bool has_selection_menu_items() const;
     // The user clicked the item with the ID, as JSON, in a menu for the context. Returns the JSON of the OnClickData of
     // menus.onClicked, if the item is still there for the menu. The tab shows the page with the URL now.
     Optional<String> click_menu_item(StringView item_id_json, StringView context_json, URL::URL const& tab_url) const;
@@ -478,16 +523,17 @@ public:
     // The JSON of the item of a download that the extension started, for downloads.onCreated. Appends the IDs of the
     // downloads that the extension no longer keeps to `evicted_ids`.
     // A private download gives the ID of its private session, which is never 0.
-    Optional<String> download_created(u64 id, StringView url, StringView path, Optional<u64> total_size, Optional<u64> private_session_id, Vector<u64>& evicted_ids) const;
+    Optional<String> download_created(u64 id, StringView url, StringView path, StringView mime_type, Optional<u64> total_size, Optional<u64> private_session_id, Vector<u64>& evicted_ids) const;
     // Forgets the downloads of the private session with the ID, which ended, and gives their IDs.
     Vector<u64> forget_private_downloads(u64 private_session_id) const;
     enum class DownloadState : u8 {
         InProgress,
+        Paused,
         Interrupted,
         Complete,
     };
     // The JSON of the delta of the download for downloads.onChanged, if anything that the event tells of changed.
-    Optional<String> download_changed(u64 id, DownloadState, StringView error, StringView path, u64 received_size, Optional<u64> total_size) const;
+    Optional<String> download_changed(u64 id, DownloadState, StringView error, StringView path, StringView mime_type, StringView redirected_url, u64 received_size, Optional<u64> total_size) const;
     bool download_erased(u64 id) const;
     // The save dialog of a download closed. Whether the download may start.
     bool download_save_as_ended() const;
@@ -529,6 +575,7 @@ public:
     // the documents of the extension.
     void schedule_alarms();
 
+    static ExtensionBlockingResponse evaluate_request_rules(StringView event_name, ExtensionWebRequest const&, Extension const* unloading = nullptr);
     bool uses_web_requests() const { return m_uses_web_requests; }
     // Whether a page of the extension has a listener of the webRequest event.
     bool has_web_request_listeners(StringView event_name) const;
@@ -543,6 +590,7 @@ public:
     bool may_filter_response(URL::URL const&, StringView resource_type, Optional<URL::URL> const& document_url) const;
     // Whether a host permission of the extension grants the host of the URL.
     bool has_host_permission(URL::URL const&) const;
+    bool may_capture_tab(ViewImplementation const&, bool visible_only) const;
     // Whether a blocking webRequest listener that the background page had in its last session matches the event of the
     // request to the URL, which then waits until that page added its listeners again. See
     // ExtensionRegistry::prime_web_request_listeners().
@@ -559,8 +607,8 @@ public:
     bool keeps_state_of_documents() const;
     // Calls the callback for each of the documents whose webRequest listeners the event of the request goes to, with
     // whether they block the request and the JSON of the event's arguments. The documents are those of the extension
-    // that are active, and it forgets the listeners of any other.
-    void for_each_web_request_recipient(StringView event_name, ExtensionWebRequest const&, ReadonlySpan<Web::HTML::CrossProcessId> documents, Function<void(Web::HTML::CrossProcessId, bool blocking, String arguments_json)> const&);
+    // that are active, and it forgets the listeners of any other. Returns whether it forgot any.
+    bool for_each_web_request_recipient(StringView event_name, ExtensionWebRequest const&, ReadonlySpan<Web::HTML::CrossProcessId> documents, Function<void(Web::HTML::CrossProcessId, bool blocking, String arguments_json)> const&);
     // What the JSON answer of a blocking webRequest listener of the extension to the event of the request with the URL
     // asks for.
     ExtensionBlockingResponse parse_blocking_response(StringView json, StringView event_name, URL::URL const& request_url, StringView resource_type, Optional<URL::URL> const& document_url) const;
@@ -586,7 +634,7 @@ public:
     // Runs the function of the tabs API, or of the windows API under its qualified name, that a document of the
     // extension called, with its arguments as a JSON array, given the tabs in the order of their windows and places,
     // the windows, and the tab of the document, if it is in one.
-    ExtensionTabsAction handle_tabs_request(StringView function_name, StringView arguments_json, ReadonlySpan<ExtensionTab>, FFI::WindowModel const& windows, Optional<u64> sender_tab_id, Optional<u64> sender_window_id = {}) const;
+    ExtensionTabsAction handle_tabs_request(StringView function_name, StringView arguments_json, ReadonlySpan<ExtensionTab>, FFI::WindowModel& windows, Optional<u64> sender_tab_id, Optional<u64> sender_window_id = {}) const;
     String tab_json(ExtensionTab const&) const;
     // The JSON of the arguments of tabs.onUpdated for the changes of the tab, if the extension sees any of them.
     Optional<String> tab_updated_event_arguments(ExtensionTab const&, ExtensionTabChanges) const;
@@ -600,6 +648,10 @@ public:
     // Tells this load of the extension apart from its other loads, as each load has a greater serial than those before.
     // An extension that loads again keeps its UUID, but not what was given to it before.
     u64 load_serial() const { return m_load_serial; }
+    u64 user_script_serial() const { return m_user_script_serial; }
+    static constexpr auto user_script_prefix = "user-script:"sv;
+    String user_script_context_id() const;
+    Optional<Web::WebExtensions::ContentScriptsOfExtension> user_scripts_of_document(URL::URL const&, bool is_top_level, bool& messaging) const;
     static u64 last_load_serial();
     // Whether any content script of the manifest of the extension goes into the document with the URL.
     bool content_scripts_run_in_document(URL::URL const&, Optional<URL::URL> const& principal_url, bool is_top_level) const;
@@ -640,10 +692,12 @@ private:
     String m_version;
     String m_content_security_policy;
     bool m_uses_web_requests { false };
+    bool m_uses_request_rules { false };
     bool m_uses_web_navigation { false };
     bool m_is_new_to_profile { false };
     bool m_private_browsing_allowed { false };
     Optional<String> m_previous_version;
+    u64 m_user_script_serial { 0 };
     u64 m_load_serial { 0 };
     Optional<URL::URL> m_background_page_url;
     bool m_has_browser_action { false };

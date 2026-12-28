@@ -131,7 +131,7 @@ bool BlujayOverlay::should_open_for_context_menu(WebView::ContextMenuRequest con
 {
     if (cursor_shape != Qt::ArrowCursor)
         return false;
-    if (request.kind != WebView::ContextMenuKind::Page || request.link_navigation.has_value())
+    if (request.kind != WebView::ContextMenuKind::Page || request.link_url.has_value())
         return false;
     if (request.is_editable || request.is_interactive || request.selected_text.has_value())
         return false;

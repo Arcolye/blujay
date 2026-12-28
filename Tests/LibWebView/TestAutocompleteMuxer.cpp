@@ -357,7 +357,7 @@ TEST_CASE(typed_address_keeps_its_text_when_merged_with_a_history_row_and_a_book
 
 static Optional<WebView::SearchEngine> duckduckgo()
 {
-    return WebView::builtin_search_engines().first_matching([](auto const& engine) { return engine.name == "DuckDuckGo"sv; }).copy();
+    return WebView::SearchEngine { "DuckDuckGo"_string, "https://duckduckgo.com/?q=%s"_string };
 }
 
 TEST_CASE(a_results_page_of_the_search_engine_shows_as_its_search)
@@ -670,6 +670,26 @@ TEST_CASE(a_scheme_does_not_disable_origin_diversity)
     EXPECT_EQ(results[0].text, "https://news.example/one"sv);
     EXPECT_EQ(results[1].text, "https://news.example/two"sv);
     EXPECT_EQ(results[2].text, "https://other.example/news"sv);
+}
+
+TEST_CASE(scheme_is_only_ignored_at_the_start_of_a_query)
+{
+    auto results = WebView::mux_autocomplete_suggestions(
+        "news.example/go?to=https://o"sv,
+        {},
+        {
+            history("https://news.example/go?to=https://one.example/"sv, 1000),
+            history("https://news.example/go?to=https://other.example/"sv, 990),
+            history("https://news.example/go?to=https://outside.example/"sv, 980),
+            history("https://other.example/news"sv, 970),
+        },
+        {},
+        3);
+
+    EXPECT_EQ(results.size(), 3u);
+    EXPECT_EQ(results[0].text, "https://news.example/go?to=https://one.example/"sv);
+    EXPECT_EQ(results[1].text, "https://news.example/go?to=https://other.example/"sv);
+    EXPECT_EQ(results[2].text, "https://news.example/go?to=https://outside.example/"sv);
 }
 
 TEST_CASE(presentation_match_ranges_are_case_insensitive_and_merged)

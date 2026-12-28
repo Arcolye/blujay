@@ -66,21 +66,22 @@ pub(crate) struct ElementDamageFacts {
     verifies_reads: bool,
 }
 
+/// What a change of a style damages, as the host's `CSS::RequiredInvalidationAfterStyleChange` names it.
 #[derive(Clone, Copy, Default)]
-struct StyleInvalidation {
+pub(crate) struct StyleInvalidation {
     level: u8,
     visual_context: u8,
     rebuild_root: u8,
     rebuild_stacking_context: bool,
-    resnap_scroll_container: bool,
+    pub(crate) resnap_scroll_container: bool,
     recompute_descendants: bool,
     inherited_groups: u8,
     repaint_text_decorations: bool,
     non_inherited_inheritance_source: bool,
     any_computed_value_changed: bool,
     affects_hit_testing: bool,
-    repaint_highlights: bool,
-    white_space_collapse_changed: bool,
+    pub(crate) repaint_highlights: bool,
+    pub(crate) white_space_collapse_changed: bool,
     cursor_changed: bool,
     background_visibility_changed: bool,
 }
@@ -88,6 +89,53 @@ struct StyleInvalidation {
 impl StyleInvalidation {
     fn is_none(self) -> bool {
         self.pack() == 0
+    }
+
+    /// A change of the cursor, or only of computed values, damages nothing.
+    pub(crate) fn damages_nothing(self) -> bool {
+        Self {
+            rebuild_root: 0,
+            any_computed_value_changed: false,
+            cursor_changed: false,
+            ..self
+        }
+        .is_none()
+    }
+
+    pub(crate) fn needs_repaint(self) -> bool {
+        self.level >= INVALIDATION_REPAINT || self.rebuild_stacking_context
+    }
+
+    pub(crate) fn needs_relayout(self) -> bool {
+        self.level >= INVALIDATION_RELAYOUT
+    }
+
+    pub(crate) fn needs_layout_tree_rebuild(self) -> bool {
+        self.level >= INVALIDATION_REBUILD_LAYOUT_TREE
+    }
+
+    pub(crate) fn layout_tree_rebuild_root(self) -> super::bridge::LayoutTreeRebuildRoot {
+        assert!(self.needs_layout_tree_rebuild());
+        super::bridge::LayoutTreeRebuildRoot::from_raw(self.rebuild_root)
+    }
+
+    pub(crate) fn needs_stacking_context_tree_rebuild(self) -> bool {
+        self.rebuild_stacking_context
+    }
+
+    pub(crate) fn updates_visual_contexts(self) -> bool {
+        self.visual_context != 0
+    }
+
+    pub(crate) fn rebuilds_visual_contexts(self) -> bool {
+        self.visual_context == VISUAL_CONTEXT_REBUILD
+    }
+
+    pub(crate) fn invalidates_hit_test_display_list(self) -> bool {
+        self.affects_hit_testing
+            || self.needs_relayout()
+            || self.needs_stacking_context_tree_rebuild()
+            || self.rebuilds_visual_contexts()
     }
 
     fn ensure_level(&mut self, level: u8) {
@@ -114,7 +162,7 @@ impl StyleInvalidation {
         Self::rebuild_layout_tree_from(REBUILD_ROOT_PARENT)
     }
 
-    fn merge(&mut self, other: Self) {
+    pub(crate) fn merge(&mut self, other: Self) {
         if other.level >= INVALIDATION_REBUILD_LAYOUT_TREE {
             self.rebuild_root = if self.level >= INVALIDATION_REBUILD_LAYOUT_TREE {
                 self.rebuild_root.max(other.rebuild_root)
@@ -152,7 +200,7 @@ impl StyleInvalidation {
             && !self.repaint_text_decorations
     }
 
-    fn unpack(packed: u32) -> Self {
+    pub(crate) fn unpack(packed: u32) -> Self {
         let has = |field: FfiStyleInvalidationField| packed & field as u32 != 0;
         Self {
             level: (packed & FfiStyleInvalidationField::LevelMask as u32) as u8,
@@ -176,7 +224,7 @@ impl StyleInvalidation {
         }
     }
 
-    fn pack(self) -> u32 {
+    pub(crate) fn pack(self) -> u32 {
         let mut packed = u32::from(self.level) & FfiStyleInvalidationField::LevelMask as u32;
         packed |= u32::from(self.visual_context) << FfiStyleInvalidationField::VisualContextShift as u32;
         packed |= u32::from(self.rebuild_root) << FfiStyleInvalidationField::RebuildRootShift as u32;
@@ -550,6 +598,10 @@ fn viewport_propagated_overflow_invalidation() -> StyleInvalidation {
 fn property_invalidation(property: u16, old: ComputedValuesView<'_>, new: ComputedValuesView<'_>) -> StyleInvalidation {
     let old_display = old.display();
     let new_display = new.display();
+    // NB: content-visibility has no effect on an element without a principal box, whose children keep their boxes.
+    if property == property_id::CONTENT_VISIBILITY && old_display.is_contents() && new_display.is_contents() {
+        return StyleInvalidation::default();
+    }
     if property == property_id::POSITION && old.is_absolutely_positioned() != new.is_absolutely_positioned() {
         return StyleInvalidation::full();
     }
@@ -577,6 +629,13 @@ fn property_invalidation(property: u16, old: ComputedValuesView<'_>, new: Comput
     if property == property_id::CONTENT && old.content_is_single_image() != new.content_is_single_image() {
         return StyleInvalidation::full();
     }
+    // NB: The text of an element that combines text upright is set in anonymous inline-blocks, see
+    //     crate::layout::tree_plan::TextWrapperKind::TextCombine.
+    if matches!(property, property_id::TEXT_COMBINE_UPRIGHT | property_id::WRITING_MODE)
+        && old.combines_text_upright() != new.combines_text_upright()
+    {
+        return StyleInvalidation::rebuild_layout_tree_from(REBUILD_ROOT_SELF);
+    }
     if matches!(
         property,
         property_id::APPEARANCE
@@ -585,6 +644,11 @@ fn property_invalidation(property: u16, old: ComputedValuesView<'_>, new: Comput
             | property_id::TEXT_TRANSFORM
             | property_id::_WEBKIT_TEXT_SECURITY
     ) {
+        return StyleInvalidation::rebuild_layout_tree_from(REBUILD_ROOT_SELF);
+    }
+    // NB: Only the content of a pseudo-element opens or closes quotes, which spells the quotation marks its style names.
+    if property == property_id::QUOTES && (old.content_opens_or_closes_quotes() || new.content_opens_or_closes_quotes())
+    {
         return StyleInvalidation::rebuild_layout_tree_from(REBUILD_ROOT_SELF);
     }
     if matches!(
@@ -693,8 +757,16 @@ fn property_invalidation(property: u16, old: ComputedValuesView<'_>, new: Comput
         if (old.visibility() == collapse) != (new.visibility() == collapse) {
             result.ensure_level(INVALIDATION_RELAYOUT);
         }
-        // Only a visible box has its backdrop filtered.
         let visible = crate::css::css_enums::visibility::VISIBLE;
+        // https://drafts.csswg.org/css-anchor-position-1/#valdef-position-visibility-anchor-visible
+        // NB: A box whose default anchor box is invisible is hidden as it is laid out, so it is laid out again as an
+        //     anchor becomes visible or invisible.
+        if (old.visibility() == visible) != (new.visibility() == visible)
+            && (!old.anchor().anchor_names.as_slice().is_empty() || !new.anchor().anchor_names.as_slice().is_empty())
+        {
+            result.ensure_level(INVALIDATION_RELAYOUT);
+        }
+        // Only a visible box has its backdrop filtered.
         if (old.visibility() == visible) != (new.visibility() == visible)
             && (old.effects().backdrop_filter.operations.length != 0
                 || new.effects().backdrop_filter.operations.length != 0)
@@ -703,6 +775,28 @@ fn property_invalidation(property: u16, old: ComputedValuesView<'_>, new: Comput
         }
         result.ensure_level(INVALIDATION_REPAINT);
     } else if property_metadata::property_affects_layout(property) {
+        result.ensure_level(INVALIDATION_RELAYOUT);
+    } else if matches!(
+        property,
+        property_id::BORDER_TOP_LEFT_RADIUS
+            | property_id::BORDER_TOP_RIGHT_RADIUS
+            | property_id::BORDER_BOTTOM_RIGHT_RADIUS
+            | property_id::BORDER_BOTTOM_LEFT_RADIUS
+            | property_id::BORDER_SHAPE
+    ) && (has_float_shape(old) || has_float_shape(new))
+    {
+        // https://drafts.csswg.org/css-shapes-1/#shapes-from-box-values
+        // NB: The corners of the float area of a float whose shape-outside is a box take the box's border-radius, so
+        //     the line boxes beside the float are laid out again.
+        result.ensure_level(INVALIDATION_RELAYOUT);
+    }
+    // https://drafts.csswg.org/css-shapes-1/#shapes-from-image
+    // NB: The float area of a float whose shape-outside is a gradient follows the colors of the gradient, which may be
+    //     currentcolor or depend on the color scheme, so the line boxes beside the float are laid out again.
+    if matches!(property, property_id::COLOR | property_id::COLOR_SCHEME)
+        && (crate::css::computed_values::has_gradient_float_shape(old)
+            || crate::css::computed_values::has_gradient_float_shape(new))
+    {
         result.ensure_level(INVALIDATION_RELAYOUT);
     }
     if property_metadata::property_affects_scrollable_overflow(property)
@@ -1494,12 +1588,21 @@ pub(crate) fn element_record_damage_of_views(facts: ElementDamageFacts, record_m
     let mut damage = StyleInvalidation::unpack(packed);
     // Fieldsets with a rendered legend or flex or grid contents transfer overflow, and their flex or grid container
     // properties, to an anonymous content box during tree construction. Rebuild to refresh both boxes' overrides.
-    let fieldset_content_box_properties_changed = facts.is_field_set
-        && (overflow_changed
+    let fieldset_content_box_properties_changed = facts.is_field_set && {
+        let old = old_values.misc_interaction();
+        let new = new_values.misc_interaction();
+        overflow_changed
+            || old.overscroll_behavior_x != new.overscroll_behavior_x
+            || old.overscroll_behavior_y != new.overscroll_behavior_y
+            || old.scrollbar_width != new.scrollbar_width
+            || old.scroll_snap_axis != new.scroll_snap_axis
+            || old.scroll_snap_strictness != new.scroll_snap_strictness
+            || old.scroll_padding != new.scroll_padding
             || old_values.alignment() != new_values.alignment()
             || old_values.grid_values() != new_values.grid_values()
             || old_values.grid_auto_flow_row() != new_values.grid_auto_flow_row()
-            || old_values.grid_auto_flow_dense() != new_values.grid_auto_flow_dense());
+            || old_values.grid_auto_flow_dense() != new_values.grid_auto_flow_dense()
+    };
     if fieldset_content_box_properties_changed {
         damage.merge(StyleInvalidation::rebuild_layout_tree_from(REBUILD_ROOT_SELF));
     }
@@ -1724,4 +1827,12 @@ mod tests {
         let unchanged = property_invalidation(property_id::COLOR, view(blue), view(blue));
         assert!(!unchanged.repaint_text_decorations);
     }
+}
+
+/// Whether `style` gives a float a shape-outside, whose float area line boxes wrap around.
+fn has_float_shape(style: ComputedValuesView<'_>) -> bool {
+    style.float_() != crate::css::css_enums::float::NONE
+        && crate::painting::style_queries::handle_value(&style.misc_layout().shape_outside).is_some_and(|value| {
+            !matches!(value, crate::css::style_value::StyleValueData::Keyword { keyword } if *keyword == crate::css::css_enums::keyword::NONE)
+        })
 }

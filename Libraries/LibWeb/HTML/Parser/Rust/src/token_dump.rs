@@ -5,7 +5,7 @@
  */
 
 //! Tokens with the lines and columns where they are in the input, for the tools that look at the tokens of markup
-//! rather than build a tree from them: the syntax highlighter and the token dump.
+//! rather than build a tree from them.
 
 use crate::code_units::CodeUnits;
 use crate::code_units::RustFfiHtmlUtf16View;
@@ -81,9 +81,9 @@ pub unsafe fn code_units_from_ffi(view: RustFfiHtmlUtf16View) -> CodeUnits {
         return CodeUnits::new();
     }
     if !view.latin1.is_null() {
-        return CodeUnits::Latin1(unsafe { ak::slice_from_raw_parts(view.latin1, view.length) }.to_vec());
+        return CodeUnits::Latin1(unsafe { ak::slice_from_raw_parts(view.latin1, view.length) }.into());
     }
-    CodeUnits::Utf16(unsafe { ak::slice_from_raw_parts(view.utf16, view.length) }.to_vec())
+    CodeUnits::Utf16(unsafe { ak::slice_from_raw_parts(view.utf16, view.length) }.into())
 }
 
 fn state_for_name(name: &str) -> Option<State> {
@@ -240,7 +240,7 @@ mod tests {
     }
 
     fn tokens(input: &str) -> Vec<PositionedToken> {
-        let mut tokenizer = HtmlTokenizer::new(input.encode_utf16().collect::<Vec<u16>>());
+        let mut tokenizer = HtmlTokenizer::new(CodeUnits::Utf16(input.encode_utf16().collect()));
         let mut tokens = Vec::new();
         loop {
             let mut token = PositionedToken::default();
@@ -513,7 +513,7 @@ mod tests {
 
     #[test]
     fn supplementary_character() {
-        let mut tokenizer = HtmlTokenizer::new(vec![0xD83Du16, 0xDE42]);
+        let mut tokenizer = HtmlTokenizer::new(Utf16View::Utf16(&[0xD83D, 0xDE42]));
         let token = tokenizer.next_token(false, false).expect("a token");
         assert_eq!(token.token_type, TokenType::Character);
         assert_eq!(token.code_point, 0x1F642);

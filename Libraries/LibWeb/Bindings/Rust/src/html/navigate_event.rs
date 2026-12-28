@@ -9,21 +9,23 @@
 
 use core::cell::Cell;
 use core::ffi::c_void;
-use core::mem::offset_of;
 
 use ak::Utf16String;
-use libjs_rust::api::{ConsoleLogLevel, Gc, GcRefCell, Realm, Trace, Utf16View, Vm};
+use libjs_rust::api::{ConsoleLogLevel, Gc, GcRefCell, Realm, RecordedCell, Trace, Utf16View, Vm};
+use libweb_rust::dom::bindings::OnMainThreadByContract;
+use libweb_rust::html::fragment_scrolling::process_scroll_behavior_for_the_fragment;
 
 use crate::bindings::callback::PromiseCallbackFunction;
 use crate::bindings::conversions::CppInterface;
 use crate::bindings::cpp_cell::CppCell;
 use crate::bindings::global_object::{CppWindow, window_from_global_object};
-use crate::bindings::interface::{Inherits, Ref, Wrappable, allocate};
+use crate::bindings::interface::{Ref, Wrappable, allocate};
 use crate::bindings::world::{self, BrandedCallContext, StoredValue};
 use crate::bindings::{Exception, WebIdlResult};
 use crate::css::css_rule::wrap_cpp_cell;
 use crate::dom::abort_controller::AbortController;
 use crate::dom::abort_signal::AbortSignal;
+use crate::dom::event::inherits_event;
 use crate::dom::event::{Event, EventInit};
 use crate::html::navigation::navigation_of_window;
 use crate::html::navigation_destination::NavigationDestination;
@@ -32,7 +34,6 @@ use crate::xhr::form_data::FormData;
 
 unsafe extern "C" {
     fn web_html_navigation_restore_scroll_position_data(window: *mut c_void);
-    fn web_html_navigation_scroll_to_the_fragment(window: *mut c_void);
     fn web_html_navigation_reset_the_focus(window: *mut c_void);
 }
 
@@ -118,6 +119,7 @@ pub(crate) struct NavigateEventFields {
     pub(crate) has_ua_visual_transition: bool,
     pub(crate) source_element: Option<CppCell>,
     pub(crate) classic_history_api_state: Option<Vec<u8>>,
+    pub(crate) paused_traversal_check_id: Option<(u64, u64)>,
 }
 
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#navigateevent
@@ -140,6 +142,9 @@ pub(crate) struct NavigateEvent {
     // namespace and the local ID of an HTML::CrossProcessId.
     #[gc(untraced)]
     resume_traversal_operation_id: Cell<Option<(u64, u64)>>,
+
+    #[gc(untraced)]
+    paused_traversal_check_id: Option<(u64, u64)>,
 
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#concept-navigateevent-navigation-precommit-handler-list
     navigation_precommit_handler_list: GcRefCell<Vec<PromiseCallbackFunction>>,
@@ -192,7 +197,7 @@ pub(crate) struct NavigateEvent {
     download_request: Option<Utf16String>,
 
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigateevent-info
-    info: Cell<StoredValue>,
+    info: RecordedCell<StoredValue>,
 
     // https://html.spec.whatwg.org/multipage/nav-history-apis.html#dom-navigateevent-hasuavisualtransition
     #[gc(untraced)]
@@ -202,13 +207,7 @@ pub(crate) struct NavigateEvent {
     source_element: Option<CppCell>,
 }
 
-impl Inherits<Event> for NavigateEvent {
-    const PARENT_IS_AT_START: bool = offset_of!(Self, event) == 0;
-
-    fn parent(&self) -> &Event {
-        &self.event
-    }
-}
+inherits_event!(NavigateEvent, Event, event);
 
 impl Wrappable for NavigateEvent {
     fn relevant_realm(&self) -> Option<Gc<Realm>> {
@@ -234,6 +233,7 @@ impl NavigateEvent {
             interception_state: Cell::new(InterceptionState::None),
             has_started_navigate_event_intercept_commit_handler_steps: Cell::new(false),
             resume_traversal_operation_id: Cell::new(None),
+            paused_traversal_check_id: fields.paused_traversal_check_id,
             navigation_precommit_handler_list: GcRefCell::new(Vec::new()),
             navigation_handler_list: GcRefCell::new(Vec::new()),
             focus_reset_behavior: Cell::new(None),
@@ -248,7 +248,7 @@ impl NavigateEvent {
             signal: fields.signal,
             form_data: fields.form_data,
             download_request: fields.download_request,
-            info: Cell::new(fields.info),
+            info: RecordedCell::new(fields.info),
             has_ua_visual_transition: fields.has_ua_visual_transition,
             source_element: fields.source_element,
         })
@@ -269,6 +269,7 @@ impl NavigateEvent {
             interception_state: Cell::new(InterceptionState::None),
             has_started_navigate_event_intercept_commit_handler_steps: Cell::new(false),
             resume_traversal_operation_id: Cell::new(None),
+            paused_traversal_check_id: None,
             navigation_precommit_handler_list: GcRefCell::new(Vec::new()),
             navigation_handler_list: GcRefCell::new(Vec::new()),
             focus_reset_behavior: Cell::new(None),
@@ -283,7 +284,7 @@ impl NavigateEvent {
             signal: event_init_dict.signal,
             form_data: event_init_dict.form_data,
             download_request: event_init_dict.download_request,
-            info: Cell::new(event_init_dict.info.unwrap_or(StoredValue::UNDEFINED)),
+            info: RecordedCell::new(event_init_dict.info.unwrap_or(StoredValue::UNDEFINED)),
             has_ua_visual_transition: event_init_dict.has_ua_visual_transition,
             source_element: event_init_dict.source_element.map(CppInterface::cell),
         });
@@ -345,6 +346,10 @@ impl NavigateEvent {
         self.resume_traversal_operation_id.get()
     }
 
+    pub(crate) fn paused_traversal_check_id(&self) -> Option<(u64, u64)> {
+        self.paused_traversal_check_id
+    }
+
     pub(crate) fn set_resume_traversal_operation_id(&self, id: (u64, u64)) {
         self.resume_traversal_operation_id.set(Some(id));
     }
@@ -359,10 +364,6 @@ impl NavigateEvent {
 
     pub(crate) fn destination_object(&self) -> Ref<NavigationDestination> {
         self.destination
-    }
-
-    pub(crate) fn is_user_initiated(&self) -> bool {
-        self.user_initiated
     }
 
     pub(crate) fn set_info(&self, info: StoredValue) {
@@ -595,8 +596,9 @@ impl NavigateEvent {
         }
         // 4. Otherwise:
         else {
-            // SAFETY: The Window is live.
-            unsafe { web_html_navigation_scroll_to_the_fragment(self.window.as_ptr()) };
+            // SAFETY: The bindings run on the main thread.
+            let cx = unsafe { OnMainThreadByContract::new() };
+            process_scroll_behavior_for_the_fragment(cx, self.window.associated_document().cell());
         }
     }
 

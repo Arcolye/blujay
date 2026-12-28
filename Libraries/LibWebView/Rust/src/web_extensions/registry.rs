@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use liburl_rust::url::{ExtensionFlavor, is_double_dot_path_segment, is_single_dot_path_segment};
+use liburl_rust::{BasicParseOptions, basic_parse};
 use serde_json::{Map, Value};
 
 use super::browser_settings;
@@ -23,6 +24,7 @@ use super::manifest::{self, Background, ContentScriptEntry, Manifest, ManifestEr
 use super::messages::{LocalizedMessages, MessageCatalog, locale_fallback_chain};
 use super::permission_text::{Grants, PermissionGroup, describe_grants};
 use super::permissions;
+use super::registered_content_scripts::{self, UserScripts};
 use super::resource_path::{self, ResourcePathError};
 use super::signature;
 use super::storage;
@@ -140,7 +142,7 @@ impl LoadError {
             Self::ReplacementBlocked(_) => "Review this extension to retry replacing the folder copy.",
             Self::InvalidSignature => "The signature is invalid or the extension has changed.",
             Self::NeedsApproval { .. } => "Review this extension before it can run.",
-            Self::Unsigned => "Turn on “Allow unsigned extensions” in Advanced settings to install this extension.",
+            Self::Unsigned => "Turn on “Allow unsigned extensions” in Advanced settings to use this extension.",
             Self::NotFound(_) => "The file is missing.",
             Self::InvalidArchive(_) | Self::NoManifest => "This file isn\u{2019}t an extension.",
             Self::CorruptFile(_) | Self::InvalidManifest(_) | Self::InvalidLocale { .. } => "The extension is damaged.",
@@ -281,7 +283,7 @@ pub struct Extension {
     files: ExtensionFiles,
     pub(super) signed: bool,
     pub manifest: Manifest,
-    /// The manifest as a JSON object, with its messages filled in, for runtime.getManifest().
+    /// The manifest for runtime.getManifest(), with its messages filled in and its URLs resolved.
     pub manifest_json: Map<String, Value>,
     pub messages: Arc<LocalizedMessages>,
     pub content_scripts: Vec<ContentScript>,
@@ -750,7 +752,8 @@ impl Extension {
         // The files of the background are loaded when the background page is, but a missing one is reported now.
         match &manifest.background {
             Some(Background::Page { page, .. }) => {
-                read_text(&resolve_file(&files, page, "background.page")?, page, "background.page")?;
+                let (path, _) = resource_path::split_page_path(page);
+                read_text(&resolve_file(&files, path, "background.page")?, path, "background.page")?;
             }
             Some(Background::Scripts { scripts, .. }) => {
                 for (index, script) in scripts.iter().enumerate() {
@@ -803,7 +806,7 @@ impl Extension {
         if display_name.is_empty() {
             display_name = id.clone();
         }
-        Ok(Self {
+        let mut extension = Self {
             id,
             uuid,
             // NB: The browser loads only extensions in the format of Firefox.
@@ -822,7 +825,99 @@ impl Extension {
             previous_version,
             granted_optional_permissions: Permissions::default(),
             private_browsing_allowed: false,
-        })
+        };
+        extension.resolve_manifest_urls();
+        Ok(extension)
+    }
+
+    // Firefox gives runtime.getManifest() the URLs of the files the browser loads. Keep the original paths in
+    // the parsed Manifest, which the browser uses to find those files in the package.
+    fn resolve_manifest_urls(&mut self) {
+        let Some(base) = super::parse_url(&self.base_url()) else {
+            return;
+        };
+        let resolve = |path: &str| {
+            basic_parse(path, BasicParseOptions::new().base_url(base.as_url_ref()))
+                .filter(|url| url.as_str().starts_with(base.as_str()))
+                .map(|url| Value::String(url.as_str().to_owned()))
+        };
+        // The script loader treats a question mark or hash as part of the filename. Pages opened by the
+        // browser, such as popups, can instead have a query and a fragment.
+        let resolve_file = |file: &mut Value| {
+            if let Some(url) = file.as_str().and_then(url_path_of).and_then(|path| resolve(&path)) {
+                *file = url;
+            }
+        };
+        let resolve_files = |entry: &mut Value, key: &str| {
+            if let Some(files) = entry.get_mut(key).and_then(Value::as_array_mut) {
+                files.iter_mut().for_each(resolve_file);
+            }
+        };
+        let background_path = self.background_page_url_path();
+        if let Some(background) = self.manifest_json.get_mut("background") {
+            if let Some(page) = background.get_mut("page")
+                && let Some(url) = background_path.as_deref().and_then(resolve)
+            {
+                *page = url;
+            }
+            resolve_files(background, "scripts");
+        }
+        if let Some(entries) = self
+            .manifest_json
+            .get_mut("content_scripts")
+            .and_then(Value::as_array_mut)
+        {
+            for entry in entries {
+                resolve_files(entry, "js");
+                resolve_files(entry, "css");
+            }
+        }
+        if let Some(script) = self
+            .manifest_json
+            .get_mut("user_scripts")
+            .and_then(|entry| entry.get_mut("api_script"))
+        {
+            resolve_file(script);
+        }
+        let resolve_url = |value: &mut Value| {
+            if let Some(url) = value.as_str().and_then(resolve) {
+                *value = url;
+            }
+        };
+        let resolve_icon = |icon: &mut Value| {
+            if let Some(sizes) = icon.as_object_mut() {
+                sizes.values_mut().for_each(resolve_url);
+            } else {
+                resolve_url(icon);
+            }
+        };
+        if let Some(icons) = self.manifest_json.get_mut("icons") {
+            resolve_icon(icons);
+        }
+        for key in ["action", "browser_action", "page_action", "sidebar_action"] {
+            if let Some(icon) = self
+                .manifest_json
+                .get_mut(key)
+                .and_then(|action| action.get_mut("default_icon"))
+            {
+                resolve_icon(icon);
+            }
+        }
+        if let Some(page) = self.manifest_json.get_mut("options_page") {
+            resolve_url(page);
+        }
+        for (key, member) in [
+            ("action", "default_popup"),
+            ("browser_action", "default_popup"),
+            ("page_action", "default_popup"),
+            ("sidebar_action", "default_panel"),
+            ("options_ui", "page"),
+            ("chrome_url_overrides", "newtab"),
+        ] {
+            if let Some(page) = self.manifest_json.get_mut(key).and_then(|entry| entry.get_mut(member)) {
+                resolve_url(page);
+            }
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -843,7 +938,12 @@ impl Extension {
     /// The path of the extension URL that the background page has, if the extension has one.
     pub fn background_page_url_path(&self) -> Option<String> {
         match self.manifest.background.as_ref()? {
-            Background::Page { page, .. } => url_path_of(page),
+            Background::Page { page, .. } => {
+                let (path, suffix) = resource_path::split_page_path(page);
+                let mut url = url_path_of(path)?;
+                url.push_str(suffix);
+                Some(url)
+            }
             Background::Scripts { .. } => Some(GENERATED_BACKGROUND_PAGE_PATH.to_owned()),
         }
     }
@@ -899,10 +999,24 @@ impl Extension {
     /// Finds the file that the path of an extension URL names, if the access allows it for the requester.
     pub fn locate_resource_for(
         &self,
-        url_path: &str,
+        mut url_path: &str,
         access: ResourceAccess,
         requester: &Requester,
     ) -> Result<LocatedResource, ResourcePathError> {
+        // Some extensions append "/file" to runtime.getURL(""), which already ends in "/".
+        // For the extension's own requests, Firefox looks up the file from the package root
+        // regardless of the number of leading slashes. Keep the rest of the path as given.
+        if access == ResourceAccess::All && url_path.starts_with("//") {
+            while url_path.starts_with("//") {
+                url_path = &url_path[1..];
+            }
+            // Only the canonical URL of the generated page holds back inserted scripts and
+            // extension events until parsing finishes. It isn't a file in the package.
+            if url_path == GENERATED_BACKGROUND_PAGE_PATH {
+                return Err(ResourcePathError::NotFound);
+            }
+        }
+
         // NB: The path is reserved for the generated page, which renderers treat in a way of its own, so a file of the
         //     package never takes its place.
         if url_path == GENERATED_BACKGROUND_PAGE_PATH {
@@ -941,16 +1055,25 @@ fn html_escape_attribute(text: &str) -> String {
     text.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;")
 }
 
+/// What the registry keeps of an extension that runs from its installed package.
+#[derive(Clone, Copy, Debug)]
+struct LoadedInstalled {
+    /// The update time of the package that runs.
+    update_time: u64,
+    signed: bool,
+}
+
 /// The extensions that are loaded, the UUIDs of the profile's extensions, and those that the user installed.
 #[derive(Debug)]
 pub struct ExtensionRegistry {
+    pub commands: super::commands::Commands,
     allow_unsigned: bool,
     // NB: If the file of UUIDs cannot be read, no extension loads, so that nothing is written over what it holds.
     uuids: Result<ExtensionUuids, String>,
     loaded_versions: HashMap<String, String>,
     /// The installed extensions that are loaded from their package in the profile, as opposed to an extension that is
-    /// developed with the same ID, by ID, with the update time of the package that runs.
-    loaded_installed: HashMap<String, u64>,
+    /// developed with the same ID, by ID.
+    loaded_installed: HashMap<String, LoadedInstalled>,
     installed_load_errors: HashMap<String, LoadError>,
     /// Where each extension that loaded was loaded from, by ID, so that it can load again from there.
     load_sources: HashMap<String, LoadSource>,
@@ -977,20 +1100,21 @@ pub struct ExtensionRegistry {
     forgotten_origins: Vec<String>,
     /// The optional permissions that the user granted extensions that are not installed, by ID, which are kept for as
     /// long as the browser runs.
-    session_grants: HashMap<String, Permissions>,
+    session_grants: HashMap<String, (Permissions, u64)>,
     /// The extensions that are not installed that may run in private windows, by ID, for as long as the browser runs.
     session_private_browsing: HashSet<String>,
     /// The loaded extensions whose manifest keeps them out of private windows, by ID.
     private_browsing_refused: HashSet<String>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct InstalledGrants {
     uuid: String,
     version: String,
     update_time: u64,
     grants: Grants,
     incognito_not_allowed: bool,
+    optional_user_scripts: bool,
 }
 
 #[derive(Debug)]
@@ -1057,6 +1181,20 @@ pub struct InstalledExtensionState {
     /// Whether the extension is marked removed and waits for the browser that owns the profile to remove it at its next
     /// start, as opposed to a removal that failed, which the user may try again.
     pub is_removal_pending: bool,
+}
+
+// Whether the installed extension, whose package is at the path, is unsigned.
+fn is_package_unsigned(entry: &InstalledExtension, path: &Path) -> bool {
+    if entry.package_digest.is_some() {
+        return entry.verified_id.is_none();
+    }
+    // NB: The list does not tell whether a package from before verification is signed, so the package does.
+    ExtensionInput::open_matching(
+        path,
+        UndeclaredId::Staged(&entry.id),
+        std::iter::once(entry.id.as_str()),
+    )
+    .is_ok_and(|input| input.signer.is_none())
 }
 
 // The canonical path of a file, which is the path that its UUID is bound to, even if the file itself is missing, or
@@ -1130,12 +1268,16 @@ fn required_permissions(extension: &Extension) -> Permissions {
 
 /// Grants the extension that just loaded those of the stored optional permissions that it may still have. Returns
 /// whether some of them were left out.
-fn grant_stored_permissions(extension: &mut Extension, stored: &Permissions) -> bool {
-    let granted = permissions::grantable(
+fn grant_stored_permissions(extension: &mut Extension, stored: &Permissions, user_scripts_approved: bool) -> bool {
+    let mut granted = permissions::grantable(
         stored,
         &extension.manifest.optional_permissions,
         &extension.manifest.permissions,
     );
+    // The name alone doesn't tell us if the user saw the warning, and Manifest V2 uses a different API.
+    if extension.manifest.manifest_version == 3 && !user_scripts_approved {
+        granted.api.retain(|name| name != "userScripts");
+    }
     let is_changed = granted != *stored;
     permissions::add(&mut extension.manifest.permissions, &granted);
     extension.granted_optional_permissions = granted;
@@ -1148,6 +1290,7 @@ impl ExtensionRegistry {
         let (installed, installed_warnings) = InstalledExtensions::open(extensions_directory);
         Self {
             uuids: ExtensionUuids::load(uuids_path),
+            commands: super::commands::Commands::default(),
             loaded_versions: HashMap::new(),
             loaded_installed: HashMap::new(),
             installed_load_errors: HashMap::new(),
@@ -1252,6 +1395,15 @@ impl ExtensionRegistry {
             }
         }
         browser_settings::did_load(&extension.id);
+        let path = self
+            .storage_directory(&extension.uuid)
+            .map(|directory| directory.join("commands.json"));
+        self.commands.load(
+            &extension.id,
+            &extension.manifest.commands,
+            path,
+            super::commands::PLATFORM,
+        );
         let mut extension = extension;
         if extension.manifest.incognito_not_allowed {
             self.private_browsing_refused.insert(extension.id.clone());
@@ -1259,12 +1411,19 @@ impl ExtensionRegistry {
         }
         if !is_installed {
             extension.private_browsing_allowed = self.session_private_browsing.contains(&extension.id);
-            let granted = self.session_grants.get(&extension.id).cloned().unwrap_or_default();
+            let (granted, version) = self.session_grants.get(&extension.id).cloned().unwrap_or_default();
             // NB: Grants that this version does not name as optional are forgotten, so that a later one that names
             //     them again does not get them back unasked.
-            if grant_stored_permissions(&mut extension, &granted) {
-                self.session_grants
-                    .insert(extension.id.clone(), extension.granted_optional_permissions.clone());
+            if grant_stored_permissions(&mut extension, &granted, version == 3)
+                || version != extension.manifest.manifest_version && !granted.is_empty()
+            {
+                self.session_grants.insert(
+                    extension.id.clone(),
+                    (
+                        extension.granted_optional_permissions.clone(),
+                        extension.manifest.manifest_version,
+                    ),
+                );
             }
         }
         Ok(extension)
@@ -1338,9 +1497,17 @@ impl ExtensionRegistry {
             return Err("The extension has too many permissions".to_owned());
         }
         if self.loaded_installed.contains_key(&extension.id) {
-            self.installed.set_granted_permissions(&extension.id, &granted)?;
+            self.installed.set_granted_permissions(
+                &extension.id,
+                &granted,
+                extension.manifest.manifest_version,
+                change.has("userScripts").then_some(is_grant),
+            )?;
         } else {
-            self.session_grants.insert(extension.id.clone(), granted.clone());
+            self.session_grants.insert(
+                extension.id.clone(),
+                (granted.clone(), extension.manifest.manifest_version),
+            );
         }
         extension.manifest.permissions = required;
         permissions::add(&mut extension.manifest.permissions, &granted);
@@ -1352,35 +1519,65 @@ impl ExtensionRegistry {
     /// it is loaded. The installed extension keeps that in the list of installed extensions, and another one for as long
     /// as the browser runs. Nothing changes for an extension whose manifest keeps it out of private windows.
     pub fn set_private_browsing_allowed(&mut self, id: &str, allowed: bool) -> Result<InstalledChange, String> {
+        if !self.is_folder_copy_loaded(id) {
+            return self.set_installed_private_browsing_allowed(id, allowed);
+        }
         if allowed && self.is_private_browsing_refused(id) {
             return Err(format!(
                 "The extension with the ID {id} does not run in private windows"
             ));
         }
-        if self.loaded_installed.contains_key(id) || !self.loaded_versions.contains_key(id) {
-            self.installed.set_private_browsing_allowed(id, allowed)?;
-        } else if allowed {
+        if allowed {
             self.session_private_browsing.insert(id.to_owned());
         } else {
             self.session_private_browsing.remove(id);
         }
-        Ok(if self.loaded_versions.contains_key(id) {
+        Ok(InstalledChange::ReloadNow)
+    }
+
+    /// As set_private_browsing_allowed(), but always for the installed extension, even while an extension that is loaded
+    /// from a folder runs with its ID, which stays as it is.
+    pub fn set_installed_private_browsing_allowed(
+        &mut self,
+        id: &str,
+        allowed: bool,
+    ) -> Result<InstalledChange, String> {
+        if allowed && self.is_installed_private_browsing_refused(id) {
+            return Err(format!(
+                "The extension with the ID {id} does not run in private windows"
+            ));
+        }
+        self.installed.set_private_browsing_allowed(id, allowed)?;
+        Ok(if self.loaded_installed.contains_key(id) {
             InstalledChange::ReloadNow
         } else {
             InstalledChange::Done
         })
     }
 
+    /// Whether an extension that is loaded from a folder runs with the ID.
+    pub fn is_folder_copy_loaded(&self, id: &str) -> bool {
+        self.loaded_versions.contains_key(id) && !self.loaded_installed.contains_key(id)
+    }
+
     /// Whether the manifest of the extension with the ID keeps it out of private windows: that of the loaded version, or
     /// else that of the installed package. A package that cannot be read keeps it out too.
     pub fn is_private_browsing_refused(&self, id: &str) -> bool {
-        if self.loaded_versions.contains_key(id) {
+        if self.is_folder_copy_loaded(id) {
+            return self.private_browsing_refused.contains(id);
+        }
+        self.is_installed_private_browsing_refused(id)
+    }
+
+    /// As is_private_browsing_refused(), but always for the installed extension.
+    pub fn is_installed_private_browsing_refused(&self, id: &str) -> bool {
+        if self.loaded_installed.contains_key(id) {
             return self.private_browsing_refused.contains(id);
         }
         self.installed_entry(id).is_some_and(|installed| {
             self.read_installed_manifest(installed)
                 .ok()
-                .is_none_or(|(_, refused)| refused)
+                .is_none_or(|manifest| manifest.incognito_not_allowed)
         })
     }
 
@@ -1403,6 +1600,7 @@ impl ExtensionRegistry {
             *url = None;
         }
         browser_settings::did_unload(id);
+        self.commands.unload(id);
         self.private_browsing_refused.remove(id);
         self.loaded_versions.remove(id);
         self.loaded_installed.remove(id);
@@ -1421,6 +1619,7 @@ impl ExtensionRegistry {
         self.session_grants.remove(id);
         self.session_private_browsing.remove(id);
         self.new_tab_pages.retain(|(key, _)| key != id);
+        self.commands.forget(id);
         forget_with(
             &mut self.uuids,
             self.storage_root.as_ref(),
@@ -1497,11 +1696,14 @@ impl ExtensionRegistry {
             .entries()
             .iter()
             .map(|extension| {
-                let loaded_update_time = self.loaded_installed.get(&extension.id);
+                let loaded_update_time = self
+                    .loaded_installed
+                    .get(&extension.id)
+                    .map(|loaded| loaded.update_time);
                 InstalledExtensionState {
                     extension: extension.clone(),
                     is_loaded: loaded_update_time.is_some(),
-                    is_update_pending: loaded_update_time.is_some_and(|time| *time != extension.update_time),
+                    is_update_pending: loaded_update_time.is_some_and(|time| time != extension.update_time),
                     is_removal_pending: extension.removed
                         && (loaded_update_time.is_some() || self.ownership != ProfileOwnership::Owner),
                 }
@@ -1520,6 +1722,9 @@ impl ExtensionRegistry {
         let mut warnings = Vec::new();
         if ownership == ProfileOwnership::Owner {
             self.finish_earlier_changes(&mut warnings);
+            // NB: The browser may have closed before it disabled them, or be the first version that does.
+            self.disable_blocked_unsigned();
+            warnings.append(&mut self.installed_warnings);
         }
         let mut ids = Vec::new();
         for extension in self.installed.entries() {
@@ -1587,6 +1792,51 @@ impl ExtensionRegistry {
         self.allow_unsigned = allow;
     }
 
+    /// Disables the unsigned installed extensions if they are blocked now, and gives the IDs of those that run, which the
+    /// browser unloads. They stay disabled once unsigned extensions are allowed again, until the user enables them.
+    pub(super) fn disable_blocked_unsigned(&mut self) -> Vec<String> {
+        if self.allow_unsigned {
+            return Vec::new();
+        }
+        let running: Vec<String> = self
+            .loaded_installed
+            .iter()
+            .filter(|(_, loaded)| !loaded.signed)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let enabled: Vec<String> = self
+            .installed
+            .entries()
+            .iter()
+            .filter(|entry| entry.enabled && !entry.removed && self.is_unsigned(entry))
+            .map(|entry| entry.id.clone())
+            .collect();
+        // NB: Another browser of the profile may have installed another package meanwhile, so the list decides as the
+        //     file holds it now. A signed update stays enabled, though an unsigned version still runs here.
+        if (!running.is_empty() || !enabled.is_empty())
+            && let Err(error) = self.installed.disable_if(is_package_unsigned)
+        {
+            // NB: Those that cannot be saved as disabled stop all the same, and the list tells that they are blocked.
+            //     The next start with unsigned extensions blocked tries again.
+            self.installed_warnings.push(error);
+            for id in enabled {
+                self.installed_load_errors.insert(id, LoadError::Unsigned);
+            }
+        }
+        running
+    }
+
+    /// Whether the installed extension may not run, as it is unsigned.
+    pub(super) fn is_blocked(&self, entry: &InstalledExtension) -> bool {
+        !self.allow_unsigned && self.is_unsigned(entry)
+    }
+
+    fn is_unsigned(&self, entry: &InstalledExtension) -> bool {
+        self.installed
+            .package_path(entry)
+            .is_some_and(|path| is_package_unsigned(entry, &path))
+    }
+
     // Derive the message and available action together. Policy and ownership of a signer
     // can change while a blocked entry remains on the page.
     fn diagnosis(&self, id: &str) -> Option<(&'static str, bool)> {
@@ -1646,6 +1896,7 @@ impl ExtensionRegistry {
         let previous_version = extension.previous_version.clone();
         let approved_hosts = extension.approved_hosts.clone();
         let granted_permissions = extension.granted_permissions.clone();
+        let user_scripts_approved = extension.user_scripts_approved;
         let private_browsing_allowed = extension.private_browsing_allowed;
         // NB: The package in the profile was installed with this ID, so another one means it was changed since.
         let digest = extension.package_digest.clone();
@@ -1662,9 +1913,14 @@ impl ExtensionRegistry {
         loaded.manifest.keep_approved_hosts(approved_hosts.as_deref());
         // NB: A new version keeps only the grants that it still names as optional, and the list forgets the others, so
         //     that a later version that names them again does not get them back unasked.
-        if grant_stored_permissions(&mut loaded, &granted_permissions) {
+        if grant_stored_permissions(&mut loaded, &granted_permissions, user_scripts_approved) {
             let kept = loaded.granted_optional_permissions.clone();
-            if let Err(error) = self.installed.set_granted_permissions(id, &kept) {
+            if let Err(error) = self.installed.set_granted_permissions(
+                id,
+                &kept,
+                loaded.manifest.manifest_version,
+                (!loaded.manifest.optional_permissions.has("userScripts")).then_some(false),
+            ) {
                 self.installed_warnings.push(error);
             }
         }
@@ -1676,7 +1932,9 @@ impl ExtensionRegistry {
             self.installed_warnings.push(error);
         }
         loaded.private_browsing_allowed = private_browsing_allowed && !loaded.manifest.incognito_not_allowed;
-        self.loaded_installed.insert(id.to_owned(), update_time);
+        let signed = loaded.signed;
+        self.loaded_installed
+            .insert(id.to_owned(), LoadedInstalled { update_time, signed });
         // NB: The UUID of an installed extension is bound as the user accepts the install, before it first loads, so the
         //     list tells whether it is new to the profile, or updated. Only the browser that owns the profile installs,
         //     so only that one tells the extension. The list keeps that until did_deliver_install_event() says that
@@ -1958,7 +2216,7 @@ impl ExtensionRegistry {
             installed_update_time: installed.map(|installed| installed.update_time),
             install_generation: self.install_generations.get(id).copied().unwrap_or(0),
             binding: self.uuids.as_ref().ok().and_then(|uuids| uuids.binding(id)),
-            runs_folder_copy: self.loaded_versions.contains_key(id) && !self.loaded_installed.contains_key(id),
+            runs_folder_copy: self.is_folder_copy_loaded(id),
         }
     }
 
@@ -1971,11 +2229,10 @@ impl ExtensionRegistry {
     // What the installed extension was granted, as its package in the profile tells, read as it loads but with its
     // UUID kept in memory only.
     fn grants_of_installed(&self, installed: &InstalledExtension) -> Result<Grants, String> {
-        self.read_installed_manifest(installed).map(|(grants, _)| grants)
+        self.read_installed_manifest(installed).map(|manifest| manifest.grants)
     }
 
-    /// What the package of the installed extension grants, and whether its manifest keeps it out of private windows.
-    fn read_installed_manifest(&self, installed: &InstalledExtension) -> Result<(Grants, bool), String> {
+    fn read_installed_manifest(&self, installed: &InstalledExtension) -> Result<InstalledGrants, String> {
         // NB: A package in the profile changes only as it is installed again. Another browser of the profile that does
         //     that gives it another update time.
         if let Some(known) = self.installed_grants.borrow().get(&installed.id)
@@ -1983,7 +2240,7 @@ impl ExtensionRegistry {
             && known.version == installed.version
             && known.update_time == installed.update_time
         {
-            return Ok((known.grants.clone(), known.incognito_not_allowed));
+            return Ok(known.clone());
         }
         let path = self
             .installed
@@ -2007,18 +2264,37 @@ impl ExtensionRegistry {
         .map_err(|error| error.to_string())?;
         let mut manifest = extension.manifest;
         manifest.keep_approved_hosts(installed.approved_hosts.as_deref());
-        let grants = Grants::of_manifest(&manifest);
-        self.installed_grants.borrow_mut().insert(
-            installed.id.clone(),
-            InstalledGrants {
-                uuid: installed.uuid.clone(),
-                version: installed.version.clone(),
-                update_time: installed.update_time,
-                grants: grants.clone(),
-                incognito_not_allowed: manifest.incognito_not_allowed,
-            },
-        );
-        Ok((grants, manifest.incognito_not_allowed))
+        let known = InstalledGrants {
+            uuid: installed.uuid.clone(),
+            version: installed.version.clone(),
+            update_time: installed.update_time,
+            grants: Grants::of_manifest(&manifest),
+            incognito_not_allowed: manifest.incognito_not_allowed,
+            optional_user_scripts: manifest.manifest_version == 3 && manifest.optional_permissions.has("userScripts"),
+        };
+        self.installed_grants
+            .borrow_mut()
+            .insert(installed.id.clone(), known.clone());
+        Ok(known)
+    }
+
+    pub fn installed_user_scripts_allowed(&self, installed: &InstalledExtension) -> Option<bool> {
+        self.read_installed_manifest(installed)
+            .ok()?
+            .optional_user_scripts
+            .then(|| installed.user_scripts_approved && installed.granted_permissions.has("userScripts"))
+    }
+
+    /// Keeps whether the user lets the installed extension run user scripts. A loaded extension that has userScripts, or
+    /// lacks it, stays as it is.
+    pub fn store_user_scripts_allowed(&mut self, id: &str, allowed: bool) -> Result<(), String> {
+        let Some(entry) = self.installed.find(id) else {
+            return Err("The extension isn't installed".to_owned());
+        };
+        if self.installed_user_scripts_allowed(entry).is_none() {
+            return Err("The extension can't change this permission here".to_owned());
+        }
+        self.installed.set_user_scripts_allowed(id, allowed)
     }
 
     /// What the installed extension with the ID may do, in plain words, as its package in the profile tells.
@@ -2104,6 +2380,14 @@ impl ExtensionRegistry {
         let (installed, path) = self.installed.install(&package, &pending.prompt, now)?;
         let id = pending.prompt.id;
         self.installed_load_errors.remove(&id);
+        // NB: A disabled extension does not load at this version, which is when it would forget these otherwise.
+        if pending.state.installed_version.is_some()
+            && let Some(root) = &self.storage_root
+        {
+            let directory = root.join(&installed.uuid);
+            registered_content_scripts::forget_other_versions(&directory, &installed.version, self.ownership);
+            UserScripts::forget_other_versions(&directory, &installed.version, self.ownership);
+        }
         // Keep the old binding until the package commits. A failed transfer leaves the
         // installed package blocked, so the user can explicitly retry the replacement.
         if pending.prompt.replaces_folder_copy {
@@ -2147,8 +2431,16 @@ impl ExtensionRegistry {
         Ok(Some((id, change)))
     }
 
-    pub fn set_installed_enabled(&mut self, id: &str, enabled: bool) -> Result<InstalledChange, String> {
-        self.installed.set_enabled(id, enabled)?;
+    pub fn set_installed_enabled(&mut self, id: &str, enabled: bool) -> Result<InstalledChange, InstallError> {
+        // NB: An extension that may not run is not kept as enabled, as it would then start once the policy changes,
+        //     though the user was told that it could not be enabled.
+        if enabled && !self.allow_unsigned {
+            if !self.installed.enable_unless(id, is_package_unsigned)? {
+                return Err(LoadError::Unsigned.into());
+            }
+        } else {
+            self.installed.set_enabled(id, enabled)?;
+        }
         // NB: An extension that is developed with the same ID keeps the installed one from loading until the next start.
         Ok(match (enabled, self.loaded_installed.contains_key(id)) {
             (true, false) if self.loaded_versions.contains_key(id) => InstalledChange::AtNextStart,
@@ -2300,6 +2592,27 @@ mod tests {
         );
         registry.did_unload("test@example.com");
         registry.load(&directory.path).unwrap();
+    }
+
+    #[test]
+    fn command_changes_last_until_the_extension_is_forgotten() {
+        let profile = TemporaryDirectory::new("commands");
+        for mut registry in [profile_registry(&profile), ExtensionRegistry::new(None, "en-US")] {
+            let directory = extension_directory(
+                r#"{"manifest_version":2,"name":"Commands","version":"1","commands":{"run":{"suggested_key":"Alt+X"}}}"#,
+            );
+            let extension = registry.load(&directory.path).unwrap();
+            let id = &extension.id;
+            registry.commands.update(id, "run", None, Some("Alt+Y")).unwrap();
+            registry.did_unload(id);
+            assert!(registry.commands.target("Alt+Y").is_none());
+            registry.load_again(id).unwrap();
+            assert_eq!(registry.commands.all(id)[0]["shortcut"], "Alt+Y");
+            registry.did_unload(id);
+            registry.forget(id).unwrap();
+            registry.load_again(id).unwrap();
+            assert_eq!(registry.commands.all(id)[0]["shortcut"], "Alt+X");
+        }
     }
 
     #[test]
@@ -2722,7 +3035,7 @@ mod tests {
         );
 
         let directory = extension_directory(
-            r#"{ "manifest_version": 2, "name": "T", "version": "1", "background": { "page": "page#1.html" },
+            r#"{ "manifest_version": 2, "name": "T", "version": "1", "background": { "page": "page%231.html" },
                  "content_scripts": [{ "matches": ["<all_urls>"], "js": ["a#b.js", "c%23d.js"] }] }"#,
         );
         directory.write("page#1.html", "page");
@@ -3675,6 +3988,86 @@ mod tests {
     }
 
     #[test]
+    fn blocking_unsigned_extensions_disables_them_until_the_user_enables_them() {
+        let profile = TemporaryDirectory::new("profile");
+        let downloads = TemporaryDirectory::new("downloads");
+        let mut registry = profile_registry(&profile);
+        let package = write_package(&downloads, "unsigned.xpi", INSTALLED_V1);
+        let (request, _) = registry.begin_install(&package).unwrap();
+        let (id, _) = registry.answer_install(request, true, 1).unwrap().unwrap();
+        registry.load_installed(&id).unwrap();
+        assert!(registry.disable_blocked_unsigned().is_empty());
+        assert!(registry.installed_entry(&id).unwrap().enabled);
+
+        registry.set_allow_unsigned(false);
+        assert_eq!(registry.disable_blocked_unsigned(), [id.clone()]);
+        registry.did_unload(&id);
+        assert!(!registry.installed_entry(&id).unwrap().enabled);
+
+        registry.set_allow_unsigned(true);
+        assert!(registry.disable_blocked_unsigned().is_empty());
+        assert!(!registry.installed_entry(&id).unwrap().enabled);
+
+        registry.set_allow_unsigned(false);
+        let blocked = Err(InstallError::Load(LoadError::Unsigned));
+        assert_eq!(registry.set_installed_enabled(&id, true), blocked);
+        assert!(!registry.installed_entry(&id).unwrap().enabled);
+
+        remove_package_approvals(&profile);
+        let mut restarted = profile_registry(&profile);
+        restarted.set_allow_unsigned(false);
+        assert_eq!(restarted.set_installed_enabled(&id, true), blocked);
+        assert!(!restarted.installed_entry(&id).unwrap().enabled);
+
+        registry.set_allow_unsigned(true);
+        assert_eq!(registry.set_installed_enabled(&id, true), Ok(InstalledChange::LoadNow));
+
+        let mut restarted = profile_registry(&profile);
+        restarted.set_allow_unsigned(false);
+        let (ids, _) = restarted.prepare_installed_for_start(ProfileOwnership::Owner);
+        assert!(ids.is_empty());
+        assert!(!restarted.installed_entry(&id).unwrap().enabled);
+    }
+
+    #[test]
+    fn the_unsigned_policy_applies_to_what_another_browser_installed_meanwhile() {
+        let profile = TemporaryDirectory::new("profile");
+        let downloads = TemporaryDirectory::new("downloads");
+        let mut owner = profile_registry(&profile);
+        let (request, _) = owner
+            .begin_install(&write_package(&downloads, "v1.xpi", INSTALLED_V1))
+            .unwrap();
+        let (id, _) = owner.answer_install(request, true, 1).unwrap().unwrap();
+        let other = || {
+            let mut other = profile_registry(&profile);
+            other.prepare_installed_for_start(ProfileOwnership::NotOwner);
+            other.load_installed(&id).unwrap();
+            other
+        };
+        let (mut for_unsigned, mut for_signed) = (other(), other());
+        let (request, _) = owner
+            .begin_install(&write_package(&downloads, "v2.xpi", INSTALLED_V2))
+            .unwrap();
+        owner.answer_install(request, true, 2).unwrap();
+
+        for_unsigned.set_allow_unsigned(false);
+        assert_eq!(for_unsigned.disable_blocked_unsigned(), [id.clone()]);
+        let entry = for_unsigned.installed_entry(&id).unwrap();
+        assert_eq!((entry.version.as_str(), entry.enabled), ("2", false));
+
+        // Make the update a signed one, which only the list tells.
+        let list = profile.path.join("Extensions").join(installed::LIST_FILE_NAME);
+        let mut data: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+        data["extensionsV2"][0]["verifiedId"] = id.clone().into();
+        data["extensionsV2"][0]["enabled"] = true.into();
+        std::fs::write(&list, data.to_string()).unwrap();
+        for_signed.set_allow_unsigned(false);
+        assert_eq!(for_signed.disable_blocked_unsigned(), [id.clone()]);
+        assert!(for_signed.installed_entry(&id).unwrap().enabled);
+        assert!(for_unsigned.set_installed_enabled(&id, true).is_ok());
+    }
+
+    #[test]
     fn unsigned_opt_in_does_not_allow_untrusted_signatures() {
         let profile = TemporaryDirectory::new("profile");
         let downloads = TemporaryDirectory::new("downloads");
@@ -3777,7 +4170,10 @@ mod tests {
             hosts: vec!["https://a.example.org/*".to_owned()],
             ..Permissions::default()
         };
-        registry.installed.set_granted_permissions(&id, &grant).unwrap();
+        registry
+            .installed
+            .set_granted_permissions(&id, &grant, 2, None)
+            .unwrap();
         remove_package_approvals(&profile);
         let mut owner = profile_registry(&profile);
         let mut reader = profile_registry(&profile);
@@ -3791,6 +4187,187 @@ mod tests {
         let loaded = reader.load_installed(&id).unwrap();
         assert_eq!(loaded.granted_optional_permissions, Permissions::default());
         assert_eq!(reader.installed_load_error(&id), None);
+    }
+
+    #[test]
+    fn user_scripts_revocation_survives_a_write_from_another_browser() {
+        let profile = TemporaryDirectory::new("profile");
+        let downloads = TemporaryDirectory::new("downloads");
+        let mut registry = profile_registry(&profile);
+        let package = write_package(
+            &downloads,
+            "optional.xpi",
+            r#"{"manifest_version":3,"name":"Optional","version":"1",
+                "browser_specific_settings":{"gecko":{"id":"optional@example.com"}},
+                "optional_permissions":["userScripts","storage"]}"#,
+        );
+        let (request, _) = registry.begin_install(&package).unwrap();
+        let (id, _) = registry.answer_install(request, true, 10).unwrap().unwrap();
+        let mut owner = registry.load_installed(&id).unwrap();
+        let scripts = Permissions {
+            api: vec!["userScripts".to_owned()],
+            ..Permissions::default()
+        };
+        registry.change_granted_permissions(&mut owner, &scripts, true).unwrap();
+
+        let mut other = profile_registry(&profile);
+        other.prepare_installed_for_start(ProfileOwnership::NotOwner);
+        let mut loaded = other.load_installed(&id).unwrap();
+        assert!(loaded.manifest.permissions.has("userScripts"));
+        registry
+            .change_granted_permissions(&mut owner, &scripts, false)
+            .unwrap();
+        let storage = Permissions {
+            api: vec!["storage".to_owned()],
+            ..Permissions::default()
+        };
+        other.change_granted_permissions(&mut loaded, &storage, true).unwrap();
+        let mut restarted = profile_registry(&profile);
+        let restored = restarted.load_installed(&id).unwrap();
+        assert!(restored.manifest.permissions.has("storage"));
+        assert!(!restored.manifest.permissions.has("userScripts"));
+    }
+
+    #[test]
+    fn allowing_user_scripts_keeps_a_grant_from_another_browser() {
+        let profile = TemporaryDirectory::new("profile");
+        let downloads = TemporaryDirectory::new("downloads");
+        let mut registry = profile_registry(&profile);
+        let package = write_package(
+            &downloads,
+            "optional.xpi",
+            r#"{"manifest_version":3,"name":"Optional","version":"1",
+                "browser_specific_settings":{"gecko":{"id":"optional@example.com"}},
+                "optional_permissions":["userScripts","storage"]}"#,
+        );
+        let (request, _) = registry.begin_install(&package).unwrap();
+        let (id, _) = registry.answer_install(request, true, 10).unwrap().unwrap();
+
+        let mut other = profile_registry(&profile);
+        let mut loaded = other.load_installed(&id).unwrap();
+        let storage = Permissions {
+            api: vec!["storage".to_owned()],
+            ..Permissions::default()
+        };
+        other.change_granted_permissions(&mut loaded, &storage, true).unwrap();
+        for allowed in [true, false] {
+            registry.store_user_scripts_allowed(&id, allowed).unwrap();
+            let restored = profile_registry(&profile).load_installed(&id).unwrap();
+            assert!(restored.manifest.permissions.has("storage"));
+            assert_eq!(restored.manifest.permissions.has("userScripts"), allowed);
+        }
+    }
+
+    #[test]
+    fn user_scripts_can_be_disallowed_after_another_browser_allowed_them() {
+        let profile = TemporaryDirectory::new("profile");
+        let downloads = TemporaryDirectory::new("downloads");
+        let mut registry = profile_registry(&profile);
+        let package = write_package(
+            &downloads,
+            "optional.xpi",
+            r#"{"manifest_version":3,"name":"Optional","version":"1",
+                "browser_specific_settings":{"gecko":{"id":"optional@example.com"}},
+                "optional_permissions":["userScripts","storage"]}"#,
+        );
+        let (request, _) = registry.begin_install(&package).unwrap();
+        let (id, _) = registry.answer_install(request, true, 10).unwrap().unwrap();
+        let mut loaded = registry.load_installed(&id).unwrap();
+        let mut other = profile_registry(&profile);
+        other.store_user_scripts_allowed(&id, true).unwrap();
+        let storage = Permissions {
+            api: vec!["storage".to_owned()],
+            ..Permissions::default()
+        };
+        registry
+            .change_granted_permissions(&mut loaded, &storage, true)
+            .unwrap();
+        assert!(!loaded.manifest.permissions.has("userScripts"));
+        registry.store_user_scripts_allowed(&id, false).unwrap();
+        let restored = profile_registry(&profile).load_installed(&id).unwrap();
+        assert!(restored.manifest.permissions.has("storage"));
+        assert!(!restored.manifest.permissions.has("userScripts"));
+    }
+
+    #[test]
+    fn updates_of_a_disabled_extension_forget_its_registered_scripts() {
+        let profile = TemporaryDirectory::new("profile");
+        let downloads = TemporaryDirectory::new("downloads");
+        let mut registry = profile_registry(&profile);
+        let install = |registry: &mut ExtensionRegistry, version: &str| {
+            let package = write_package(
+                &downloads,
+                &format!("scripts-{version}.xpi"),
+                &format!(
+                    r#"{{"manifest_version":3,"name":"Scripts","version":"{version}",
+                        "browser_specific_settings":{{"gecko":{{"id":"scripts@example.com"}}}},
+                        "optional_permissions":["userScripts"]}}"#
+                ),
+            );
+            let (request, _) = registry.begin_install(&package).unwrap();
+            registry.answer_install(request, true, 10).unwrap().unwrap().0
+        };
+        let id = install(&mut registry, "1");
+        let uuid = registry.installed_entry(&id).unwrap().uuid.clone();
+        registry.set_installed_enabled(&id, false).unwrap();
+        let directory = registry.storage_directory(&uuid).unwrap();
+        std::fs::create_dir_all(&directory).unwrap();
+        let files = ["user-scripts.json", "registered-content-scripts.json"].map(|name| directory.join(name));
+        for file in &files {
+            std::fs::write(file, r#"{"version":"1","scripts":[{"id":"kept"}]}"#).unwrap();
+        }
+        install(&mut registry, "2");
+        install(&mut registry, "1");
+        for file in &files {
+            let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+            assert_eq!(
+                saved,
+                serde_json::json!({"version":"1","scripts":[]}),
+                "{}",
+                file.display()
+            );
+        }
+    }
+
+    #[test]
+    fn user_scripts_grant_requires_the_warning_across_restarts() {
+        let profile = TemporaryDirectory::new("profile");
+        let downloads = TemporaryDirectory::new("downloads");
+        let mut registry = profile_registry(&profile);
+        let package = write_package(
+            &downloads,
+            "optional.xpi",
+            r#"{"manifest_version":3,"name":"Optional","version":"1",
+                "browser_specific_settings":{"gecko":{"id":"optional@example.com"}},
+                "optional_permissions":["userScripts","storage"]}"#,
+        );
+        let (request, _) = registry.begin_install(&package).unwrap();
+        let (id, _) = registry.answer_install(request, true, 10).unwrap().unwrap();
+        drop(registry);
+
+        let list = profile.path.join("Extensions").join(installed::LIST_FILE_NAME);
+        let mut data: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+        data["extensionsV2"][0]["grantedPermissions"] = serde_json::json!({
+            "permissions": ["storage", "userScripts"], "origins": []
+        });
+        std::fs::write(&list, data.to_string()).unwrap();
+
+        let scripts = Permissions {
+            api: vec!["userScripts".to_owned()],
+            ..Permissions::default()
+        };
+        for restart in 1..=4 {
+            let mut registry = profile_registry(&profile);
+            let mut extension = registry.load_installed(&id).unwrap();
+            assert!(extension.manifest.permissions.has("storage"));
+            assert_eq!(extension.manifest.permissions.has("userScripts"), restart == 3);
+            if restart == 2 || restart == 3 {
+                assert_eq!(
+                    registry.change_granted_permissions(&mut extension, &scripts, restart == 2),
+                    Ok(scripts.clone())
+                );
+            }
+        }
     }
 
     #[test]
@@ -4105,6 +4682,34 @@ mod tests {
             registry.set_private_browsing_allowed(id, true).unwrap(),
             InstalledChange::Done
         );
+    }
+
+    #[test]
+    fn private_browsing_is_allowed_for_the_installed_copy_while_a_folder_copy_runs() {
+        let profile = TemporaryDirectory::new("profile");
+        let downloads = TemporaryDirectory::new("downloads");
+        let mut registry = profile_registry(&profile);
+        let id = "installed@example.com";
+        let (request, _) = registry
+            .begin_install(&write_package(&downloads, "v1.xpi", INSTALLED_V1))
+            .unwrap();
+        registry.answer_install(request, true, 1).unwrap();
+        registry.forget(id).unwrap();
+        let development = extension_directory(INSTALLED_V1);
+        registry.load(&development.path).unwrap();
+
+        assert_eq!(
+            registry.set_installed_private_browsing_allowed(id, true),
+            Ok(InstalledChange::Done)
+        );
+        assert!(registry.installed_entry(id).unwrap().private_browsing_allowed);
+        assert!(registry.session_private_browsing.is_empty());
+
+        assert_eq!(
+            registry.set_private_browsing_allowed(id, true),
+            Ok(InstalledChange::ReloadNow)
+        );
+        assert!(registry.session_private_browsing.contains(id));
     }
 
     #[test]

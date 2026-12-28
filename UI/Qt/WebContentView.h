@@ -34,6 +34,7 @@
 #include <UI/Qt/ScreenshotSelectionOverlay.h>
 
 #include <LibWebCommon/Page/QueuedInputEvent.h>
+#include <QColor>
 #include <QCursor>
 #include <QElapsedTimer>
 #include <QImage>
@@ -72,11 +73,17 @@ namespace Ladybird {
 using WebContentViewBase = QWidget;
 
 Web::UIEvents::KeyModifier get_modifiers_from_qt_keyboard_modifiers(Qt::KeyboardModifiers);
+#if defined(AK_OS_MACOS)
+inline constexpr auto hide_application_shortcut = Qt::CTRL | Qt::Key_H;
+#endif
+
+String extension_digit_shortcut(QKeyEvent const&);
 Web::UIEvents::KeyModifier get_modifiers_from_qt_key_event(QKeyEvent const&);
 
 class CrashOverlayUrlLabel;
 class CrashReportReviewWidget;
 class DataListPopup;
+class FindInPageWidget;
 class PageOverlay;
 class ScreenshotViewer;
 class SelectDropdown;
@@ -116,6 +123,10 @@ public:
     void hide_image_over_page();
     // Returns the logical view position of a recent mouse click or context-menu open, if any.
     Optional<QPoint> recent_click_position(qint64 max_age_ms = 1500) const;
+
+    // Tells the pages which widget gets a key, from when it is pressed until it is released.
+    static void did_press_key(QKeyEvent const&, QWidget& receiver);
+    static void did_release_key(QKeyEvent const&);
 
     virtual void paintEvent(QPaintEvent*) override;
     virtual void resizeEvent(QResizeEvent*) override;
@@ -159,6 +170,9 @@ public:
     // over it.
     void set_page_dim(qreal);
     qreal page_dim() const { return m_page_dim; }
+    // The color that covers the page there, in place of a dim.
+    void set_page_cover_color(Optional<QColor>);
+    Optional<QColor> const& page_cover_color() const { return m_page_cover_color; }
     // A card that floats over the page, such as the find bar. Qt paints it above the page, so whatever presents the
     // page above Qt's painting steps aside while it shows. An opaque full-view surface draws the backdrop itself, so
     // the view can skip reading back and painting full-resolution frames underneath it.
@@ -188,6 +202,8 @@ public:
     // the window.
     void set_suggestions_over_page(bool);
     void finish_window_move();
+    void show_select_dropdown(Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem>, Optional<IPC::Reply<Optional<u32>>>);
+    void close_select_dropdown();
     void close_select_dropdown_after_crash();
     void cancel_mouse_press();
     void leave_report_review();
@@ -210,6 +226,7 @@ public:
         Dark,
     };
     void update_palette(PaletteMode = PaletteMode::Default);
+    bool has_frame_at_viewport_size() const;
     // Frames that the Compositor shows itself are only announced while something here wants to hear of them.
     void add_frame_notification_interest();
     void remove_frame_notification_interest();
@@ -227,9 +244,10 @@ public:
     void set_follows_mouse_while_inactive(bool follows) { m_follows_mouse_while_inactive = follows; }
 
 signals:
-    void crash_overlay_changed();
     void frame_presented();
-    void image_overlay_unavailable();
+    void crash_overlay_changed();
+    void view_opened_on_retry();
+    void image_overlay_needs_update();
     void urls_dropped(QList<QUrl> const&);
 
 private:
@@ -238,7 +256,6 @@ private:
     virtual Optional<ScreenRects> screen_rects() const override;
     virtual void update_zoom() override;
     virtual void did_open_view() override;
-    virtual void did_accept_presented_backing_store(i32, Gfx::IntRect) override;
 
     Web::DevicePixelSize viewport_size() const;
 
@@ -277,7 +294,9 @@ private:
     void finish_handling_drag_event(Web::DragEvent const&);
 
     void enqueue_native_event(Web::KeyEvent::Type, QKeyEvent const& event);
+    bool is_rest_of_key_press_in_other_widget(QKeyEvent const&) const;
     void finish_handling_key_event(Web::KeyEvent const&);
+    FindInPageWidget* visible_find_bar() const;
 
     // https://w3c.github.io/pointerlock/#dfn-pointer-lock-state
     void lock_pointer(QString host);
@@ -365,7 +384,7 @@ private:
     QPointer<DataListPopup> m_data_list_popup;
     QPointer<SelectDropdown> m_select_dropdown;
     u64 m_select_dropdown_crash_count { 0 };
-    u64 m_select_dropdown_closes_queued { 0 };
+    u64 m_select_dropdown_request_id { 0 };
     QPointer<QMenu> m_context_menu;
 
     PageOverlay* m_crash_overlay { nullptr };
@@ -401,6 +420,8 @@ private:
         Zooming,
     };
     NativeGestureState m_native_gesture_state { NativeGestureState::None };
+
+    Optional<Gfx::StandardCursor> m_scale_dependent_cursor;
 
     // While the page locks the pointer, the cursor is hidden, and the page hears how far the pointer moves, at the
     // position where it was locked.
@@ -446,6 +467,7 @@ private:
     void did_change_whether_page_host_shows_view();
     PageHost* m_page_host { nullptr };
     qreal m_page_dim { 0 };
+    Optional<QColor> m_page_cover_color;
     OwnPtr<PageHost> m_page_host_of_its_own;
 
 #ifdef LADYBIRD_QT_USE_IOSURFACE_LAYER
@@ -460,6 +482,9 @@ private:
 #    ifdef LADYBIRD_HAS_WAYLAND_GPU_QUERY
     virtual void release_backing_store(u64 page_id, i32 bitmap_id) override;
     virtual void let_go_of_backing_stores() override;
+    virtual void did_accept_presented_backing_store(i32, Gfx::IntRect damage_rect) override;
+
+    Gfx::IntRect m_damage_since_page_surface_showed_a_frame;
 #    endif
 
     // The pixels of the frame on screen, read back from GPU memory once for each frame that Qt paints itself.

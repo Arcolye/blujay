@@ -10,27 +10,31 @@
 use core::ptr::NonNull;
 
 use libjs_abi::register;
-use libjs_jit::ir::Float64Function;
-use libjs_runtime_macros::{jit_abi, jit_function_address};
+use libjs_jit::ir::{DateGetter, Float64Function};
+use libjs_runtime_macros::{jit_abi, jit_function_address, jit_function_signature};
 
 use super::code::EntryStatus;
 use super::entry_exit::{can_enter_jit_code, enter_jit_code};
+use super::helper_calls::signature_is;
 use super::{frame_of, visit_frames_above};
 use crate::bytecode::encoding::Operand;
 use crate::bytecode::executable::{Executable, PropertyLookupCache};
 use crate::bytecode::instruction::OpCode;
 use crate::bytecode::instruction_at;
 use crate::bytecode::op;
+use crate::bytecode::operand::Register;
 use crate::bytecode::property_access::{
-    cached_property_slot, call_cached_getter, get_after_property_cache_miss, remember_vm_cache_get,
+    Got, TakeAccessors, cached_property_slot, call_cached_getter, get_after_property_cache_miss_as,
+    remember_vm_cache_get,
 };
 use crate::gc::root::MarkedVec;
-use crate::interpreter::runtime_functions::{SlowPathControl, handle_asm_exception};
+use crate::interpreter::runtime_functions::{SlowPathControl, asm_try, handle_asm_exception};
 use crate::interpreter::slow_paths::calls::{
-    ArgumentStorage, CallType, call_with_spread_of_rest_parameter, execute_call_with_arguments, record_callback,
-    super_call_with_arguments, throw_if_needed_for_call,
+    ArgumentStorage, CallType, call_with_spread_of_rest_parameter, execute_call_with_arguments, field_initializer,
+    record_callback, super_call_with_arguments, throw_if_needed_for_call,
 };
 use crate::interpreter::slow_paths::feedback::record_forwarded_call;
+use crate::interpreter::slow_paths::property_access::call_found_getter_from_jit;
 use crate::interpreter::slow_paths::{self, throw_error};
 use crate::interpreter::vm::Vm;
 use crate::layout::cell::Gc;
@@ -39,6 +43,7 @@ use crate::layout::feedback::CallFeedbackForwarding;
 use crate::layout::function_object::{EcmascriptFunctionObject, FunctionObject, NativeFunction, RawNativeFunction};
 use crate::layout::object::{IndexedStorageKind, Object};
 use crate::layout::value::Value;
+use crate::layout_forward::RawNativeFunctionPointer;
 use crate::runtime::abstract_operations::{
     call_function_object, create_unmapped_arguments_object, function_object_as_object, length_of_array_like,
     throw_if_too_many_arguments,
@@ -49,15 +54,19 @@ use crate::runtime::completion::{Must, ThrowCompletionOr};
 use crate::runtime::ecmascript_function_object::{as_ecmascript_function_object, value_as_ecmascript_function_object};
 use crate::runtime::error::ErrorKind;
 use crate::runtime::error_types::ErrorType;
-use crate::runtime::function_prototype::FunctionPrototype;
+use crate::runtime::function_prototype::{self, with_list_from_array_like};
 use crate::runtime::iterator::get_iterator_values;
 use crate::runtime::math_object;
 use crate::runtime::native_javascript_backed_function::NativeJavaScriptBackedFunction;
-use crate::runtime::primitive_string::PrimitiveString;
 use crate::runtime::property_attributes::DEFAULT_ATTRIBUTES;
 use crate::runtime::property_key::PropertyKey;
+use crate::runtime::proxy_object::ProxyObject;
+use crate::runtime::reflect_object;
 use crate::runtime::shared_function_instance_data::{ConstructorKind, FunctionKind, ThisMode};
+use crate::runtime::symbol_prototype::SymbolPrototype;
+use crate::runtime::temporal::now::system_utc_epoch_milliseconds;
 use crate::runtime::value_conversions;
+use crate::runtime::{date, date_prototype};
 
 /// Calls through Function.prototype.call/apply and bound functions are unwrapped this many times before the generic
 /// call machinery takes over.
@@ -272,16 +281,10 @@ fn push_construct_frame(
         vm.bind_this_in_inline_frame(function, callee_frame_ref, Value::from_object(this_argument));
 
         // b. Let initializeResult be Completion(InitializeInstanceElements(thisArgument, F)).
-        let initialize_result = this_argument.initialize_instance_elements(vm, function);
-
         // c. If initializeResult is an abrupt completion, then
-        if let Err(throw) = initialize_result {
-            // i. Remove calleeContext from the execution context stack and restore callerContext as the running execution context.
-            vm.unwind_inline_frame_for_exception();
-
-            // ii. Return ? initializeResult.
-            return Err(handle_asm_exception(vm, site.pc, throw.value()));
-        }
+        //    i. Remove calleeContext from the execution context stack and restore callerContext as the running execution context.
+        //    ii. Return ? initializeResult.
+        // NB: The bytecode of the constructor does this before anything else.
     }
 
     // 7. Let constructorEnv be the LexicalEnvironment of calleeContext.
@@ -410,7 +413,9 @@ fn call_from_jit(
         return None;
     }
     if let Some(function) = value_as_ecmascript_function_object(callee) {
-        if function.can_inline_call() && vm.is_in_current_realm(function.as_function_object_gc()) {
+        if (function.can_inline_call() || function.can_inline_async_call())
+            && vm.is_in_current_realm(function.as_function_object_gc())
+        {
             return Some(call_ecmascript_function_from_jit(
                 vm, site, function, this_value, arguments,
             ));
@@ -438,7 +443,15 @@ fn call_other_function_from_jit(
         return call_builtin_from_jit(vm, site, builtin, this_value, arguments);
     }
     if let Some(function) = callee_object.downcast::<RawNativeFunction>() {
-        if FunctionPrototype::is_call_function(vm, &function) {
+        // NB: The builtins below forward their calls. Which builtin the function is, if any, is read once for all of
+        //     them, as every other raw native function the code calls generically comes this way too. They take
+        //     their steps in their own realm, like the errors they throw, so this forwards only the calls of those of
+        //     the current realm. Others are native calls like any other.
+        let native_function = function.native_function(vm).map(|pointer| pointer as usize);
+        let is = |builtin: RawNativeFunctionPointer| {
+            native_function == builtin.map(|pointer| pointer as usize) && Some(function.realm()) == vm.current_realm()
+        };
+        if is(function_prototype::CALL_FUNCTION) {
             // 20.2.3.3 Function.prototype.call ( thisArg, ...args ), https://tc39.es/ecma262/#sec-function.prototype.call
             if !this_value.is_function() {
                 return None;
@@ -459,7 +472,7 @@ fn call_other_function_from_jit(
             return call_from_jit(vm, site, this_value, target_this, rest, unwrap_depth + 1);
         }
 
-        if FunctionPrototype::is_apply_function(vm, &function) {
+        if is(function_prototype::APPLY_FUNCTION) {
             // 20.2.3.1 Function.prototype.apply ( thisArg, argArray ), https://tc39.es/ecma262/#sec-function.prototype.apply
             if !this_value.is_function() {
                 return None;
@@ -469,63 +482,30 @@ fn call_other_function_from_jit(
             if argument_array.is_nullish() {
                 return call_from_jit(vm, site, this_value, target_this, &[], unwrap_depth + 1);
             }
-            if !argument_array.is_object() {
-                return None;
-            }
-            let array_like = argument_array.as_object();
-
-            // NB: From here on, reading the argument list may run JS code, so the call cannot fall back to the
-            //     generic slow path anymore.
-            let length = match length_of_array_like(vm, &array_like) {
-                Ok(length) => length,
-                Err(throw) => return Some(handle_asm_exception(vm, site.pc, throw.value())),
-            };
-            if let Err(throw) = throw_if_too_many_arguments(vm, length) {
-                return Some(handle_asm_exception(vm, site.pc, throw.value()));
-            }
-            if unwrap_depth == 0 {
-                record_forwarded_call(
-                    vm,
-                    frame_of(site.frame),
-                    site.pc,
-                    callee.as_cell(),
-                    this_value.as_cell(),
-                    CallFeedbackForwarding::Apply,
-                    usize::try_from(length).unwrap_or(usize::MAX),
-                );
-            }
-            if !array_like.may_interfere_with_indexed_property_access()
-                && array_like.indexed_storage_kind() == IndexedStorageKind::Packed
-                && u64::from(array_like.indexed_packed_elements_span_size()) >= length
-            {
-                let mut arguments = ArgumentStorage::empty();
-                arguments.fill(vm, length as usize, |slots| {
-                    array_like.copy_indexed_packed_elements(slots);
-                });
-                return Some(call_from_jit_or_generic(
-                    vm,
-                    site,
-                    this_value,
-                    target_this,
-                    &arguments.values(),
-                    unwrap_depth + 1,
-                ));
-            }
-            let argument_list = MarkedVec::with_capacity(vm, usize::try_from(length).unwrap_or(0).min(1 << 16));
-            for index in 0..length {
-                match array_like.get(vm, &PropertyKey::from_number(index)) {
-                    Ok(element) => argument_list.push(element),
-                    Err(throw) => return Some(handle_asm_exception(vm, site.pc, throw.value())),
-                }
-            }
-            return Some(call_from_jit_or_generic(
+            return call_with_array_like_from_jit(
                 vm,
                 site,
+                callee,
                 this_value,
                 target_this,
-                &argument_list.values(),
-                unwrap_depth + 1,
-            ));
+                argument_array,
+                unwrap_depth,
+            );
+        }
+
+        if is(reflect_object::APPLY_FUNCTION) {
+            // 28.1.1 Reflect.apply ( target, thisArgument, argumentsList ), https://tc39.es/ecma262/#sec-reflect.apply
+            let target = arguments.first().copied().unwrap_or(Value::UNDEFINED);
+            if !target.is_function() {
+                return None;
+            }
+            let target_this = arguments.get(1).copied().unwrap_or(Value::UNDEFINED);
+            let argument_array = arguments.get(2).copied().unwrap_or(Value::UNDEFINED);
+            return call_with_array_like_from_jit(vm, site, callee, target, target_this, argument_array, unwrap_depth);
+        }
+
+        if is(reflect_object::CONSTRUCT_FUNCTION) {
+            return construct_through_reflect_from_jit(vm, site, callee, arguments, unwrap_depth);
         }
     }
 
@@ -582,6 +562,98 @@ fn call_other_function_from_jit(
     }
 
     None
+}
+
+/// Calls `function` with `target_this` and the elements of the array-like `argument_array` as the arguments, as
+/// Function.prototype.apply and Reflect.apply (the callee) do, from JIT code. Returns nothing, having done nothing
+/// observable, where `argument_array` is no object, which both throw for, so that the generic call throws.
+fn call_with_array_like_from_jit(
+    vm: &Vm,
+    site: &JitCallSite,
+    callee: Value,
+    function: Value,
+    target_this: Value,
+    argument_array: Value,
+    unwrap_depth: u32,
+) -> Option<SlowPathControl> {
+    if !argument_array.is_object() {
+        return None;
+    }
+    let array_like = argument_array.as_object();
+
+    // NB: From here on, reading the argument list may run JS code, so the call cannot fall back to the
+    //     generic slow path anymore.
+    let length = match length_of_array_like(vm, &array_like) {
+        Ok(length) => length,
+        Err(throw) => return Some(handle_asm_exception(vm, site.pc, throw.value())),
+    };
+    if let Err(throw) = throw_if_too_many_arguments(vm, length) {
+        return Some(handle_asm_exception(vm, site.pc, throw.value()));
+    }
+    if unwrap_depth == 0 {
+        record_forwarded_call(
+            vm,
+            frame_of(site.frame),
+            site.pc,
+            callee.as_cell(),
+            function.as_cell(),
+            CallFeedbackForwarding::Apply,
+            usize::try_from(length).unwrap_or(usize::MAX),
+        );
+    }
+    let control = with_list_from_array_like(vm, &array_like, length, |arguments| {
+        call_from_jit_or_generic(vm, site, function, target_this, arguments, unwrap_depth + 1)
+    });
+    Some(control.unwrap_or_else(|throw| handle_asm_exception(vm, site.pc, throw.value())))
+}
+
+// 28.1.2 Reflect.construct ( target, argumentsList [ , newTarget ] ), https://tc39.es/ecma262/#sec-reflect.construct
+/// Reflect.construct (the callee) of an ECMAScript constructor that constructs in an inline frame, with itself as the
+/// new target, from JIT code. Returns nothing, having done nothing observable, for other calls and for argument lists
+/// that are no objects, which the generic call makes.
+fn construct_through_reflect_from_jit(
+    vm: &Vm,
+    site: &JitCallSite,
+    callee: Value,
+    arguments: &[Value],
+    unwrap_depth: u32,
+) -> Option<SlowPathControl> {
+    let target = arguments.first().copied().unwrap_or(Value::UNDEFINED);
+    let argument_array = arguments.get(1).copied().unwrap_or(Value::UNDEFINED);
+    if arguments.get(2).is_some_and(|new_target| *new_target != target) {
+        return None;
+    }
+    let constructor =
+        value_as_ecmascript_function_object(target).filter(|function| constructs_in_inline_frame(vm, *function))?;
+    if !argument_array.is_object() {
+        return None;
+    }
+    let array_like = argument_array.as_object();
+
+    // NB: From here on, reading the argument list may run JS code, so the call cannot fall back to the
+    //     generic slow path anymore.
+    let length = match length_of_array_like(vm, &array_like) {
+        Ok(length) => length,
+        Err(throw) => return Some(handle_asm_exception(vm, site.pc, throw.value())),
+    };
+    if let Err(throw) = throw_if_too_many_arguments(vm, length) {
+        return Some(handle_asm_exception(vm, site.pc, throw.value()));
+    }
+    if unwrap_depth == 0 {
+        record_forwarded_call(
+            vm,
+            frame_of(site.frame),
+            site.pc,
+            callee.as_cell(),
+            target.as_cell(),
+            CallFeedbackForwarding::Construct,
+            usize::try_from(length).unwrap_or(usize::MAX),
+        );
+    }
+    let control = with_list_from_array_like(vm, &array_like, length, |arguments| {
+        construct_ecmascript_function_from_jit(vm, site, constructor, constructor.as_function_object_gc(), arguments)
+    });
+    Some(control.unwrap_or_else(|throw| handle_asm_exception(vm, site.pc, throw.value())))
 }
 
 /// Like call_from_jit(), but makes the call through the generic call machinery if call_from_jit() does not.
@@ -657,7 +729,7 @@ pub unsafe extern "C" fn libjs_jit_call(vm: *const Vm, frame: *mut ExecutionCont
             let callee = load(call.callee);
             let this_value = load(call.this_value);
             if let Some(control) = call_from_jit(vm, &site, callee, this_value, &arguments, 0) {
-                return control.0;
+                return control.to_bits();
             }
             let mut values = op::CallValues {
                 dst: Value::EMPTY,
@@ -674,27 +746,7 @@ pub unsafe extern "C" fn libjs_jit_call(vm: *const Vm, frame: *mut ExecutionCont
             let operands = call.arguments();
             let mut storage = ArgumentStorage::empty();
             storage.fill_from(vm, operands.iter().map(|operand| load(*operand)));
-            let arguments = storage.values();
-            let callee = load(call.callee);
-            if let Some(function) = value_as_ecmascript_function_object(callee)
-                && constructs_in_inline_frame(vm, function)
-            {
-                return construct_ecmascript_function_from_jit(
-                    vm,
-                    &site,
-                    function,
-                    function.as_function_object_gc(),
-                    &arguments,
-                )
-                .0;
-            }
-            let mut values = op::CallConstructValues {
-                dst: Value::EMPTY,
-                callee,
-                arguments: [],
-            };
-            let control = slow_paths::calls::call_construct_impl(vm, pc, call, &mut values, &arguments);
-            finish_generic_call(vm, &site, control, values.dst)
+            construct_from_jit(vm, &site, call, load(call.callee), &storage.values())
         }
         _ if opcode == OpCode::SuperCall as u8 => {
             let call = instruction!(SuperCall);
@@ -714,6 +766,12 @@ pub unsafe extern "C" fn libjs_jit_call(vm: *const Vm, frame: *mut ExecutionCont
             let arguments = storage.values();
             let super_constructor = load(call.super_constructor);
             super_call_from_jit(vm, &site, call.call_feedback, super_constructor, &arguments)
+        }
+        _ if opcode == OpCode::CallFieldInitializer as u8 => {
+            let call = instruction!(CallFieldInitializer);
+            let site = site(call.dst, op::CallFieldInitializer::LENGTH);
+            let initializer = Value::from_object(field_initializer(vm, call.index));
+            call_from_jit_or_generic(vm, &site, initializer, load(call.object), &[], 0)
         }
         _ if opcode == OpCode::CallDirectEval as u8 => {
             let call = instruction!(CallDirectEval);
@@ -797,7 +855,30 @@ pub unsafe extern "C" fn libjs_jit_call(vm: *const Vm, frame: *mut ExecutionCont
         }
         _ => unreachable!("libjs_jit_call runs call instructions only"),
     };
-    control.0
+    control.to_bits()
+}
+
+/// Runs the CallConstruct instruction `call` at the site with `callee` and `arguments` to completion, like
+/// `libjs_jit_call()` does.
+fn construct_from_jit(
+    vm: &Vm,
+    site: &JitCallSite,
+    call: &op::CallConstruct,
+    callee: Value,
+    arguments: &[Value],
+) -> SlowPathControl {
+    if let Some(function) = value_as_ecmascript_function_object(callee)
+        && constructs_in_inline_frame(vm, function)
+    {
+        return construct_ecmascript_function_from_jit(vm, site, function, function.as_function_object_gc(), arguments);
+    }
+    let mut values = op::CallConstructValues {
+        dst: Value::EMPTY,
+        callee,
+        arguments: [],
+    };
+    let control = slow_paths::calls::call_construct_impl(vm, site.pc, call, &mut values, arguments);
+    finish_generic_call(vm, site, control, values.dst)
 }
 
 /// Steps 1, 2, 5 and 6 of the evaluation of `super(...)` from JIT code. A super constructor that is an ECMAScript
@@ -897,7 +978,7 @@ pub unsafe extern "C" fn libjs_jit_call_forwarding_arguments(
     let executable = Executable::from_head(frame_ref.executable.get().expect("the frame runs an executable"));
     if executable.bytecode()[pc as usize] == OpCode::CallWithArgumentArray as u8 {
         let call = instruction_at::<op::CallWithArgumentArray>(&executable, pc);
-        return call_spreading_arguments_from_jit(vm, frame, pc, call).0;
+        return call_spreading_arguments_from_jit(vm, frame, pc, call).to_bits();
     }
     let call = instruction_at::<op::Call>(&executable, pc);
     let argument_count = call.argument_count;
@@ -915,7 +996,7 @@ pub unsafe extern "C" fn libjs_jit_call_forwarding_arguments(
     let function = slots[call.this_value.0 as usize].get();
     // 2. If IsCallable(func) is false, throw a TypeError exception.
     if !function.is_function() {
-        return throw_error(vm, pc, ErrorKind::TypeError, ErrorType::NotAFunction, &[&function]).0;
+        return throw_error(vm, pc, ErrorKind::TypeError, ErrorType::NotAFunction, &[&function]).to_bits();
     }
     // NB: The argument list of the arguments object is the frame's passed arguments, which nothing changed.
     let operands = call.arguments();
@@ -940,18 +1021,19 @@ pub unsafe extern "C" fn libjs_jit_call_forwarding_arguments(
             .iter()
             .map(core::cell::Cell::get),
     );
-    call_from_jit_or_generic(vm, &site, function, this_argument, &arguments.values(), 1).0
+    call_from_jit_or_generic(vm, &site, function, this_argument, &arguments.values(), 1).to_bits()
 }
 
 /// `i64 libjs_jit_finish_direct_call(VM*, ExecutionContext* frame, u32 pc, u64 status)`: finishes a direct call made
-/// for the Call instruction at `pc` of `frame` that did not return to JIT code: `status` is the `EntryStatus` the
-/// callee's JIT code returned (Resume or ExitInterpreter), or Returned if JIT code did not enter the callee's frame,
-/// which is the running execution context. Runs the callee's frame to completion in the interpreter as needed, and
-/// returns a slow path control word for the call, whose result is in its destination slot.
+/// for the Call instruction (or for the accessor of the GetById or PutById) at `pc` of `frame` that did not return to
+/// JIT code: `status` is the `EntryStatus` the callee's JIT code returned (Resume or ExitInterpreter), or Returned if
+/// JIT code did not enter the callee's frame, which is the running execution context. Runs the callee's frame to
+/// completion in the interpreter as needed, and returns a slow path control word for the call, whose result is in its
+/// destination slot.
 ///
 /// # Safety
 ///
-/// JIT code calls this with its VM and frame, and the pc of the Call instruction.
+/// JIT code calls this with its VM and frame, and the pc of the instruction.
 #[jit_abi]
 pub unsafe extern "C" fn libjs_jit_finish_direct_call(
     vm: *const Vm,
@@ -965,20 +1047,54 @@ pub unsafe extern "C" fn libjs_jit_finish_direct_call(
     let frame_ref = frame_of(frame);
     let executable = Executable::from_head(frame_ref.executable.get().expect("the frame runs an executable"));
     // NB: The call stub makes the calls of CallWithRestArguments instructions too.
-    let (length, dst) = if executable.bytecode()[pc as usize] == OpCode::CallWithRestArguments as u8 {
+    let opcode = executable.bytecode()[pc as usize];
+    let (length, dst) = if opcode == OpCode::CallWithRestArguments as u8 {
         let call = instruction_at::<op::CallWithRestArguments>(&executable, pc);
-        (op::CallWithRestArguments::LENGTH, call.dst)
+        (op::CallWithRestArguments::LENGTH, call.dst.0.into())
+    } else if opcode == OpCode::GetById as u8 {
+        let get = instruction_at::<op::GetById>(&executable, pc);
+        (op::GetById::LENGTH, get.dst.0.into())
+    } else if opcode == OpCode::PutById as u8 {
+        // NB: Nothing reads a setter's result.
+        (op::PutById::LENGTH, Register::ACCUMULATOR.0)
     } else {
         let call = instruction_at::<op::Call>(&executable, pc);
-        (call.length(), call.dst)
+        (call.length(), call.dst.0.into())
     };
     let site = JitCallSite {
         frame,
         pc,
         return_pc: pc + length,
-        dst: dst.0.into(),
+        dst,
     };
-    finish_direct_call_frames(vm, frame, &site, status).0
+    finish_direct_call_frames(vm, frame, &site, status).to_bits()
+}
+
+/// `i64 libjs_jit_finish_async_call(VM*, ExecutionContext* frame, ExecutionContext* callee_frame, u64 value)`: finishes
+/// a call of an async function from `frame`, whose JIT code returned `value` from `callee_frame`, the frame the call
+/// stub pushed for it: the function returned the value or awaits it. Pops the callee's frame, and returns a slow path
+/// control word for the call, whose result, the function's promise, is in its destination slot.
+///
+/// # Safety
+///
+/// JIT code calls this with its VM and frame, and the frame it pushed for the call.
+#[jit_abi]
+pub unsafe extern "C" fn libjs_jit_finish_async_call(
+    vm: *const Vm,
+    frame: *mut ExecutionContext,
+    callee_frame: *mut ExecutionContext,
+    value: u64,
+) -> i64 {
+    // SAFETY: JIT code passes live pointers.
+    let vm = unsafe { &*vm };
+    let frame = NonNull::new(frame).expect("JIT code passes its frame");
+    // NB: JIT code makes its frame the running one only where something may see it.
+    vm.set_running_frame_in_current_realm(callee_frame);
+    // NB: The frame may go on in the interpreter before its call returns.
+    vm.running_execution_context_ref().runs_jit_code.set(false);
+    vm.return_promise_from_running_frame(Ok(Value::from_bits(value)));
+    assert_eq!(vm.running_execution_context(), Some(frame));
+    SlowPathControl::continue_at(frame_of(frame).program_counter.get()).to_bits()
 }
 
 /// Runs the callee frame of a direct call or construct from JIT code that did not return to it to completion (see
@@ -989,6 +1105,13 @@ fn finish_direct_call_frames(
     site: &JitCallSite,
     status: u64,
 ) -> SlowPathControl {
+    run_direct_call_frames(vm, frame, status);
+    finish_call_from_jit(vm, frame, site.pc, site.return_pc)
+}
+
+/// Runs the callee frame of a direct call or construct from JIT code running `frame` that did not return to it to
+/// completion, as needed (see `libjs_jit_finish_direct_call()`).
+pub(super) fn run_direct_call_frames(vm: &Vm, frame: NonNull<ExecutionContext>, status: u64) {
     // NB: The callee's frame, and the frames of the calls it inlined that its exit materialized, run in the
     //     interpreter from now on.
     visit_frames_above(vm, frame, |callee_frame| {
@@ -1002,7 +1125,6 @@ fn finish_direct_call_frames(
         }
         vm.run_running_frame_in_interpreter();
     }
-    finish_call_from_jit(vm, frame, site.pc, site.return_pc)
 }
 
 /// The call site of the CallConstruct, SuperCall or SuperCallWithForwardedArguments instruction at `pc` of `frame`.
@@ -1064,58 +1186,72 @@ pub unsafe extern "C" fn libjs_jit_prepare_construct(
     let slots = frame_ref.slots();
     let load = |operand: Operand| slots[operand.0 as usize].get();
     let opcode = executable.bytecode()[pc as usize];
-    let site = construct_site(frame_pointer, pc);
     let takes_frame = |function: Gc<EcmascriptFunctionObject>| {
         constructs_in_inline_frame(vm_ref, function)
             && (function.constructor_kind() == ConstructorKind::Base
                 || !function.shared_data().function_environment_has_this_binding())
     };
-
-    let mut storage = ArgumentStorage::empty();
-    let construct = if opcode == OpCode::CallConstruct as u8 {
-        let call = instruction_at::<op::CallConstruct>(&executable, pc);
-        match value_as_ecmascript_function_object(load(call.callee)) {
-            Some(function) if takes_frame(function) => {
-                storage.fill_from(vm_ref, call.arguments().iter().map(|operand| load(*operand)));
-                Some((function, function.as_function_object_gc()))
-            }
-            _ => None,
-        }
-    } else {
-        // NB: The arguments of a SuperCallWithForwardedArguments are the passed arguments of the frame.
-        let (super_constructor, call_feedback, argument_operands) = if opcode == OpCode::SuperCall as u8 {
-            let call = instruction_at::<op::SuperCall>(&executable, pc);
-            (load(call.super_constructor), call.call_feedback, Some(call.arguments()))
-        } else {
-            let call = instruction_at::<op::SuperCallWithForwardedArguments>(&executable, pc);
-            (load(call.super_constructor), call.call_feedback, None)
-        };
-        match value_as_ecmascript_function_object(super_constructor) {
-            Some(function) if takes_frame(function) => {
-                match argument_operands {
-                    Some(operands) => storage.fill_from(vm_ref, operands.iter().map(|operand| load(*operand))),
-                    None => storage.fill_from_passed_arguments(vm_ref, frame_ref),
-                }
-                let new_target = vm_ref.get_new_target();
-                assert!(new_target.is_object());
-                slow_paths::feedback::record_call(
-                    vm_ref,
-                    call_feedback,
-                    super_constructor,
-                    crate::bytecode::feedback::call_feedback_flags::SAW_CONSTRUCT,
-                );
-                Some((function, new_target.as_function()))
-            }
-            _ => None,
-        }
+    let site = |dst: Operand, length: u32| JitCallSite {
+        frame: frame_pointer,
+        pc,
+        return_pc: pc + length,
+        dst: dst.0.into(),
     };
     let done = |control: SlowPathControl| PreparedConstruct {
         callee_frame: 0,
-        value: control.0 as u64,
+        value: control.to_bits() as u64,
     };
-    let Some((function, new_target)) = construct else {
-        // SAFETY: The caller's pointers are live.
-        return done(SlowPathControl(unsafe { libjs_jit_call(vm, frame, pc) }));
+
+    // NB: Constructs without a frame run to completion here, with the instruction decoded once.
+    let mut storage = ArgumentStorage::empty();
+    let (site, function, new_target) = if opcode == OpCode::CallConstruct as u8 {
+        let call = instruction_at::<op::CallConstruct>(&executable, pc);
+        let site = site(call.dst, call.length());
+        storage.fill_from(vm_ref, call.arguments().iter().map(|operand| load(*operand)));
+        let callee = load(call.callee);
+        match value_as_ecmascript_function_object(callee) {
+            Some(function) if takes_frame(function) => (site, function, function.as_function_object_gc()),
+            _ => return done(construct_from_jit(vm_ref, &site, call, callee, &storage.values())),
+        }
+    } else {
+        // NB: The arguments of a SuperCallWithForwardedArguments are the passed arguments of the frame.
+        let (site, super_constructor, call_feedback) = if opcode == OpCode::SuperCall as u8 {
+            let call = instruction_at::<op::SuperCall>(&executable, pc);
+            storage.fill_from(vm_ref, call.arguments().iter().map(|operand| load(*operand)));
+            (
+                site(call.dst, call.length()),
+                load(call.super_constructor),
+                call.call_feedback,
+            )
+        } else {
+            let call = instruction_at::<op::SuperCallWithForwardedArguments>(&executable, pc);
+            storage.fill_from_passed_arguments(vm_ref, frame_ref);
+            (
+                site(call.dst, op::SuperCallWithForwardedArguments::LENGTH),
+                load(call.super_constructor),
+                call.call_feedback,
+            )
+        };
+        let Some(function) =
+            value_as_ecmascript_function_object(super_constructor).filter(|function| takes_frame(*function))
+        else {
+            return done(super_call_from_jit(
+                vm_ref,
+                &site,
+                call_feedback,
+                super_constructor,
+                &storage.values(),
+            ));
+        };
+        let new_target = vm_ref.get_new_target();
+        assert!(new_target.is_object());
+        slow_paths::feedback::record_call(
+            vm_ref,
+            call_feedback,
+            super_constructor,
+            crate::bytecode::feedback::call_feedback_flags::SAW_CONSTRUCT,
+        );
+        (site, function, new_target.as_function())
     };
     match push_construct_frame(vm_ref, &site, function, new_target, &storage.values()) {
         Ok(pushed) => {
@@ -1183,10 +1319,6 @@ pub unsafe extern "C" fn libjs_jit_construct_this(
     // 2. Let kind be F.[[ConstructorKind]].
     // 3. If kind is base, then
     if function.constructor_kind() == ConstructorKind::Base {
-        // NB: InitializeInstanceElements runs in the constructor's frame, which the runtime pushes.
-        if function.has_class_data() && (function.private_methods_count() != 0 || function.fields_count() != 0) {
-            return declined;
-        }
         // a. Let thisArgument be ? OrdinaryCreateFromConstructor(newTarget, "%Object.prototype%").
         // NB: With room for the properties the constructor is known to add.
         let this_argument =
@@ -1195,7 +1327,7 @@ pub unsafe extern "C" fn libjs_jit_construct_this(
                 Err(throw) => {
                     return ConstructThis {
                         this_value: 1,
-                        new_target: handle_asm_exception(vm, pc, throw.value()).0 as u64,
+                        new_target: handle_asm_exception(vm, pc, throw.value()).to_bits() as u64,
                     };
                 }
             };
@@ -1204,7 +1336,7 @@ pub unsafe extern "C" fn libjs_jit_construct_this(
         if let Err(throw) = function.compiled_executable(vm) {
             return ConstructThis {
                 this_value: 1,
-                new_target: handle_asm_exception(vm, pc, throw.value()).0 as u64,
+                new_target: handle_asm_exception(vm, pc, throw.value()).to_bits() as u64,
             };
         }
         return ConstructThis {
@@ -1236,7 +1368,53 @@ pub unsafe extern "C" fn libjs_jit_throw_call_stack_size_exceeded(
     // SAFETY: JIT code passes live pointers.
     let vm = unsafe { &*vm };
     assert_eq!(vm.running_execution_context(), NonNull::new(frame));
-    throw_call_stack_size_exceeded(vm, pc).0
+    throw_call_stack_size_exceeded(vm, pc).to_bits()
+}
+
+/// `u64 libjs_jit_proxy_get_may_report_any_value(u64 target, u64 property_name)`: 1 if the `get` trap of a proxy of the
+/// object value `target` may report any value for the property with the name (a fly string's word, which is the word of
+/// its property key), so that [[Get]] needs no check of it, or 0.
+#[jit_abi]
+pub extern "C" fn libjs_jit_proxy_get_may_report_any_value(target: u64, property_name: u64) -> u64 {
+    // SAFETY: The code that names the property keeps its key alive, and the borrow is not dropped.
+    let property_key = unsafe { &*core::ptr::from_ref(&property_name).cast::<PropertyKey>() };
+    let target = Value::from_bits(target).as_object();
+    u64::from(ProxyObject::get_trap_may_report_any_value(target, property_key))
+}
+
+/// `i64 libjs_jit_check_proxy_get_result(VM*, ExecutionContext* frame, u32 pc, u64 target, u64 result)`: goes on with
+/// the GetById at `pc` of the frame, the running execution context, after JIT code called the `get` trap of a proxy of
+/// the object value `target`, which returned `result`: throws if the target does not allow the trap to report that
+/// value, or puts it in the destination. Returns the slow path control word.
+///
+/// # Safety
+///
+/// JIT code calls this with its VM, its frame and the pc of a GetById.
+#[jit_abi]
+pub unsafe extern "C" fn libjs_jit_check_proxy_get_result(
+    vm: *const Vm,
+    frame: *mut ExecutionContext,
+    pc: u32,
+    target: u64,
+    result: u64,
+) -> i64 {
+    // SAFETY: JIT code passes live pointers.
+    let vm = unsafe { &*vm };
+    let frame = NonNull::new(frame).expect("JIT code passes its frame");
+    assert_eq!(vm.running_execution_context(), Some(frame));
+    let frame = frame_of(frame);
+    let executable = Executable::from_head(frame.executable.get().expect("the frame runs an executable"));
+    assert_eq!(executable.bytecode()[pc as usize], OpCode::GetById as u8);
+    let instruction = instruction_at::<op::GetById>(&executable, pc);
+    // NB: The runtime moved it on if it finished the call of the trap.
+    frame.program_counter.set(pc);
+    let (target, result) = (Value::from_bits(target).as_object(), Value::from_bits(result));
+    let property_key = executable.get_property_key(&instruction.property);
+    if let Err(throw) = ProxyObject::check_get_trap_result(vm, target, property_key, result) {
+        return handle_asm_exception(vm, pc, throw.value()).to_bits();
+    }
+    frame.slots()[instruction.dst.0 as usize].set(result);
+    SlowPathControl::continue_at(pc + op::GetById::LENGTH).to_bits()
 }
 
 /// `i64 libjs_jit_construct_result_error(VM*, ExecutionContext* frame, u32 pc, u64 result)`: throws the error of a
@@ -1266,7 +1444,7 @@ pub unsafe extern "C" fn libjs_jit_construct_result_error(
         None,
         SlowPathControl::continue_at(site.return_pc),
     )
-    .0
+    .to_bits()
 }
 
 /// `i64 libjs_jit_finish_direct_construct(VM*, ExecutionContext* frame, u32 pc, u64 status, u64 value)`: like
@@ -1290,11 +1468,11 @@ pub unsafe extern "C" fn libjs_jit_finish_direct_construct(
     let site = construct_site(frame, pc);
     let control = finish_direct_call_frames(vm, frame, &site, status);
     if !control.continues_in_frame() {
-        return control.0;
+        return control.to_bits();
     }
     let value = Value::from_bits(value);
     let this_argument = value.is_object().then(|| value.as_object());
-    finish_construct(vm, &site, this_argument, this_argument.is_none(), None, control).0
+    finish_construct(vm, &site, this_argument, this_argument.is_none(), None, control).to_bits()
 }
 
 /// What `libjs_jit_prepare_call_environment()` returns, in two registers.
@@ -1305,8 +1483,8 @@ pub struct CallEnvironment {
 }
 
 /// `CallEnvironment libjs_jit_prepare_call_environment(VM*, ECMAScriptFunctionObject*, u64 this_argument)`: the
-/// environment of a call of the function that needs a function environment or the resolution of its this value, and
-/// its this value (empty if it has none), or a null environment to take the generic path.
+/// environment of a call that needs a new function environment, and its this value (empty if it has none), or a
+/// null environment to take the generic path.
 ///
 /// # Safety
 ///
@@ -1338,12 +1516,11 @@ pub unsafe extern "C" fn libjs_jit_prepare_call_environment(
         };
     }
     let environment = function.inline_call_environment(vm, None);
-    let mut this_value = Value::EMPTY;
-    if function.uses_this()
-        && let Some(bound) = function.resolve_and_bind_this(vm, environment, argument)
-    {
-        this_value = bound;
-    }
+    let this_value = if function.uses_this() {
+        function.resolve_and_bind_this(vm, environment, argument)
+    } else {
+        Value::EMPTY
+    };
     if let Some(environment) = environment
         && function.function_environment_needed()
     {
@@ -1395,7 +1572,7 @@ pub extern "C" fn libjs_jit_store_holey_element(object: &Object, index: u32, val
 }
 
 /// `u64 libjs_jit_primitive_to_string(VM*, u64 primitive)`: `String(primitive)`, which is ToString of the primitive,
-/// but the descriptive string of a symbol.
+/// but the descriptive string of a symbol, or the empty value if it would be too long.
 ///
 /// JIT code calls this with its VM and a primitive.
 #[jit_abi]
@@ -1404,24 +1581,110 @@ pub extern "C" fn libjs_jit_primitive_to_string(vm: &Vm, primitive: u64) -> u64 
     assert!(!primitive.is_object());
     // 22.1.1.1 String ( value ), https://tc39.es/ecma262/#sec-string-constructor-string-value
     if primitive.is_symbol() {
-        return Value::from_string(PrimitiveString::create(vm, primitive.as_symbol().descriptive_string())).0;
+        return SymbolPrototype::descriptive_string(vm, primitive.as_symbol())
+            .unwrap_or(Value::EMPTY)
+            .0;
     }
     // NB: ToString of other primitives runs no code and cannot throw.
     Value::from_string(primitive.to_primitive_string(vm).must()).0
 }
 
-/// The address of the runtime's `double (double...)` function that computes `function`, which JIT code calls with
-/// numbers (see `Op::CallFloat64Function`).
-pub fn float64_function_address(function: Float64Function) -> u64 {
-    match function {
-        Float64Function::Exp => jit_function_address!(libjs_jit_math_exp),
-        Float64Function::Log => jit_function_address!(libjs_jit_math_log),
-        Float64Function::Sin => jit_function_address!(libjs_jit_math_sin),
-        Float64Function::Cos => jit_function_address!(libjs_jit_math_cos),
-        Float64Function::Tan => jit_function_address!(libjs_jit_math_tan),
-        Float64Function::Pow => jit_function_address!(libjs_jit_math_pow),
-        Float64Function::Random => jit_function_address!(libjs_jit_math_random),
-    }
+/// Defines `float64_function_address()`, the address of the runtime's function that computes a `Float64Function`,
+/// which JIT code calls with numbers (see `Op::CallFloat64Function`), with a row per function. Every variant has a
+/// row, and each row checks at build time that the function takes and returns what JIT code passes and expects.
+macro_rules! float64_functions {
+    ($($variant:ident $(($getter:ident))? => $function:ident $(($($number:ident),*) = $computed_by:path)?;)*) => {
+        $($(
+            #[jit_abi]
+            extern "C" fn $function($($number: f64),*) -> f64 {
+                $computed_by($($number),*)
+            }
+        )?)*
+
+        pub fn float64_function_address(function: Float64Function) -> u64 {
+            match function {
+                $(Float64Function::$variant $((DateGetter::$getter))? => jit_function_address!($function),)*
+            }
+        }
+
+        $(
+            const _: () = assert!(
+                float64_function_takes(
+                    Float64Function::$variant $((DateGetter::$getter))?,
+                    jit_function_signature!($function),
+                ),
+                concat!(stringify!($function), " does not take or return what JIT code passes and expects"),
+            );
+        )*
+    };
+}
+
+/// Whether a function of the parameter and return types `signature` (see `jit_function_signature!`) takes what JIT
+/// code passes to the function of `function` and returns what it expects: a number for each of its numbers, or the
+/// `Math.random` function for `Random`, and a number back.
+const fn float64_function_takes(function: Float64Function, signature: (&[&str], &str)) -> bool {
+    const NUMBERS: &[&str] = &["f64"; 4];
+    let parameters = match function {
+        Float64Function::Random => &["&Object"],
+        _ => NUMBERS.split_at(function.argument_count()).0,
+    };
+    signature_is(signature, parameters, "f64")
+}
+
+// The function of each `Float64Function`, with what computes its number for those that only pass theirs on: what the
+// builtin computes it with.
+float64_functions! {
+    Exp => libjs_jit_math_exp(number) = math_object::exp_of_number;
+    Log => libjs_jit_math_log(number) = math_object::log_of_number;
+    Sin => libjs_jit_math_sin(number) = math_object::sin_of_number;
+    Cos => libjs_jit_math_cos(number) = math_object::cos_of_number;
+    Tan => libjs_jit_math_tan(number) = math_object::tan_of_number;
+    Pow => libjs_jit_math_pow(base, exponent) = value_conversions::exp_double;
+    Acos => libjs_jit_math_acos(number) = math_object::acos_of_number;
+    Acosh => libjs_jit_math_acosh(number) = math_object::acosh_of_number;
+    Asin => libjs_jit_math_asin(number) = math_object::asin_of_number;
+    Asinh => libjs_jit_math_asinh(number) = math_object::asinh_of_number;
+    Atan => libjs_jit_math_atan(number) = math_object::atan_of_number;
+    Atanh => libjs_jit_math_atanh(number) = math_object::atanh_of_number;
+    Atan2 => libjs_jit_math_atan2(y, x) = math_object::atan2_of_numbers;
+    Hypot2 => libjs_jit_math_hypot2;
+    Hypot3 => libjs_jit_math_hypot3;
+    Hypot4 => libjs_jit_math_hypot4;
+    Cbrt => libjs_jit_math_cbrt(number) = math_object::cbrt_of_number;
+    Cosh => libjs_jit_math_cosh(number) = math_object::cosh_of_number;
+    Expm1 => libjs_jit_math_expm1(number) = math_object::expm1_of_number;
+    Log1p => libjs_jit_math_log1p(number) = math_object::log1p_of_number;
+    Log10 => libjs_jit_math_log10(number) = math_object::log10_of_number;
+    Log2 => libjs_jit_math_log2(number) = math_object::log2_of_number;
+    Sinh => libjs_jit_math_sinh(number) = math_object::sinh_of_number;
+    Tanh => libjs_jit_math_tanh(number) = math_object::tanh_of_number;
+    Random => libjs_jit_math_random;
+    DateNow => libjs_jit_date_now() = system_utc_epoch_milliseconds;
+    TimeClip => libjs_jit_time_clip(time) = date::time_clip;
+    DateGetter(Date) => libjs_jit_date_get_date(time) = date_prototype::get_date_of_time_value;
+    DateGetter(Day) => libjs_jit_date_get_day(time) = date_prototype::get_day_of_time_value;
+    DateGetter(FullYear) => libjs_jit_date_get_full_year(time) = date_prototype::get_full_year_of_time_value;
+    DateGetter(Year) => libjs_jit_date_get_year;
+    DateGetter(Hours) => libjs_jit_date_get_hours(time) = date_prototype::get_hours_of_time_value;
+    DateGetter(Milliseconds) => libjs_jit_date_get_milliseconds(time) = date_prototype::get_milliseconds_of_time_value;
+    DateGetter(Minutes) => libjs_jit_date_get_minutes(time) = date_prototype::get_minutes_of_time_value;
+    DateGetter(Month) => libjs_jit_date_get_month(time) = date_prototype::get_month_of_time_value;
+    DateGetter(Seconds) => libjs_jit_date_get_seconds(time) = date_prototype::get_seconds_of_time_value;
+    DateGetter(TimezoneOffset) => libjs_jit_date_get_timezone_offset(time) = date_prototype::get_timezone_offset_of_time_value;
+    DateGetter(UtcDate) => libjs_jit_date_get_utc_date(time) = date_prototype::get_utc_date_of_time_value;
+    DateGetter(UtcDay) => libjs_jit_date_get_utc_day(time) = date_prototype::get_utc_day_of_time_value;
+    DateGetter(UtcFullYear) => libjs_jit_date_get_utc_full_year(time) = date_prototype::get_utc_full_year_of_time_value;
+    DateGetter(UtcHours) => libjs_jit_date_get_utc_hours(time) = date_prototype::get_utc_hours_of_time_value;
+    DateGetter(UtcMilliseconds) => libjs_jit_date_get_utc_milliseconds(time) = date_prototype::get_utc_milliseconds_of_time_value;
+    DateGetter(UtcMinutes) => libjs_jit_date_get_utc_minutes(time) = date_prototype::get_utc_minutes_of_time_value;
+    DateGetter(UtcMonth) => libjs_jit_date_get_utc_month(time) = date_prototype::get_utc_month_of_time_value;
+    DateGetter(UtcSeconds) => libjs_jit_date_get_utc_seconds(time) = date_prototype::get_utc_seconds_of_time_value;
+}
+
+/// `date.getYear()` of the time value of a Date object, which is NaN for an invalid one.
+#[jit_abi]
+extern "C" fn libjs_jit_date_get_year(time: f64) -> f64 {
+    date_prototype::get_year_of_time_value(time).map_or(f64::NAN, f64::from)
 }
 
 /// JIT code calls this with the Math.random function it calls, where the generator of the function's realm is not
@@ -1433,33 +1696,18 @@ extern "C" fn libjs_jit_math_random(function: &Object) -> f64 {
 }
 
 #[jit_abi]
-extern "C" fn libjs_jit_math_exp(number: f64) -> f64 {
-    math_object::exp_of_number(number)
+extern "C" fn libjs_jit_math_hypot2(a: f64, b: f64) -> f64 {
+    math_object::hypot_of_numbers(&[a, b])
 }
 
 #[jit_abi]
-extern "C" fn libjs_jit_math_log(number: f64) -> f64 {
-    math_object::log_of_number(number)
+extern "C" fn libjs_jit_math_hypot3(a: f64, b: f64, c: f64) -> f64 {
+    math_object::hypot_of_numbers(&[a, b, c])
 }
 
 #[jit_abi]
-extern "C" fn libjs_jit_math_sin(number: f64) -> f64 {
-    math_object::sin_of_number(number)
-}
-
-#[jit_abi]
-extern "C" fn libjs_jit_math_cos(number: f64) -> f64 {
-    math_object::cos_of_number(number)
-}
-
-#[jit_abi]
-extern "C" fn libjs_jit_math_tan(number: f64) -> f64 {
-    math_object::tan_of_number(number)
-}
-
-#[jit_abi]
-extern "C" fn libjs_jit_math_pow(base: f64, exponent: f64) -> f64 {
-    value_conversions::exp_double(base, exponent)
+extern "C" fn libjs_jit_math_hypot4(a: f64, b: f64, c: f64, d: f64) -> f64 {
+    math_object::hypot_of_numbers(&[a, b, c, d])
 }
 
 /// `u64 libjs_jit_to_object(VM*, u64 primitive, u64 function)`: ToObject of a primitive other than undefined and
@@ -1570,11 +1818,26 @@ pub fn get_by_id_from_jit(
         // We already know the base is an object and this access missed the cache.
         // Going through get_by_id() would probe the same entries again.
         let key = executable.get_property_key(&instruction.property);
-        return finish(if object.is_proxy_object() {
-            object.get(vm, key)
-        } else {
-            get_after_property_cache_miss(vm, object, key, values.base, cache, 0)
-        });
+        if object.is_proxy_object() {
+            return finish(object.get(vm, key));
+        }
+        let got = match get_after_property_cache_miss_as::<TakeAccessors>(vm, object, key, values.base, cache, 0, true)
+        {
+            Ok(got) => got,
+            Err(throw) => return Some(handle_asm_exception(vm, pc, throw.value())),
+        };
+        return match got {
+            Got::Value(value) => finish(Ok(value)),
+            Got::CachedAccessor(accessor) => Some(call_found_getter_from_jit(
+                vm,
+                pc,
+                pc + op::GetById::LENGTH,
+                instruction.dst,
+                values.base,
+                accessor,
+                &mut values.dst,
+            )),
+        };
     };
     if value == Value::EMPTY {
         return None;
@@ -1582,25 +1845,91 @@ pub fn get_by_id_from_jit(
     if !value.is_accessor() {
         return finish(Ok(value));
     }
+    Some(call_getter_from_jit(
+        vm,
+        pc,
+        pc + op::GetById::LENGTH,
+        instruction.dst,
+        values.base,
+        value,
+        &mut values.dst,
+    ))
+}
+
+/// Call a getter cached by GetById or GetByValue. Use an inline frame for eligible getters in the current realm.
+pub fn call_getter_from_jit(
+    vm: &Vm,
+    pc: u32,
+    return_pc: u32,
+    dst: Operand,
+    receiver: Value,
+    value: Value,
+    result: &mut Value,
+) -> SlowPathControl {
     let getter = value.as_accessor().getter(vm);
-    let Some(function) = getter
-        .and_then(as_ecmascript_function_object)
-        .filter(|function| function.can_inline_call() && vm.is_in_current_realm(function.as_function_object_gc()))
-    else {
-        // OPTIMIZATION: Other getters, like the native ones of host objects, are called here as well, rather than by
-        //               the full slow path after it has found the same accessor through the same cache again.
-        return finish(call_cached_getter(vm, getter, values.base));
-    };
+    if let Some(getter) = getter
+        && let Some(control) =
+            call_accessor_function_in_inline_frame(vm, pc, return_pc, dst.0.into(), getter, receiver, &[], Some(result))
+    {
+        return control;
+    }
+    *result = asm_try!(vm, pc, call_cached_getter(vm, getter, receiver));
+    SlowPathControl::continue_at(return_pc)
+}
+
+/// Call `setter`, the setter of an accessor that the property lookup cache of a PutById or PutByValue found, with
+/// `value`, the way `call_getter_from_jit()` calls getters.
+pub fn call_setter_from_jit(
+    vm: &Vm,
+    pc: u32,
+    return_pc: u32,
+    receiver: Value,
+    setter: Gc<FunctionObject>,
+    value: Value,
+) -> SlowPathControl {
+    // NB: Nothing reads a setter's result, so it goes where the result of an inlined setter call goes.
+    let dst = Register::ACCUMULATOR.0;
+    if let Some(control) =
+        call_accessor_function_in_inline_frame(vm, pc, return_pc, dst, setter, receiver, &[value], None)
+    {
+        return control;
+    }
+    let this_value = crate::runtime::object::accessor_this_value(&setter, receiver);
+    asm_try!(vm, pc, call_function_object(vm, setter, this_value, &[value]));
+    SlowPathControl::continue_at(return_pc)
+}
+
+/// Call `function`, the getter or the setter of an accessor, with `receiver` and `arguments` in an inline frame, if it
+/// is an ECMAScript function of the current realm that can run in one. Its result goes into the slot `dst` of the
+/// frame of the call site, and into `result` if there is one. Returns nothing, having done nothing, for other
+/// functions.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn call_accessor_function_in_inline_frame(
+    vm: &Vm,
+    pc: u32,
+    return_pc: u32,
+    dst: u32,
+    function: Gc<FunctionObject>,
+    receiver: Value,
+    arguments: &[Value],
+    result: Option<&mut Value>,
+) -> Option<SlowPathControl> {
+    let function = as_ecmascript_function_object(function)
+        .filter(|function| function.can_inline_call() && vm.is_in_current_realm(function.as_function_object_gc()))?;
     let frame = vm.running_execution_context().expect("a frame is running");
     let site = JitCallSite {
         frame,
         pc,
-        return_pc: pc + op::GetById::LENGTH,
-        dst: instruction.dst.0.into(),
+        return_pc,
+        dst,
     };
-    let control = call_ecmascript_function_from_jit(vm, &site, function, values.base, &[]);
-    if control.continues_in_frame() {
-        values.dst = frame_of(frame).slots()[instruction.dst.0 as usize].get();
+    let receiver = crate::runtime::object::accessor_this_value(&function.as_function_object_gc(), receiver);
+    let control = call_ecmascript_function_from_jit(vm, &site, function, receiver, arguments);
+    if let Some(result) = result
+        && control.continues_in_frame()
+    {
+        *result = frame_of(frame).slots()[site.dst as usize].get();
     }
     Some(control)
 }

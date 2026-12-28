@@ -14,19 +14,17 @@
 #include <LibFetch/Loader/ContentBlocker.h>
 #include <LibFetch/Loader/LoaderConfig.h>
 #include <LibWeb/CSS/Enums.h>
-#include <LibWeb/CSS/FontFaceSet.h>
 #include <LibWeb/CSS/Parser/Parser.h>
 #include <LibWeb/CSS/PropertyID.h>
 #include <LibWeb/CSS/RustMediaList.h>
-#include <LibWeb/CSS/StyleComputeFFI.h>
 #include <LibWeb/CSS/StyleComputer.h>
 #include <LibWeb/CSS/StyleEngineInput.h>
 #include <LibWeb/CSS/StyleScope.h>
 #include <LibWeb/CSS/StyleSheetImport.h>
 #include <LibWeb/CSS/StyleSheetState.h>
 #include <LibWeb/ComputedValuesRustFFI.h>
-#include <LibWeb/DOM/AdoptedStyleSheets.h>
 #include <LibWeb/DOM/Document.h>
+#include <LibWeb/DOM/ShadowRoot.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/Layout/NodeArena.h>
 #include <LibWeb/Namespace.h>
@@ -60,7 +58,7 @@ void StyleScope::for_each_css_and_adopted_style_sheet(Function<void(StyleSheetSt
 u16& StyleScope::flags() const
 {
     if (auto* shadow_root = as_if<DOM::ShadowRoot>(*m_node))
-        return shadow_root->m_shadow_root_core.style_scope_flags;
+        return shadow_root_core(*shadow_root).style_scope_flags;
     return as<DOM::Document>(*m_node).m_document_core.style_scope_flags;
 }
 
@@ -79,7 +77,7 @@ void StyleScope::set_flag(u16 flag, bool value) const
 StyleEngineFFI::StyleScopeFields const* StyleScope::fields_if_any() const
 {
     if (auto* shadow_root = as_if<DOM::ShadowRoot>(*m_node))
-        return static_cast<StyleEngineFFI::StyleScopeFields const*>(shadow_root->m_shadow_root_core.style_scope);
+        return static_cast<StyleEngineFFI::StyleScopeFields const*>(shadow_root_core(*shadow_root).style_scope);
     return static_cast<StyleEngineFFI::StyleScopeFields const*>(as<DOM::Document>(*m_node).m_document_core.style_scope);
 }
 
@@ -91,29 +89,14 @@ StyleEngineFFI::StyleScopeFields& StyleScope::fields() const
     return const_cast<StyleEngineFFI::StyleScopeFields&>(*fields);
 }
 
-StyleEngineFFI::StyleRuleCache const* StyleScope::rule_cache() const
-{
-    return StyleEngineFFI::rust_style_scope_rule_cache(m_node.ptr());
-}
-
 void StyleScope::invalidate_style_cache() const
 {
     StyleEngineFFI::rust_style_scope_invalidate_style_cache(m_node.ptr());
 }
 
-void StyleScope::build_rule_cache_if_needed() const
-{
-    StyleEngineFFI::rust_style_scope_build_rule_cache_if_needed(m_node.ptr());
-}
-
 void StyleScope::invalidate_counter_style_cache() const
 {
     StyleEngineFFI::rust_style_scope_invalidate_counter_style_cache(m_node.ptr());
-}
-
-u64 StyleScope::counter_style_environment_identity(Layout::BegunRead const& read) const
-{
-    return StyleEngineFFI::rust_style_scope_counter_style_environment_identity(m_node.ptr(), &read);
 }
 
 bool StyleScope::list_style_type_depends_on_counter_value(StyleValueFFI::StyleValueData const* list_style_type) const
@@ -215,16 +198,16 @@ void StyleScope::build_user_style_sheet_if_needed() const
     Parser::ParsingParams params(document());
     if (!document().is_decoded_svg()) {
         auto const& origin = document().origin();
-        auto top_level_origin = document().relevant_settings_object().top_level_origin.value_or(origin);
+        auto top_level_origin = document().relevant_settings_object().top_level_origin().value_or(origin);
         auto selectors = current_loader_config()->config.site_compatibility->data.selectors_to_hide(top_level_origin, origin);
         for (auto const& selector : selectors) {
             auto text = Utf16String::from_utf8(selector);
-            auto parsed = parse_selector(params, text.utf16_view());
-            if (!parsed.has_value())
+            size_t serialized = 0;
+            if (!StyleEngineFFI::rust_css_serialize_selector_text(text.raw_identity(), &serialized))
                 continue;
             source.append_ascii('\n');
-            auto serialized = serialize_a_group_of_selectors(*parsed);
-            source.append(serialized.utf16_view());
+            auto serialized_selector = Utf16String::adopt_raw(serialized);
+            source.append(serialized_selector.utf16_view());
             source.append_ascii(" { display: none !important; }"sv);
         }
     }
@@ -265,6 +248,14 @@ static StyleSheetState& user_agent_stylesheet(UserAgentStyleSheetKind kind)
     return *sheet;
 }
 
+static bool s_user_agent_rules_were_prepared_before_any_document = false;
+
+static void prepare_user_agent_rules(MediaEnvironmentSnapshot const& environment, Parser::ValueParserFFI::UserAgentIndexThread index_on)
+{
+    auto& sheet = user_agent_stylesheet(UserAgentStyleSheetKind::Default);
+    Parser::ValueParserFFI::rust_user_agent_style_sheet_prepare(sheet.native_sheet().handle(), environment.ffi_environment(nullptr), index_on);
+}
+
 void StyleScope::prepare_user_agent_rules(DOM::Document& document)
 {
     // NB: A document outside an event loop has no task to do this in, and is only there to be looked at by a test.
@@ -272,17 +263,23 @@ void StyleScope::prepare_user_agent_rules(DOM::Document& document)
     if (prepared || !Core::EventLoop::is_running())
         return;
     prepared = true;
-    Platform::EventLoopPlugin::the().deferred_invoke(GC::create_function(document.heap(), GC::captures(GC::Ref { document }), [](auto& document) {
-        auto& sheet = user_agent_stylesheet(UserAgentStyleSheetKind::Default);
-        StyleEngineFFI::rust_sheet_publish_user_agent_sheet(sheet.native_sheet().handle(), document.ptr());
-        MediaEnvironmentSnapshot environment { document };
-        Parser::ValueParserFFI::rust_user_agent_style_sheet_index_ahead(sheet.native_sheet().handle(), environment.ffi_environment(nullptr));
-    }));
+    if (!s_user_agent_rules_were_prepared_before_any_document) {
+        Platform::EventLoopPlugin::the().deferred_invoke(GC::create_function(document.heap(), GC::captures(GC::Ref { document }), [](auto& document) {
+            CSS::prepare_user_agent_rules(MediaEnvironmentSnapshot { document }, Parser::ValueParserFFI::UserAgentIndexThread::OfItsOwn);
+        }));
+    }
 
     // What only the process keeps goes some time after its last use, however idle the process is by then.
     static auto& prune_timer = *new RefPtr<Core::Timer>;
     prune_timer = Core::Timer::create_repeating(AK::Duration::from_seconds(60), [] { Parser::ValueParserFFI::rust_style_prune_kept_data(); });
     prune_timer->start();
+}
+
+void StyleScope::prepare_user_agent_rules_before_any_document()
+{
+    VERIFY(!s_user_agent_rules_were_prepared_before_any_document);
+    s_user_agent_rules_were_prepared_before_any_document = true;
+    CSS::prepare_user_agent_rules(MediaEnvironmentSnapshot::of_a_page_with_scripting(), Parser::ValueParserFFI::UserAgentIndexThread::Calling);
 }
 
 void StyleScope::release_kept_data()
@@ -295,7 +292,7 @@ void StyleScope::release_shaped_texts()
     Parser::ValueParserFFI::rust_style_release_shaped_texts();
 }
 
-void StyleScope::for_each_user_agent_stylesheet(bool include_quirks_mode_stylesheet, bool include_mathml_and_svg_stylesheets, Function<void(CSS::StyleSheetState&, StyleSheetIdentifier const&)> const& callback)
+void StyleScope::for_each_user_agent_stylesheet(bool include_quirks_mode_stylesheet, NamespaceStyleSheets namespace_style_sheets, Function<void(CSS::StyleSheetState&, StyleSheetIdentifier const&)> const& callback)
 {
     auto callback_with_identifier = [&](StyleSheetState& sheet, Utf16String url) {
         StyleSheetIdentifier identifier {
@@ -308,19 +305,18 @@ void StyleScope::for_each_user_agent_stylesheet(bool include_quirks_mode_stylesh
     callback_with_identifier(user_agent_stylesheet(UserAgentStyleSheetKind::Default), "CSS/Default.css"_utf16);
     if (include_quirks_mode_stylesheet)
         callback_with_identifier(user_agent_stylesheet(UserAgentStyleSheetKind::QuirksMode), "CSS/QuirksMode.css"_utf16);
-    // Both sheets declare a default namespace, so every selector in them - the universal one
-    // included - is restricted to the namespace it belongs to. Neither decides anything for a
-    // document with no element in it, and every element of every page was evaluating them.
-    if (include_mathml_and_svg_stylesheets) {
+    // Each sheet declares a default namespace, so even its universal selector only matches
+    // elements in that namespace.
+    if (CSS::has_flag(namespace_style_sheets, NamespaceStyleSheets::MathML))
         callback_with_identifier(user_agent_stylesheet(UserAgentStyleSheetKind::MathML), "MathML/Default.css"_utf16);
+    if (CSS::has_flag(namespace_style_sheets, NamespaceStyleSheets::SVG))
         callback_with_identifier(user_agent_stylesheet(UserAgentStyleSheetKind::SVG), "SVG/Default.css"_utf16);
-    }
 }
 
 void StyleScope::for_each_stylesheet(CascadeOrigin cascade_origin, Function<void(CSS::StyleSheetState&)> const& callback) const
 {
     if (cascade_origin == CascadeOrigin::UserAgent) {
-        for_each_user_agent_stylesheet(document().in_quirks_mode(), document().needs_mathml_and_svg_user_agent_style_sheets(), [&](auto& sheet, auto const&) {
+        for_each_user_agent_stylesheet(document().in_quirks_mode(), document().namespace_style_sheets(), [&](auto& sheet, auto const&) {
             callback(sheet);
         });
     }
@@ -369,25 +365,6 @@ void const* StyleEngineFFI::web_css_layout_node_arena_host(DOM::Node const* docu
         return document.layout_node_arena().host();
     auto* arena = document.layout_node_arena_if_created();
     return arena ? arena->host() : nullptr;
-}
-
-void StyleEngineFFI::web_css_note_counter_style_scope_to_settle(DOM::Node const* shadow_root_node)
-{
-    auto& shadow_root = const_cast<DOM::ShadowRoot&>(as<DOM::ShadowRoot>(*shadow_root_node));
-    shadow_root.document().note_counter_style_scope_to_settle(shadow_root);
-}
-
-void StyleEngineFFI::web_css_lend_document_length_resolution_context(DOM::Node const* document, void* context, void (*call)(void*, void const*))
-{
-    auto length_resolution_context = to_ffi_length_resolution_context(Length::ResolutionContext::for_document(as<DOM::Document>(*document)));
-    call(context, &length_resolution_context);
-}
-
-void StyleEngineFFI::web_css_for_each_shadow_root(DOM::Node const* document, void* context, void (*callback)(void*, DOM::Node const*))
-{
-    as<DOM::Document>(*document).for_each_shadow_root([&](DOM::ShadowRoot& shadow_root) {
-        callback(context, &shadow_root);
-    });
 }
 
 }

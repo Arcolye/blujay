@@ -8,9 +8,12 @@ if (BUILD_TESTING AND NOT WIN32)
         ladybird_python_test(test-iframe-console.py ARGS $<TARGET_FILE:ladybird>)
         ladybird_python_test(test-console-previews.py ARGS $<TARGET_FILE:ladybird>)
         ladybird_python_test(test-console-output-escapes-control-characters.py ARGS $<TARGET_FILE:ladybird>)
+        ladybird_python_test(test-terminal-control-characters.py ARGS $<TARGET_FILE:ladybird>)
+        ladybird_python_test(test-hub-launcher-exit.py ARGS $<TARGET_FILE:Hub>)
         ladybird_python_test(test-message-port-collection.py ARGS $<TARGET_FILE:WebDriver>)
         ladybird_python_test(test-shared-stylesheet-memory.py ARGS $<TARGET_FILE:WebDriver> TIMEOUT 180)
         ladybird_python_test(test-stderr-gone.py ARGS $<TARGET_FILE:ladybird>)
+        ladybird_python_test(test-terminal-status-line.py ARGS $<TARGET_FILE:ladybird>)
         ladybird_python_test(test-user-agent-preset-reaches-child-frames.py ARGS $<TARGET_FILE:ladybird>)
         ladybird_python_test(test-webdriver-browser-crash-recovery.py ARGS $<TARGET_FILE:WebDriver>)
         ladybird_python_test(test-webdriver-canvas-before-compositor.py ARGS $<TARGET_FILE:WebDriver>)
@@ -35,6 +38,9 @@ if (BUILD_TESTING AND NOT WIN32)
     # The browser's UI runs on Qt's offscreen platform here, with no display. The macOS UI takes every window for an
     # AppKit view, which only the Cocoa platform makes.
     if (LINUX)
+        ladybird_python_test(test-webdriver-bookmarks-page.py ARGS $<TARGET_FILE:WebDriver>)
+        ladybird_python_test(test-webdriver-discarded-tab.py ARGS $<TARGET_FILE:WebDriver>)
+        ladybird_python_test(test-webdriver-graphical-picture-in-picture.py ARGS $<TARGET_FILE:WebDriver>)
         ladybird_python_test(test-webdriver-graphical-pointer-actions.py ARGS $<TARGET_FILE:WebDriver>)
     endif()
 
@@ -44,11 +50,16 @@ if (BUILD_TESTING AND NOT WIN32)
     ladybird_python_test(test-webdriver-content-blockers.py ARGS $<TARGET_FILE:WebDriver> TIMEOUT 180)
     ladybird_python_test(test-webdriver-default-browser.py ARGS $<TARGET_FILE:WebDriver>)
     ladybird_python_test(test-webdriver-delete-session.py ARGS $<TARGET_FILE:WebDriver>)
+    ladybird_python_test(test-webdriver-detached-shadow-root.py ARGS $<TARGET_FILE:WebDriver>)
+    ladybird_python_test(test-webdriver-element-attribute.py ARGS $<TARGET_FILE:WebDriver>)
+    ladybird_python_test(test-webdriver-element-commands.py ARGS $<TARGET_FILE:WebDriver>)
+    ladybird_python_test(test-webdriver-element-from-removed-frame.py ARGS $<TARGET_FILE:WebDriver>)
     ladybird_python_test(test-webdriver-element-screenshot.py ARGS $<TARGET_FILE:WebDriver>)
     ladybird_python_test(test-webdriver-element-send-keys-files.py ARGS $<TARGET_FILE:WebDriver>)
     ladybird_python_test(test-webdriver-error-keep-alive.py ARGS $<TARGET_FILE:WebDriver>)
     ladybird_python_test(test-webdriver-force-dark.py ARGS $<TARGET_FILE:WebDriver>)
     ladybird_python_test(test-webdriver-network-error-pages.py ARGS $<TARGET_FILE:WebDriver>)
+    ladybird_python_test(test-webdriver-new-window-from-sandboxed-page.py ARGS $<TARGET_FILE:WebDriver>)
     ladybird_python_test(test-webdriver-permissions-settings.py ARGS $<TARGET_FILE:WebDriver>)
     if (PDFJS_FOUND)
         ladybird_python_test(test-webdriver-pdf-viewer-ignores-the-csp-of-its-pdf.py ARGS $<TARGET_FILE:WebDriver>)
@@ -61,6 +72,7 @@ if (BUILD_TESTING AND NOT WIN32)
     ladybird_python_test(test-webdriver-settings-changes.py ARGS $<TARGET_FILE:WebDriver>)
     ladybird_python_test(test-webdriver-settings-save-failure.py ARGS $<TARGET_FILE:WebDriver>)
     ladybird_python_test(test-webdriver-site-zoom.py ARGS $<TARGET_FILE:WebDriver>)
+    ladybird_python_test(test-webdriver-user-scripts.py ARGS $<TARGET_FILE:WebDriver> TIMEOUT 180)
     ladybird_python_test(test-webdriver-web-ui-pages-share-a-process.py ARGS $<TARGET_FILE:WebDriver>)
 
     ladybird_python_test(test-webdriver-session-history.py
@@ -86,20 +98,15 @@ set(TEST_SOURCES
     TestAudioServerActivity.cpp
     TestAutocompleteMuxer.cpp
     TestAutocompleteRanker.cpp
-    TestBackgroundNetworking.cpp
     TestBlujayDefaults.cpp
     TestBrowserImporter.cpp
     TestCanonicalBrowsingContextGroup.cpp
     TestCookieJar.cpp
-    TestCrashReportDiagnostics.cpp
-    TestDNSSettings.cpp
-    TestDownloadSegmentation.cpp
     TestDownloadStore.cpp
     TestExtension.cpp
     TestExtensionNewTab.cpp
     TestExternalURLHandler.cpp
     TestFaviconStore.cpp
-    TestForceDarkSettings.cpp
     TestHelperProcessEnvironment.cpp
     TestHelperProcessPaths.cpp
     TestHistoryStore.cpp
@@ -113,25 +120,22 @@ set(TEST_SOURCES
     TestNotificationFreedesktopArguments.cpp
     TestNowPlayingInfo.cpp
     TestOmnibox.cpp
-    TestPermissionManager.cpp
     TestPictureInPictureWindow.cpp
     TestPlatformFeatures.cpp
     TestProfile.cpp
     TestRecentLossCounter.cpp
-    TestScrollbarSettings.cpp
     TestServiceWorkerCacheStorage.cpp
     TestServiceWorkerStore.cpp
     TestSessionHistory.cpp
     TestSessionHistoryTraversalQueue.cpp
+    TestSettings.cpp
     TestSiteCompatibilityDataLoading.cpp
     TestSleepInhibitionReason.cpp
-    TestStartupSettings.cpp
     TestStorageAreaRegistry.cpp
     TestStorageJar.cpp
     TestSystemDescription.cpp
     TestTabIndicators.cpp
     TestTabPerformanceStats.cpp
-    TestTabSettings.cpp
     TestWebDriverBiDiNetwork.cpp
     TestWebViewURL.cpp
 )
@@ -145,9 +149,7 @@ if (APPLE OR LINUX)
         TestCrashReport.cpp
         TestCrashReportReview.cpp
         TestCrashReportStore.cpp
-        TestFontService.cpp
         TestOpenLocalFileForRenderer.cpp
-        TestRendererFontService.cpp
     )
 endif()
 
@@ -188,13 +190,17 @@ if (NOT WIN32)
         TestApplicationDestruction.cpp
         TestAutocomplete.cpp
         TestBeforeUnload.cpp
+        TestBlockedResources.cpp
         TestBrowserHistoryTraversal.cpp
+        TestBrowserPageNavigation.cpp
         TestChildFrameReports.cpp
         TestCompositorRelaunchFailure.cpp
         TestCompositorStartup.cpp
         TestCrashOverlay.cpp
         TestCrashReportSubmission.cpp
+        TestExtensionCommands.cpp
         TestExtensionIdentity.cpp
+        TestExternalURLNavigation.cpp
         TestFavicon.cpp
         TestFileDownloader.cpp
         TestFindInPageResults.cpp
@@ -203,25 +209,36 @@ if (NOT WIN32)
         TestFreshTabNavigatesRemoteFrame.cpp
         TestFullPageScreenshot.cpp
         TestGamepadExposure.cpp
+        TestHTTPAuthentication.cpp
+        TestHeadlessTestEnvironment.cpp
+        TestHistoryResourceAccess.cpp
         TestImageDecoderIsolation.cpp
         TestInputMethodState.cpp
         TestInspectDOMTree.cpp
         TestLinkHoverStatus.cpp
         TestLocalFileNavigation.cpp
+        TestMessagesToUnloadedPage.cpp
         TestNavigationDownloads.cpp
         TestNavigationFetch.cpp
         TestNavigationRequestServerClients.cpp
         TestNavigationStop.cpp
         TestPasteShortcuts.cpp
+        TestPermissionPromptCancellation.cpp
         TestPictureInPictureUserActivation.cpp
         TestPictureInPictureWindowControls.cpp
         TestPictureInPictureWindowLifetime.cpp
+        TestRendererAllocatedIds.cpp
         TestRendererAttentionClaims.cpp
         TestRendererClipboardFormats.cpp
         TestRendererCookieAccess.cpp
+        TestRendererExtensionTeardown.cpp
         TestRendererOriginClaims.cpp
+        TestRendererPermissionSnapshots.cpp
+        TestRendererPostedMessages.cpp
         TestRendererResponseBodyClaims.cpp
+        TestRendererTraversals.cpp
         TestRendererViolationReports.cpp
+        TestRendererWebDriverContext.cpp
         TestRequestServerClientSessions.cpp
         TestRequestServerDiskCaches.cpp
         TestRequestServerRelaunchFailure.cpp
@@ -235,6 +252,7 @@ if (NOT WIN32)
         TestViewSource.cpp
         TestWebCompatReport.cpp
         TestWebContentRelaunchFailure.cpp
+        TestWorkerSettings.cpp
     )
     list(APPEND TEST_SOURCES ${HEADLESS_TEST_SOURCES})
 endif()
@@ -258,6 +276,9 @@ endif()
 
 if ((APPLE OR LINUX) AND cpptrace_FOUND AND LADYBIRD_ENABLE_CPPTRACE)
     set_property(SOURCE TestCrashReport.cpp APPEND PROPERTY COMPILE_DEFINITIONS TEST_HAS_CPPTRACE=1)
+    if (CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT LADYBIRD_GENERATE_SYMBOL_FILES)
+        set_property(SOURCE TestCrashReport.cpp APPEND PROPERTY COMPILE_OPTIONS -g1)
+    endif()
 endif()
 
 if (LINUX AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")

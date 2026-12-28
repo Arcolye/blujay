@@ -64,6 +64,15 @@ impl NodeOrString {
             NodeOrStringKind::String => None,
         }
     }
+
+    /// The argument as a node, replacing a string with a new Text node.
+    fn to_node(self, main_thread: &mut MainThread<'_>, document: NodeRef) -> NodeRef {
+        self.node().unwrap_or_else(|| {
+            // SAFETY: The value of a string argument is the raw word of a live string.
+            let data = unsafe { BorrowedString::from_raw(self.value) }.to_utf16_string();
+            create_text(main_thread, document, data)
+        })
+    }
 }
 
 /// The method of the ParentNode or ChildNode mixin that insert_nodes_or_strings() runs.
@@ -87,12 +96,14 @@ pub(super) fn pre_insert_collecting(
     child: Option<NodeRef>,
     list: &mut RootedNodes<'_>,
 ) -> PreInsertValidity {
-    with_nodes_to_insert(node, list, |nodes| pre_insert(main_thread, node, parent, child, nodes))
+    with_nodes_to_insert(main_thread, node, Some(list), |main_thread, nodes| {
+        pre_insert(main_thread, node, parent, child, nodes)
+    })
 }
 
 /// https://dom.spec.whatwg.org/#convert-nodes-into-a-node
 ///
-/// `list` holds the nodes the strings are replaced with, and the nodes of inserting each node into the fragment. Answers
+/// `list` holds the arguments while appending them to a fragment, and the nodes of each insertion. Answers
 /// which DOMException to throw where appending a node to the fragment throws one.
 fn convert_nodes_into_a_node(
     main_thread: &mut MainThread<'_>,
@@ -103,22 +114,16 @@ fn convert_nodes_into_a_node(
     // To convert nodes into a node, given nodes and document, run these steps:
 
     // 1. Replace each string of nodes with a new Text node whose data is the string and node document is document.
-    let start = list.len();
-    for argument in nodes {
-        let node = match argument.node() {
-            Some(node) => node,
-            None => {
-                // SAFETY: The value of a string argument is the raw word of a live string.
-                let data = unsafe { BorrowedString::from_raw(argument.value) }.to_utf16_string();
-                create_text(main_thread, document, data)
-            }
-        };
-        list.push(node);
+    // 2. If nodes’s size is 1, then return nodes[0].
+    // NB: A single NodeRef stays rooted on the stack.
+    if let [argument] = nodes {
+        return Ok(argument.to_node(main_thread, document));
     }
 
-    // 2. If nodes’s size is 1, then return nodes[0].
-    if nodes.len() == 1 {
-        return Ok(list.get(start));
+    let start = list.len();
+    list.reserve(nodes.len());
+    for argument in nodes {
+        list.push(argument.to_node(main_thread, document));
     }
 
     // 3. Let fragment be a new DocumentFragment node whose node document is document.
@@ -412,9 +417,12 @@ fn replace_with(
     // 5. If this’s parent is parent, replace this with node within parent.
     //    NOTE: This could have been inserted into node.
     if this.parent() == Some(parent) {
-        return check(with_nodes_to_insert(node, list, |nodes| {
-            replace(main_thread, this, node, parent, nodes)
-        }));
+        return check(with_nodes_to_insert(
+            main_thread,
+            node,
+            Some(list),
+            |main_thread, nodes| replace(main_thread, this, node, parent, nodes),
+        ));
     }
 
     // 6. Otherwise, pre-insert node into parent before viableNextSibling.
@@ -456,7 +464,6 @@ pub(crate) fn insert_adjacent(
     element: NodeRef,
     where_: &BorrowedString,
     node: NodeRef,
-    list: &mut RootedNodes<'_>,
 ) -> Result<Option<NodeRef>, PreInsertValidity> {
     // To insert adjacent, given an element element, string where, and a node node, run the steps associated with the
     // first ASCII case-insensitive match for where:
@@ -491,24 +498,25 @@ pub(crate) fn insert_adjacent(
         //     Throw a "SyntaxError" DOMException.
         return Err(PreInsertValidity::InvalidAdjacentPosition);
     };
-    check(pre_insert_collecting(main_thread, node, parent, child, list))?;
+    // Only insertAdjacentElement and insertAdjacentText use these steps.
+    debug_assert!(node.is_element() || node.node_type() == NodeType::TEXT_NODE);
+    check(pre_insert(main_thread, node, parent, child, &[node]))?;
     Ok(Some(node))
 }
 
 /// The insertAdjacentText(where, data) method steps on `element`, which answer which DOMException to throw if they
-/// throw one. `list` holds the nodes of inserting.
+/// throw one.
 /// https://dom.spec.whatwg.org/#dom-element-insertadjacenttext
 pub(crate) fn insert_adjacent_text(
     main_thread: &mut MainThread<'_>,
     element: NodeRef,
     where_: &BorrowedString,
     data: BorrowedString,
-    list: &mut RootedNodes<'_>,
 ) -> Result<(), PreInsertValidity> {
     // 1. Let text be a new Text node whose data is data and node document is this’s node document.
     let text = create_text(main_thread, element, data.to_utf16_string());
 
     // 2. Run insert adjacent, given this, where, and text.
     //    NOTE: This method returns nothing because it existed before we had a chance to design it.
-    insert_adjacent(main_thread, element, where_, text, list).map(|_| ())
+    insert_adjacent(main_thread, element, where_, text).map(|_| ())
 }

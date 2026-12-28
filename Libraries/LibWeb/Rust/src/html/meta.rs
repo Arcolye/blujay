@@ -8,9 +8,9 @@
 
 use ak::Utf16StringUnits;
 
+use super::declarative_refresh::shared_declarative_refresh_steps;
 use super::presentational_hints::attribute;
 use super::presentational_hints::attribute_in_no_namespace;
-use super::presentational_hints::equals_ignoring_case;
 use crate::css::style::language_inputs;
 use crate::dom::cssom_view::document_element;
 use crate::dom::element::as_element;
@@ -36,11 +36,11 @@ enum MetadataName {
 
 impl MetadataName {
     fn from_units(name: Utf16StringUnits<'_>) -> Option<Self> {
-        if equals_ignoring_case(name, "theme-color") {
+        if name.eq_ignore_ascii_case("theme-color") {
             Some(Self::ThemeColor)
-        } else if equals_ignoring_case(name, "color-scheme") {
+        } else if name.eq_ignore_ascii_case("color-scheme") {
             Some(Self::ColorScheme)
-        } else if equals_ignoring_case(name, "referrer") {
+        } else if name.eq_ignore_ascii_case("referrer") {
             Some(Self::Referrer)
         } else {
             None
@@ -72,7 +72,7 @@ impl HttpEquivAttributeState {
             ("content-security-policy", Self::ContentSecurityPolicy),
         ]
         .into_iter()
-        .find(|(keyword, _)| equals_ignoring_case(value, keyword))
+        .find(|(keyword, _)| value.eq_ignore_ascii_case(keyword))
         .map(|(_, state)| state)
     }
 }
@@ -200,7 +200,7 @@ pub(crate) fn insertion_steps(main_thread: &mut MainThread<'_>, inserted_node: N
 
             // 3. Run the shared declarative refresh steps with the meta element's node document, input, and the meta
             //    element.
-            hooks::run_shared_declarative_refresh_steps(main_thread, inserted_node, &input);
+            shared_declarative_refresh_steps(inserted_node.document(), input.as_units(), Some(inserted_node));
         }
         HttpEquivAttributeState::SetCookie => {
             // https://html.spec.whatwg.org/multipage/semantics.html#attr-meta-http-equiv-set-cookie

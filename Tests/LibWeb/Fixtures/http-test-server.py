@@ -4,6 +4,8 @@ import argparse
 import base64
 import hashlib
 import http.server
+import importlib.machinery
+import importlib.util
 import ipaddress
 import itertools
 import json
@@ -21,6 +23,7 @@ import urllib.parse
 
 from collections import defaultdict
 from functools import lru_cache
+from types import ModuleType
 from types import SimpleNamespace
 from typing import Any
 from typing import Callable
@@ -39,6 +42,7 @@ Endpoints:
       With "not_modified_headers": {...}, the echo adds those headers to a 304 that it answers a revalidation with.
       With "authorization": "...", a request without exactly that Authorization header gets a 401 with the body
       "denied" and the WWW-Authenticate header "challenge", by default 'Basic realm="test"'.
+      With "wait_for_request_count": <n>, the echo holds its responses until the server has seen n requests at its path.
     - Echo responses accept chunks=<byte-counts> and chunk_unblock_tokens=<tokens> query parameters.
     - Echo responses accept request_body_read_size=<bytes> and request_body_read_delay_ms=<ms> query parameters,
       which read the request's body that many bytes at a time, waiting that long before each read.
@@ -85,6 +89,7 @@ class Echo:
     close_connection: bool
     ignore_range: bool
     wait_for_unblock: Optional[str]
+    wait_for_request_count: int
     not_modified_headers: Dict[str, str]
     authorization: Optional[str]
     challenge: str
@@ -106,6 +111,7 @@ class Echo:
             and self.close_connection == other.close_connection
             and self.ignore_range == other.ignore_range
             and self.wait_for_unblock == other.wait_for_unblock
+            and self.wait_for_request_count == other.wait_for_request_count
             and self.not_modified_headers == other.not_modified_headers
             and self.authorization == other.authorization
             and self.challenge == other.challenge
@@ -125,7 +131,7 @@ MAX_RECORDED_REQUEST_BODY_SIZE = 64 * 1024
 
 # Number of requests seen at each echo path, query excluded, queryable via GET /recorded-request-count<echo-path>.
 recorded_request_counts: Dict[str, int] = {}
-recorded_request_counts_lock = threading.Lock()
+recorded_request_counts_condition = threading.Condition()
 
 # Named events used by tests that need deterministic delayed responses.
 unblock_events: Dict[str, threading.Event] = {}
@@ -172,7 +178,7 @@ def name_of_download_in_progress(filename: str) -> Optional[str]:
     if len(parts) != 3:
         return None
     name, download_id, uuid = parts
-    if not (download_id.isascii() and download_id.isdigit()) or len(uuid) != 36:
+    if not (download_id.isascii() and download_id.isdigit()) or len(uuid) not in (32, 36):
         return None
     return name
 
@@ -189,6 +195,16 @@ def test_web_host_for(hostname):
     if top_level_domain not in ("localhost", "test") or not host.startswith("test-web-"):
         return None
     return f"{host}.{domain}"
+
+
+def load_source(module_name, path):
+    loader = importlib.machinery.SourceFileLoader(module_name, path)
+    spec = importlib.util.spec_from_file_location(module_name, path, loader=loader)
+    assert spec
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module.__name__] = module
+    loader.exec_module(module)
+    return module
 
 
 class WPTContext:
@@ -208,6 +224,14 @@ class WPTContext:
         sys.modules["tools.localpaths"] = localpaths
         sys.modules["localpaths"] = localpaths
         localpaths.repo_root = os.path.abspath(wpt_directory)
+
+        # Handlers load one another with tools.wpt.utils.load_source(), which is all they use of that module.
+        wpt_utils = ModuleType("tools.wpt.utils")
+        cast(Any, wpt_utils).load_source = load_source
+        wpt_package = ModuleType("tools.wpt")
+        cast(Any, wpt_package).utils = wpt_utils
+        sys.modules["tools.wpt"] = wpt_package
+        sys.modules["tools.wpt.utils"] = wpt_utils
 
         from wptserve.config import ConfigBuilder
         from wptserve.handlers import AsIsHandler
@@ -265,7 +289,7 @@ class WPTContext:
                 for labels in itertools.product(subdomains, repeat=length)
             }
 
-        subdomains = make_subdomains_product({"www", "www1", "www2"})
+        subdomains = make_subdomains_product({"www", "www1", "www2", "élève"})
         not_subdomains = make_subdomains_product({"nonexistent"})
         logger = logging.getLogger("test-web-wptserve")
         with self.config_builder_class(
@@ -485,6 +509,29 @@ class TestHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    iframe_connections: Dict[str, int] = {}
+    iframe_connections_lock = threading.Lock()
+
+    def _serve_iframe_connection_count(self):
+        host = self.headers["Host"]
+        with self.iframe_connections_lock:
+            count = self.iframe_connections.get(host, 0) + 1
+            self.iframe_connections[host] = count
+        try:
+            time.sleep(0.25)
+        finally:
+            with self.iframe_connections_lock:
+                self.iframe_connections[host] -= 1
+                if not self.iframe_connections[host]:
+                    del self.iframe_connections[host]
+
+        body = str(count).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
         if self.headers.get("Upgrade", "").lower() == "websocket":
             self._serve_websocket_echo()
@@ -492,7 +539,9 @@ class TestHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
         request_path = self.path.partition("?")[0]
 
-        if request_path.startswith("/unblock/"):
+        if request_path == "/iframe-connection-count":
+            self._serve_iframe_connection_count()
+        elif request_path.startswith("/unblock/"):
             self._serve_unblock()
         elif request_path.startswith("/lock/"):
             self._serve_lock(urllib.parse.unquote(request_path[len("/lock/") :]))
@@ -590,6 +639,7 @@ class TestHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         echo.close_connection = data.get("close_connection", False)
         echo.ignore_range = data.get("ignore_range", False)
         echo.wait_for_unblock = data.get("wait_for_unblock", None)
+        echo.wait_for_request_count = data.get("wait_for_request_count", 0)
         echo.not_modified_headers = data.get("not_modified_headers", {})
         # A request without this Authorization header gets a 401 with the WWW-Authenticate header "challenge" instead.
         echo.authorization = data.get("authorization", None)
@@ -762,8 +812,9 @@ class TestHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         for header, value in self.headers.items():
             headers_for_path.setdefault(header, []).append(value)
         recorded_request_headers[self.path] = headers_for_path
-        with recorded_request_counts_lock:
+        with recorded_request_counts_condition:
             recorded_request_counts[parsed_url.path] = recorded_request_counts.get(parsed_url.path, 0) + 1
+            recorded_request_counts_condition.notify_all()
 
         if parsed_url.path != self.path:
             recorded_request_headers[parsed_url.path] = recorded_request_headers[self.path]
@@ -813,6 +864,12 @@ class TestHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         if echo.wait_for_unblock is not None:
             event = unblock_events.setdefault(echo.wait_for_unblock, threading.Event())
             event.wait()
+
+        with recorded_request_counts_condition:
+            while recorded_request_counts[parsed_url.path] < echo.wait_for_request_count:
+                if self._client_is_gone():
+                    return
+                recorded_request_counts_condition.wait(timeout=1)
 
         response_headers = echo.headers.copy()
 
@@ -1322,7 +1379,8 @@ def _setup_tls_test_servers(http_port, ca_cert_output):
         config[name] = server.socket.getsockname()[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    # Tests reach HTTPS origins on unique *.localhost hosts, which no wildcard can cover, so each host gets a leaf.
+    # Tests reach HTTPS origins on unique *.localhost and *.test hosts, which no wildcard can cover, so each host gets a
+    # leaf.
     @lru_cache(maxsize=128)
     def context_for_host(host):
         leaf = make_wpt_leaf([x509.DNSName(host)])
@@ -1335,7 +1393,7 @@ def _setup_tls_test_servers(http_port, ca_cert_output):
         return context
 
     def use_host_certificate(socket, server_name, _context):
-        if server_name and server_name.endswith(".localhost"):
+        if server_name and server_name.endswith((".localhost", ".test")):
             socket.context = context_for_host(server_name)
 
     assert wpt_ssl_context is not None

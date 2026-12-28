@@ -13,9 +13,10 @@ use libgc_api::Trace;
 use crate::gc::class::{Class, Finalize, GcCell, cast_ref, define_cell};
 use crate::gc::gc_ref_cell::GcRefCell;
 use crate::gc::root::MarkedVec;
-use crate::gc::visitor::Visitor;
+use crate::gc::visitor::{EdgeStores, Visitor};
 use crate::interpreter::vm::Vm;
 use crate::layout::cell::{CellHeader, Gc};
+use crate::layout::member::RecordedCell;
 use crate::layout::object::Object;
 use crate::layout::value::Value;
 use crate::runtime::abstract_operations::call_function_object;
@@ -83,6 +84,10 @@ unsafe impl Trace for PromiseValueList {
         //         which runs once the list is dead.
         unsafe { visitor.visit_owned_values(values) };
     }
+
+    fn edge_stores() -> EdgeStores {
+        GcRefCell::<Vec<Value>>::edge_stores()
+    }
 }
 
 define_cell!(PromiseValueList, Other, finalize: finalize);
@@ -132,9 +137,9 @@ type ResolveElement = fn(&PromiseResolvingElementFunction, &Vm) -> ThrowCompleti
 pub struct PromiseResolvingElementFunction {
     base: NativeFunction,
     index: Cell<usize>,
-    values: Cell<Gc<PromiseValueList>>,
-    capability: Cell<Gc<PromiseCapability>>,
-    remaining_elements: Cell<Gc<RemainingElements>>,
+    values: RecordedCell<Gc<PromiseValueList>>,
+    capability: RecordedCell<Gc<PromiseCapability>>,
+    remaining_elements: RecordedCell<Gc<RemainingElements>>,
     already_called: Cell<bool>,
     #[gc(untraced)]
     resolve_element: ResolveElement,
@@ -169,22 +174,20 @@ impl Deref for PromiseResolvingElementFunction {
 impl PromiseResolvingElementFunction {
     #[allow(clippy::too_many_arguments)]
     fn new(
-        vm: &Vm,
         realm: Gc<Realm>,
         class: &'static Class,
         index: usize,
         values: Gc<PromiseValueList>,
         capability: Gc<PromiseCapability>,
         remaining_elements: Gc<RemainingElements>,
-        prototype: Gc<Object>,
         resolve_element: ResolveElement,
     ) -> PromiseResolvingElementFunction {
         PromiseResolvingElementFunction {
-            base: NativeFunction::new_with_prototype(vm, class, realm, prototype, None),
+            base: NativeFunction::new_with_native_function_shape(class, realm, None),
             index: Cell::new(index),
-            values: Cell::new(values),
-            capability: Cell::new(capability),
-            remaining_elements: Cell::new(remaining_elements),
+            values: RecordedCell::new(values),
+            capability: RecordedCell::new(capability),
+            remaining_elements: RecordedCell::new(remaining_elements),
             already_called: Cell::new(false),
             resolve_element,
         }
@@ -193,7 +196,6 @@ impl PromiseResolvingElementFunction {
     fn initialize(object: &Object, vm: &Vm, realm: Gc<Realm>) {
         (NATIVE_FUNCTION_METHODS.initialize)(object, vm, realm);
 
-        object.unsafe_set_shape(realm.native_function_shape());
         object.initialize_direct(realm.native_function_length_offset(), Value::from_i32(1));
         object.initialize_direct(
             realm.native_function_name_offset(),
@@ -266,13 +268,12 @@ macro_rules! define_promise_resolving_element_function {
                     vm,
                     |_| $type {
                         base: PromiseResolvingElementFunction::new(
-                            vm, realm,
+                            realm,
                             Self::CLASS,
                             index,
                             values,
                             capability,
                             remaining_elements,
-                            realm.function_prototype(),
                             $resolve_element,
                         ),
                     },

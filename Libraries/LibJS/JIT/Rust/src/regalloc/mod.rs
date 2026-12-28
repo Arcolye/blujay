@@ -29,8 +29,9 @@
 //!
 //! Loops (see `loops`) keep their registers for what they use: a loop header
 //! leaves the values that the loop only carries through in their stack slots
-//! where they have them already, and inside a loop, the values it reads again
-//! in its next iteration are evicted after those used only after it.
+//! where they have them already or do not fit in the registers, and inside
+//! a loop, the values it reads again in its next iteration are evicted after
+//! those used only after it.
 //!
 //! Cold blocks (see `Block::is_cold`) come last in linear order and cost the
 //! other blocks nothing: they start with the register state of the block
@@ -40,10 +41,9 @@
 //! There are two classes of registers: general purpose registers hold
 //! every value but `Repr::Float64` ones, which floating point registers hold.
 //! Floating point registers are numbered from `FPR_BASE` on in `Location`s
-//! and masks. Nodes whose slow paths save the general purpose registers
-//! around their calls (see `Clobbers::Floats`) clobber the floating point
-//! ones, so float64 values live across them get stack slots, like values
-//! live across a call.
+//! and masks. Nodes whose out of line code calls the runtime save the
+//! registers of both classes that hold values living across them (see
+//! `Clobbers::Unsaved`), so those values need no stack slots.
 //!
 //! What each node needs (where its inputs and its output are, its temps and
 //! what it clobbers) is declared next to its lowering, in
@@ -59,6 +59,7 @@ pub use moves::resolve_parallel_moves;
 pub use verify::verify;
 
 use crate::CompileFailure;
+use crate::asm::FprSet;
 use crate::asm::Gpr;
 use crate::asm::GprSet;
 use crate::code::Repr;
@@ -88,7 +89,7 @@ pub const FPR_BASE: u8 = 32;
 /// How many registers of both classes there are at most.
 const REGISTER_COUNT: usize = 64;
 
-/// What a value's register must be.
+/// What a value's register must be. Tables have the classes in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegisterClass {
     General,
@@ -285,6 +286,8 @@ pub struct NodeAllocation<'a> {
     /// General purpose registers holding values that live across the node. Excludes the output and
     /// inputs that die here, including values needed only to exit.
     pub live_gprs: GprSet,
+    /// Floating point registers holding values that live across the node, like `live_gprs`.
+    pub live_fprs: FprSet,
     pub temps: &'a [u8],
     /// Where the node puts its value: a register, or a stack slot for phis.
     pub output: Option<Location>,
@@ -306,6 +309,7 @@ struct NodeRow {
     output: Option<Location>,
     spill_slot: Option<u32>,
     live_gprs: GprSet,
+    live_fprs: FprSet,
     temps: [u8; MAX_TEMPS],
     temp_count: u8,
 }
@@ -442,6 +446,7 @@ impl<'w> Allocation<'w> {
             moves_before: &self.moves[row.moves_before.range()],
             inputs: &self.locations[row.inputs.range()],
             live_gprs: row.live_gprs,
+            live_fprs: row.live_fprs,
             temps: &row.temps[..usize::from(row.temp_count)],
             output: row.output,
             spill_slot: row.spill_slot,
@@ -529,7 +534,7 @@ pub fn allocate<'w>(graph: &Graph, registers: &RegisterSet, work: &'w Zone) -> R
     let size = Size::of(graph)?;
     let liveness = ValueLiveness::compute(graph, &size, work)?;
     let coalescing = Coalescing::compute(graph, &liveness, work);
-    let loops = Loops::compute(graph, &liveness, work)?;
+    let loops = Loops::compute(graph, registers, &liveness, work)?;
     let allocator = Allocator {
         graph,
         registers,
@@ -691,13 +696,12 @@ impl<'w> Allocator<'_, 'w> {
         }
     }
 
-    /// Whether the loop with the header `block`, if it is one, leaves `value` in its stack slot: a value that has one
-    /// from its definition on and that the loop only carries through, so that its register is free for the loop.
+    /// Whether the loop with the header `block`, if it is one, leaves `value` in its stack slot (see
+    /// `Loops::leaves_in_stack()`).
     fn loop_leaves_in_stack(&self, block: BlockId, value: NodeId) -> bool {
         self.loops
             .headed_by(block)
-            .is_some_and(|loop_| self.loops.carries_through(loop_, value))
-            && self.liveness.needs_spill(value)
+            .is_some_and(|loop_| self.loops.leaves_in_stack(loop_, value))
     }
 
     /// A merge inherits values live on entry, except those left on the stack throughout a loop.
@@ -736,6 +740,8 @@ impl<'w> Allocator<'_, 'w> {
                 for &(register, value) in self.end_contents[predecessor.index()] {
                     if self.inherits_at_merge(block, value) {
                         self.assign_register(register, value);
+                    } else if self.liveness.is_live_in(block, value) {
+                        self.ensure_home(value);
                     }
                 }
             }
@@ -890,6 +896,18 @@ impl<'w> Allocator<'_, 'w> {
             blocked = blocked.with(register);
             self.allocation.locations[inputs_start + index] = Location::Register(register);
         }
+        // The inputs that are in registers already stay there while the other ones get theirs.
+        for index in 0..constrained_inputs {
+            let input = node.inputs[index];
+            if let Some(register) = self.value_registers[input.index()]
+                && matches!(
+                    constraint_of(self, index),
+                    InputConstraint::Register | InputConstraint::RegisterOrConstant
+                )
+            {
+                blocked = blocked.with(register);
+            }
+        }
         for index in 0..constrained_inputs {
             let input = node.inputs[index];
             let constraint = constraint_of(self, index);
@@ -939,22 +957,24 @@ impl<'w> Allocator<'_, 'w> {
         }
 
         // NB: Two-address instructions (like those of x86) write their output
-        //     over their first input, which then needs no copy where it dies
-        //     here. Nodes that may exit keep their inputs for the exit.
-        let first_input = self.allocation.locations[inputs_start..].first().copied();
-        let first_input_register = match first_input {
-            Some(Location::Register(register))
-                if node.frame_state.is_none()
-                    && constraints.reuses_first_input
-                    && is_allocated_value(self.graph, node.inputs[0])
-                    && self.liveness.dies_at(node_id).contains(&node.inputs[0])
-                    && RegisterClass::of_register(register) == RegisterClass::of(node.repr)
-                    && !temps[..temp_count].contains(&register) =>
-            {
-                Some(register)
-            }
-            _ => None,
+        //     over an input, which then needs no copy where it dies here.
+        //     Nodes that may exit keep their inputs for the exit.
+        let reusable_inputs = if node.frame_state.is_none() {
+            constrained_inputs.min(constraints.in_place.input_count())
+        } else {
+            0
         };
+        let reused_register = (0..reusable_inputs).find_map(|index| {
+            let input = node.inputs[index];
+            let Location::Register(register) = self.allocation.locations[inputs_start + index] else {
+                return None;
+            };
+            let is_reusable = is_allocated_value(self.graph, input)
+                && self.liveness.dies_at(node_id).contains(&input)
+                && RegisterClass::of_register(register) == RegisterClass::of(node.repr)
+                && !temps[..temp_count].contains(&register);
+            is_reusable.then_some(register)
+        });
 
         // Pick the output register before recording where exits find their
         // values: a node may exit after writing its output (a check of a value
@@ -962,7 +982,7 @@ impl<'w> Allocator<'_, 'w> {
         let pick_output = |allocator: &mut Self| match constraints.output {
             OutputConstraint::None => None,
             OutputConstraint::Register => Some(
-                first_input_register
+                reused_register
                     .unwrap_or_else(|| allocator.pick_register(node_id, blocked, RegisterClass::of(node.repr))),
             ),
             OutputConstraint::Return => {
@@ -974,8 +994,7 @@ impl<'w> Allocator<'_, 'w> {
         };
         let clobbered = match constraints.clobbers {
             Clobbers::CallerSaved => self.registers.caller_saved(),
-            Clobbers::Floats => self.registers.allocatable(RegisterClass::Float),
-            Clobbers::Nothing => RegisterMask::default(),
+            Clobbers::Unsaved | Clobbers::Nothing => RegisterMask::default(),
         };
         for register in RegisterMask(clobbered.0 & self.occupied.0).iter() {
             let value = self.contents[register as usize].expect("occupied register");
@@ -1010,6 +1029,7 @@ impl<'w> Allocator<'_, 'w> {
         // The output belongs to the code after the node. A helper returning it must not overwrite
         // it by restoring the old contents of its register.
         self.allocation.nodes[node_id.index()].live_gprs = GprSet(self.occupied.0 as u32);
+        self.allocation.nodes[node_id.index()].live_fprs = FprSet((self.occupied.0 >> FPR_BASE) as u32);
         if let Some(register) = output {
             self.assign_register(register, node_id);
             if self.liveness.needs_spill(node_id) {

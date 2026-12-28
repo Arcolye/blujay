@@ -31,7 +31,6 @@ use super::{DocumentHost, RenderState};
 use crate::animations::snapshot::ScrollProgress;
 use crate::animations::timeline::ScrollTimelineSnapshot;
 use crate::css::css_pixels::{CssPixelPoint, CssPixelRect, CssPixels};
-use crate::css::ffi_support::OwnedArc;
 use crate::css::style::animations::AnimationTimelineSamples;
 use crate::css::style::engine_sample::{DependentRestyle, NeedsHost, TickShownRecords};
 use crate::css::style::tree::StyleNodeID;
@@ -41,12 +40,14 @@ use crate::layout::tree_update_marks::{FfiLayoutTreeUpdateMark, layout_tree_upda
 use crate::layout::{ClockRound, ClockRoundDeclined, HostStyle, LayoutNodeArena};
 use crate::paint_stage::Presenting;
 use crate::painting::paint_passes::{ClockTickVisualContexts, VisualContextsNeedHost, prepare_for_clock_tick};
-use crate::painting::paintable_geometry::absolute_border_box_rect;
+use crate::painting::paintable_geometry::page_border_box_rect;
 use crate::painting::presentation::Presentation;
 use crate::painting::published_frame::{HeldFrame, PublishedFrame};
 use crate::painting::record::change_ticks::RowPaintChange;
 use crate::painting::record::inputs::UnframedRecordingInputs;
-use crate::painting::record::publish::{published_vector_image_records, renders_vector_images, take_in_recording};
+use crate::painting::record::publish::{
+    VectorImagesAtNewSizes, renders_vector_images, take_in_recording, vector_image_records_beside_host,
+};
 use crate::painting::record::recorder_state::RecorderState;
 use crate::painting::record::{RecordingInputs, RecordingOutput};
 use crate::painting::recording_slot::{
@@ -66,7 +67,9 @@ mod render_clock;
 mod selection;
 pub(crate) use hover::PendingPointer;
 pub(crate) use lane::LaneDelivery;
-pub(super) use lane::{LaneSlot, note_host_write, retire_slot, seal_plan, take_lane_report, take_lanes_in};
+pub(super) use lane::{
+    LaneSlot, note_host_write, retire_lanes, retire_slot, seal_plan, take_lane_report, take_lanes_in,
+};
 
 /// What the ticks of a lane sample, sealed at the end of the lane's frame's rendering update.
 pub(crate) struct ClockPlan {
@@ -790,10 +793,11 @@ impl ClockTicks {
         self.pointer_state().waits()
     }
 
-    /// Where the compositor said the pointer went last, and whether that move waits for a tick to hover it, as one.
-    pub(super) fn newest_pointer_and_waits(&self) -> (Option<PendingPointer>, bool) {
-        let pointer = self.pointer_state();
-        (pointer.last(), pointer.waits())
+    /// Takes the pending move, so neither a later tick nor an update replays it. The last position stays, for content
+    /// that moves under the pointer.
+    pub(super) fn take_pointer_for_host(&self) -> (Option<PendingPointer>, bool) {
+        let mut pointer = self.pointer_state();
+        (pointer.last(), pointer.take().is_some())
     }
 
     /// Notes that the host handled the mouse event with the input event id `input_event_id`: no tick hovers an older
@@ -1700,7 +1704,7 @@ impl Lane {
                 .filter_map(|element| {
                     let row = arena.bound_row(element);
                     rows.paintable_row_is_populated(row)
-                        .then(|| (element, absolute_border_box_rect(&rows, row)))
+                        .then(|| (element, page_border_box_rect(&rows, row).on_page()))
                 }),
         );
         self.presented_scroll_offsets.clear();
@@ -1880,8 +1884,8 @@ fn freeze_tick_frame(
 
 impl ClockRecorder {
     /// Records `frame`, which a tick sampled, and presents it with the visual contexts the tick prepared for it, on the
-    /// Paint thread. Only the host renders an SVG image: the frame draws those the recording published last drew, as the
-    /// host rendered them for it, and leaves the frame to the host where it draws another.
+    /// Paint thread. A frame that draws an SVG image at a new size is left to the host: the next tick waits for this
+    /// recording and holds the render owner's slot meanwhile, which is too long to lay out an image in.
     fn record(mut self, frame: SampledFrame<RecordedFrame>, presenting: &mut Presenting) -> Self {
         debug_assert!(self.recorder.published_recording_count.is_of_a_fork());
         self.held_frame = None;
@@ -1897,13 +1901,15 @@ impl ClockRecorder {
         }) = frame;
         let (pending, _) = record_frame(frozen.frame, &mut self.recorder, viewport, false, inputs);
         let rendered_vector_images = match renders_vector_images(&pending) {
-            true => match published_vector_image_records(&pending, &self.recorder) {
-                Some(vector_images) => Some(vector_images),
-                None => {
-                    self.leave_frame_to_host();
-                    return self;
+            true => {
+                match vector_image_records_beside_host(&pending, &self.recorder, VectorImagesAtNewSizes::LeaveToHost) {
+                    Some(vector_images) => Some(vector_images),
+                    None => {
+                        self.leave_frame_to_host();
+                        return self;
+                    }
                 }
-            },
+            }
             false => None,
         };
         if let Some(visual_contexts) = visual_contexts {
@@ -1930,7 +1936,7 @@ impl ClockRecorder {
     /// Records the lane's held frame again with its scroll containers where `scrolled` says the compositor scrolled them
     /// to, by the identity of their nodes, and presents it, on the Paint thread. The recording places its window there
     /// and copies what the lane's last recording holds of it. Nothing is presented where the host published since, or
-    /// where the frame draws an SVG image the host did not render for the lane's last recording.
+    /// where the frame draws an SVG image at a new size.
     fn record_where_scrolled(
         mut self,
         scrolled: SampledFrame<Vec<(i64, CssPixelPoint)>>,
@@ -1947,7 +1953,9 @@ impl ClockRecorder {
         let frame = held.frame_where_scrolled(&scrolled);
         let (pending, _) = record_frame(frame, &mut self.recorder, viewport, false, inputs);
         let output = if renders_vector_images(&pending) {
-            let Some(vector_images) = published_vector_image_records(&pending, &self.recorder) else {
+            let Some(vector_images) =
+                vector_image_records_beside_host(&pending, &self.recorder, VectorImagesAtNewSizes::LeaveToHost)
+            else {
                 return self;
             };
             present_with_vector_images(
@@ -1974,19 +1982,6 @@ impl ClockRecorder {
         self.structural_epoch_on_screen = None;
         self.presented = TickPresented::LeftToHost;
     }
-}
-
-/// Gives up the reference `ticks` holds.
-#[unsafe(no_mangle)]
-pub extern "C" fn clock_ticks_release(ticks: OwnedArc<ClockTicks>) {
-    drop(ticks);
-}
-
-/// A reference to the ticks the render clock hands the lanes of `host`'s document, which the caller releases with
-/// `clock_ticks_release`.
-#[unsafe(no_mangle)]
-pub extern "C" fn document_host_clock_ticks(host: &DocumentHost) -> *const ClockTicks {
-    Arc::into_raw(Arc::clone(host.clock_ticks()))
 }
 
 /// Drops the plan of the lane of the frame `host`'s document presented last, for the rendering update with the serial
@@ -2034,6 +2029,12 @@ pub extern "C" fn document_host_forget_pointer_for_testing(host: &DocumentHost) 
 #[unsafe(no_mangle)]
 pub extern "C" fn document_host_take_in_what_clock_lanes_did(host: &DocumentHost, outer_input_event: u64) -> bool {
     host.take_in_what_clock_lanes_did(outer_input_event)
+}
+
+/// Lets go of the frames `host`'s document presented and published, as it is destroyed.
+#[unsafe(no_mangle)]
+pub extern "C" fn document_host_release_frames_of_destroyed_document(host: &DocumentHost) {
+    host.release_frames_of_destroyed_document();
 }
 
 /// Whether the lanes of `host`'s document may hover or run transitions beside the tasks: the last plan the host sealed for
@@ -2092,23 +2093,6 @@ pub extern "C" fn document_host_take_hover_events_owed(
     true
 }
 
-/// Answers whether a tick of the lanes of `host`'s document took the pointer move of the mouse event with the input event
-/// id `input_event_id`, as the rendering update handling it took the lanes in, and writes the style node id of the
-/// element the lane hovered there to `target`, or 0 for none: that is the element the screen shows the hover on, which
-/// the host's events hover in place of the one its own layout has under the pointer.
-#[unsafe(no_mangle)]
-pub extern "C" fn document_host_lane_hover_target_for(
-    host: &DocumentHost,
-    input_event_id: u64,
-    target: &mut u32,
-) -> bool {
-    let Some(hovered) = host.lane_hover_target_for(input_event_id) else {
-        return false;
-    };
-    *target = hovered.map_or(0, StyleNodeID::raw);
-    true
-}
-
 /// What the lane of the frame `host`'s document presented last does, once the lane of a frame presented by then has
 /// come together. For a test.
 pub(crate) fn clock_lane_state_for_testing(host: &DocumentHost) -> FfiClockLaneState {
@@ -2163,9 +2147,8 @@ pub(crate) fn presented_color_for_testing(host: &DocumentHost, element: StyleNod
 /// Whether the mouse event with the input event id `input_event_id` is older than the newest pointer move `host`'s
 /// document knows of, and notes the id of one that is not, which the host handles: an older event moves neither the
 /// hover nor the pointer.
-#[unsafe(no_mangle)]
-pub extern "C" fn document_host_mouse_event_is_outdated(host: &DocumentHost, input_event_id: u64) -> bool {
-    let outdated = host.mouse_event_is_outdated(input_event_id);
+pub(crate) fn mouse_event_is_outdated(host: &DocumentHost, input_event_id: u64, is_wheel_event: bool) -> bool {
+    let outdated = host.mouse_event_is_outdated(input_event_id, is_wheel_event);
     if outdated && hover::logs_hover() {
         ak::warnln!(
             "{} hover lane: mouse event {input_event_id} is older than the newest pointer move",
@@ -2173,6 +2156,16 @@ pub extern "C" fn document_host_mouse_event_is_outdated(host: &DocumentHost, inp
         );
     }
     outdated
+}
+
+/// See [`mouse_event_is_outdated`], for C++.
+#[unsafe(no_mangle)]
+pub extern "C" fn document_host_mouse_event_is_outdated(
+    host: &DocumentHost,
+    input_event_id: u64,
+    is_wheel_event: bool,
+) -> bool {
+    mouse_event_is_outdated(host, input_event_id, is_wheel_event)
 }
 
 /// The properties compositor animations drove on the box of `element` in the last frame a tick of a lane of `host`'s
@@ -2217,4 +2210,24 @@ pub(crate) fn presented_scroll_offset_for_testing(host: &DocumentHost, element: 
 pub(crate) fn presented_border_box_for_testing(host: &DocumentHost, element: StyleNodeID) -> Option<CssPixelRect> {
     super::wait_for_render_side();
     host.clock_ticks().presented_border_box(element)
+}
+
+#[test]
+fn a_leave_the_host_took_before_a_tick_is_not_owed_again() {
+    let host = super::TestHost::new();
+    let host = host.host();
+    host.clock_ticks().pointer_state().moved(
+        PendingPointer {
+            position: None,
+            buttons: 0,
+            scrolled_since_frame: false,
+            input_event_id: 1,
+        },
+        true,
+    );
+
+    host.take_clock_lanes_in(1, 1);
+    assert!(host.take_hover_events_owed().unwrap().pointer.is_none());
+    host.take_clock_lanes_in(2, 1);
+    assert!(host.take_hover_events_owed().is_none());
 }

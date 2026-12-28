@@ -14,16 +14,25 @@
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
 use core::ptr::NonNull;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ak::Utf16String;
 use encoding_rs::{Encoding, UTF_8};
-use libhttp_rust::http::{is_header_name, is_header_value, normalize_header_value};
+use libfetch_rust::infrastructure::http::request::{CredentialsMode, InitiatorType, Mode};
+use libhttp_rust::header::Header;
+use libhttp_rust::header_list::HeaderList;
+use libhttp_rust::header_list::{ExtractedLength, HeaderListView};
+use libhttp_rust::http::{
+    is_forbidden_method, is_header_name, is_header_value, is_method, normalize_header_value, normalize_method,
+};
 use libjs_rust::api::{
     ArrayBuffer, ArrayBufferShared, EmbedderCell, EmbedderClass, EmbedderValue, Gc, GcRefCell, JSONObject, Object,
     PrimitiveString, Realm, Trace, Utf16View, Value, Visitor, Vm,
 };
-use liburl_rust::{RustUrl, Url};
+use liburl_rust::Url;
+use liburl_rust::url::ExcludeFragment;
+use libwebcommon_rust::fetch::mime::extract_mime_type;
 use libwebcommon_rust::mime_sniff::mime_type::MimeType;
 
 use super::form_data::FormData;
@@ -38,55 +47,32 @@ use crate::bindings::environment_settings_object::{
 use crate::bindings::event_target::{CppEventTarget, EventListenerListChanged, GetTheParent};
 use crate::bindings::global_object::window_from_global_object;
 use crate::bindings::interface::{
-    Inherits, Ref, Wrappable, allocate, cell_into_abi, realm_is_window, with_temporary_execution_context, wrap,
+    Ref, Wrappable, allocate, cell_into_abi, inherits, realm_is_window, with_temporary_execution_context, wrap,
 };
 use crate::bindings::promise::{TaskSource, queue_a_global_task};
-use crate::bindings::realm_data::{WrapperWorld, wrapper_world_of};
+use crate::bindings::realm_data::wrapper_world_of;
 use crate::bindings::world::{self, BrandedCallContext, StoredValue, ToWorldValue};
+use crate::bindings::wrapper_world::WrapperWorld;
 use crate::bindings::{Exception, MustNotThrow as _, WebIdlResult};
 use crate::css::css_rule::wrap_cpp_cell;
 use crate::dom::event::Event;
 use crate::dom::event::EventInit;
-use crate::domurl::url_input;
 use crate::domurl::url_search_params::URLSearchParams;
 use crate::fetch::body::{ProcessBodyIncrementally, incrementally_read};
 use crate::fetch::body_init::{XMLHttpRequestBodyInit, new_stream_with_byte_reading_support, safely_extract_body};
-use crate::fetch::headers::is_forbidden_request_header;
+use crate::fetch::fetch_method::give_request_origin_of_wrapper_world;
 use crate::fetch::infrastructure::fetch_controller::CppFetchController;
 use crate::fetch::infrastructure::http::bodies::CppBody;
-use crate::fetch::infrastructure::http::requests::CppRequest;
-use crate::fetch::infrastructure::http::response_view::CppResponseView;
+use crate::fetch::infrastructure::http::requests::{CppRequest, InfrastructureRequest, materialize};
+use crate::fetch::infrastructure::http::response_view::{CppResponseView, ResponseFields};
 use crate::file_api::blob::{AnyBlob, Blob};
+use crate::html::fetch_client::FetchClient;
 use crate::platform::timer::CppTimer;
-
-#[repr(C)]
-struct RequestAbi<'a> {
-    method: ak::Span<'a, u8>,
-    url: *const RustUrl,
-    header_names: *const ak::Span<'a, u8>,
-    header_values: *const ak::Span<'a, u8>,
-    header_count: usize,
-    body: *mut c_void,
-    use_cors_preflight: bool,
-    include_credentials: bool,
-    use_url_credentials: bool,
-}
+use libhttp_rust::header::is_forbidden_request_header;
 
 unsafe extern "C" {
-    fn web_xhr_is_method(method: ak::Span<'_, u8>) -> bool;
-    fn web_xhr_is_forbidden_method(method: ak::Span<'_, u8>) -> bool;
-    fn web_xhr_normalize_method(
-        method: ak::Span<'_, u8>,
-        bytes: *mut c_void,
-        on_bytes: unsafe extern "C" fn(*mut c_void, ak::Span<'_, u8>),
-    );
     fn web_xhr_document_is_html_document(document: *mut c_void) -> bool;
     fn web_xhr_document_as_body(stream: *mut c_void, document: *mut c_void) -> *mut c_void;
-    fn web_xhr_create_request(
-        settings_object: *mut c_void,
-        host_defined: *mut c_void,
-        request: *const RequestAbi<'_>,
-    ) -> *mut c_void;
     fn web_xhr_fetch(
         settings_object: *mut c_void,
         request: *mut c_void,
@@ -104,11 +90,6 @@ unsafe extern "C" {
         final_encoding: ak::Span<'_, u8>,
         has_final_encoding: bool,
     ) -> *mut c_void;
-}
-
-unsafe extern "C" fn on_bytes(bytes: *mut c_void, lent: ak::Span<'_, u8>) {
-    // SAFETY: bytes is the vector of the caller, and LibWeb lends the bytes for the call.
-    unsafe { *bytes.cast::<Vec<u8>>() = lent.as_slice().to_vec() };
 }
 
 // https://xhr.spec.whatwg.org/#xmlhttprequestresponsetype
@@ -141,16 +122,18 @@ enum State {
     Done = 4,
 }
 
+/// NB: A response that the fetch handed over keeps its fields next to it, which are read once when it is handed over,
+///     since they do not change after that.
 #[derive(Clone)]
 enum Response {
     NetworkError { message: &'static str, aborted: bool },
-    Fetched(CppResponseView),
+    Fetched(CppResponseView, Rc<ResponseFields>),
 }
 
 // SAFETY: A response that the fetch handed over is the only cell this reaches.
 unsafe impl Trace for Response {
     fn trace<'c>(&'c self, visitor: &mut Visitor<'c>) {
-        if let Self::Fetched(response) = self {
+        if let Self::Fetched(response, _) = self {
             response.trace(visitor);
         }
     }
@@ -171,37 +154,52 @@ impl Response {
         }
     }
 
-    fn fetched(&self) -> Option<&CppResponseView> {
+    fn fetched_response(response: CppResponseView) -> Self {
+        let record = Rc::new(response.describe_without_body());
+        Self::Fetched(response, record)
+    }
+
+    fn fetched_view(&self) -> Option<&CppResponseView> {
         match self {
             Self::NetworkError { .. } => None,
-            Self::Fetched(response) => Some(response),
+            Self::Fetched(response, _) => Some(response),
+        }
+    }
+
+    fn fetched(&self) -> Option<&ResponseFields> {
+        match self {
+            Self::NetworkError { .. } => None,
+            Self::Fetched(_, record) => Some(record),
         }
     }
 
     fn is_network_error(&self) -> bool {
-        self.fetched().is_none_or(CppResponseView::is_network_error)
+        self.fetched().is_none_or(ResponseFields::is_network_error)
     }
 
     fn aborted(&self) -> bool {
         match self {
             Self::NetworkError { aborted, .. } => *aborted,
-            Self::Fetched(response) => response.aborted(),
+            Self::Fetched(_, record) => record.aborted,
         }
     }
 
     fn has_body(&self) -> bool {
-        self.fetched().is_some_and(CppResponseView::has_body)
+        self.fetched_view().is_some_and(|response| response.body().is_some())
     }
 
     fn network_error_message(&self) -> Option<Utf16String> {
         match self {
             Self::NetworkError { message, .. } => Some(Utf16String::from_ascii(message.as_bytes())),
-            Self::Fetched(response) => response.network_error_message(),
+            Self::Fetched(_, record) => record.network_error_message.as_deref().map(Utf16String::from_utf8),
         }
     }
 
     fn extract_length(&self) -> Option<u64> {
-        self.fetched().and_then(CppResponseView::extract_length)
+        match self.fetched()?.header_list.borrow().extract_length() {
+            ExtractedLength::Length(length) => Some(length),
+            ExtractedLength::Null | ExtractedLength::Failure => None,
+        }
     }
 
     /// The length progress events report: the extracted length, or 0 (unknown) for a body with a content coding.
@@ -218,8 +216,28 @@ impl Response {
         self.extract_length().unwrap_or(0)
     }
 
+    /// Whether the body has a content coding, i.e. Content-Encoding names a coding other than identity. That's read from
+    /// the unfiltered headers, which still hold Content-Encoding when a CORS filter leaves it out.
     fn has_content_coding(&self) -> bool {
-        self.fetched().is_some_and(CppResponseView::has_content_coding)
+        let Some(response) = self.fetched() else {
+            return false;
+        };
+        let Some(codings) = response.unsafe_response().header_list.borrow().get(b"Content-Encoding") else {
+            return false;
+        };
+        let is_whitespace = |byte: &u8| b" \n\t\x0B\x0C\r".contains(byte);
+        codings.split(|byte| *byte == b',').any(|coding| {
+            let start = coding
+                .iter()
+                .position(|byte| !is_whitespace(byte))
+                .unwrap_or(coding.len());
+            let end = coding
+                .iter()
+                .rposition(|byte| !is_whitespace(byte))
+                .map_or(start, |index| index + 1);
+            let coding = &coding[start..end];
+            !coding.is_empty() && !coding.eq_ignore_ascii_case(b"identity")
+        })
     }
 }
 
@@ -243,7 +261,6 @@ unsafe impl Trace for ResponseObject {
 
 #[derive(Trace)]
 struct CachedResponseObject {
-    #[gc(untraced)]
     wrapper_world: WrapperWorld,
     /// NB: The object is of the wrapper world, which only reads it back as it is, with StoredValue::raw().
     object: StoredValue,
@@ -311,6 +328,7 @@ pub(crate) enum NullOrFailureOrBytes<'a> {
 
 // https://xhr.spec.whatwg.org/#xmlhttprequest
 #[derive(Trace)]
+#[repr(C)]
 pub(crate) struct XMLHttpRequest {
     target: XMLHttpRequestEventTarget,
     realm: Gc<Realm>,
@@ -332,17 +350,23 @@ pub(crate) struct XMLHttpRequest {
     #[gc(untraced)]
     send: Cell<bool>,
 
-    // https://xhr.spec.whatwg.org/#timeout
-    // timeout
-    //     An unsigned integer, initially 0.
-    #[gc(untraced)]
-    timeout: Cell<u32>,
-
     // https://xhr.spec.whatwg.org/#cross-origin-credentials
     // cross-origin credentials
     //     A boolean, initially false.
     #[gc(untraced)]
     cross_origin_credentials: Cell<bool>,
+
+    // https://xhr.spec.whatwg.org/#response-type
+    // response type
+    //     One of the empty string, "arraybuffer", "blob", "document", "json", and "text"; initially the empty string.
+    #[gc(untraced)]
+    response_type: Cell<XMLHttpRequestResponseType>,
+
+    // https://xhr.spec.whatwg.org/#timeout
+    // timeout
+    //     An unsigned integer, initially 0.
+    #[gc(untraced)]
+    timeout: Cell<u32>,
 
     // https://xhr.spec.whatwg.org/#request-method
     // request method
@@ -402,12 +426,6 @@ pub(crate) struct XMLHttpRequest {
     #[gc(untraced)]
     received_bytes: RefCell<Vec<u8>>,
 
-    // https://xhr.spec.whatwg.org/#response-type
-    // response type
-    //     One of the empty string, "arraybuffer", "blob", "document", "json", and "text"; initially the empty string.
-    #[gc(untraced)]
-    response_type: Cell<XMLHttpRequestResponseType>,
-
     // https://xhr.spec.whatwg.org/#response-object
     // response object
     //     An object, failure, or null, initially null.
@@ -447,11 +465,7 @@ pub(crate) struct XMLHttpRequest {
     timeout_timer: GcRefCell<Option<CppTimer>>,
 }
 
-impl Inherits<XMLHttpRequestEventTarget> for XMLHttpRequest {
-    fn parent(&self) -> &XMLHttpRequestEventTarget {
-        &self.target
-    }
-}
+inherits!(XMLHttpRequest, XMLHttpRequestEventTarget, target);
 
 impl Wrappable for XMLHttpRequest {
     fn relevant_realm(&self) -> Option<Gc<Realm>> {
@@ -974,12 +988,8 @@ impl XMLHttpRequest {
             && self.final_mime_type().essence().is_xml()
         {
             // then use the rules set forth in the XML specifications to determine the encoding. Let charset be the determined encoding. [XML] [XML-NAMES]
-            // NB: The encoding declaration names the encoding, which this finds the way the HTML Standard does when
-            //     sniffing an encoding. Without one, charset stays null and is set to UTF-8 below, as the XML
-            //     specification requires.
-            if let Some(xml_encoding) = libweb_rust::encoding_detection::get_an_xml_encoding(&received_bytes) {
-                charset = Encoding::for_label(xml_encoding.as_bytes());
-            }
+            let xml_encoding = libweb_rust::dom::document_loading::determine_xml_encoding(&received_bytes, None);
+            charset = Encoding::for_label(xml_encoding.as_bytes());
         }
 
         // 4. If charset is null, then set charset to UTF-8.
@@ -998,7 +1008,7 @@ impl XMLHttpRequest {
             return;
         }
         let response = response
-            .fetched()
+            .fetched_view()
             .expect("a response with a body is one that the fetch handed over");
 
         // 2. Let finalMIME be the result of get a final MIME type for xhr.
@@ -1017,9 +1027,13 @@ impl XMLHttpRequest {
 
         // NB: LibWeb creates and parses the document in steps 5 to 11.
         let final_mime = Utf16String::from_utf8(&final_mime.serialize());
-        let final_encoding = self.final_encoding();
-        let final_encoding_name = final_encoding.map_or("", Encoding::name);
         let received_bytes = self.received_bytes.borrow().clone();
+        let mut final_encoding = self.final_encoding().map(Encoding::name);
+        if final_mime_is_html {
+            // INTEROP: The document's encoding follows the BOM even when the response specifies a charset.
+            final_encoding = libweb_rust::encoding_detection::run_bom_sniff(&received_bytes).or(final_encoding);
+        }
+        let final_encoding_name = final_encoding.unwrap_or_default();
         // SAFETY: The settings object and the response are live, and the bytes, the MIME type and the encoding are lent
         //         for the call. LibWeb returns null or a live Document.
         let document = unsafe {
@@ -1060,7 +1074,7 @@ impl XMLHttpRequest {
             .response
             .borrow()
             .fetched()
-            .and_then(CppResponseView::extract_mime_type);
+            .and_then(|record| extract_mime_type(&*record.header_list.borrow()));
 
         // 2. If mimeType is failure, then set mimeType to text/xml.
         // 3. Return mimeType.
@@ -1173,8 +1187,7 @@ impl XMLHttpRequest {
         }
 
         // 2. If method is not a method, then throw a "SyntaxError" DOMException.
-        // SAFETY: The method is lent for the call.
-        if !unsafe { web_xhr_is_method(ak::Span::new(method.as_bytes())) } {
+        if !is_method(method.as_bytes()) {
             return Err(Exception::Dom(
                 "SyntaxError",
                 Utf16String::from_ascii(b"An invalid or illegal string was specified."),
@@ -1182,8 +1195,7 @@ impl XMLHttpRequest {
         }
 
         // 3. If method is a forbidden method, then throw a "SecurityError" DOMException.
-        // SAFETY: The method is lent for the call.
-        if unsafe { web_xhr_is_forbidden_method(ak::Span::new(method.as_bytes())) } {
+        if is_forbidden_method(method.as_bytes()) {
             return Err(Exception::Dom(
                 "SecurityError",
                 Utf16String::from_ascii(b"Forbidden method, must not be 'CONNECT', 'TRACE', or 'TRACK'"),
@@ -1191,15 +1203,7 @@ impl XMLHttpRequest {
         }
 
         // 4. Normalize method.
-        let mut normalized_method = Vec::new();
-        // SAFETY: The method is lent for the call, and the normalized method outlives it.
-        unsafe {
-            web_xhr_normalize_method(
-                ak::Span::new(method.as_bytes()),
-                (&raw mut normalized_method).cast(),
-                on_bytes,
-            );
-        }
+        let normalized_method = normalize_method(method.as_bytes()).to_vec();
 
         // 5. Let parsedURL be the result of encoding-parsing a URL url, relative to this’s relevant settings object.
         let parsed_url =
@@ -1217,11 +1221,11 @@ impl XMLHttpRequest {
         if parsed_url.serialized_host().is_some() {
             // 1. If the username argument is not null, set the username given parsedURL and username.
             if let Some(username) = &username {
-                parsed_url.set_username(url_input(username.units()));
+                parsed_url.set_username(username.units());
             }
             // 2. If the password argument is not null, set the password given parsedURL and password.
             if let Some(password) = &password {
-                parsed_url.set_password(url_input(password.units()));
+                parsed_url.set_password(password.units());
             }
         }
 
@@ -1437,45 +1441,54 @@ impl XMLHttpRequest {
             .set(this.upload_object.event_target().has_event_listeners());
 
         // 6. Let req be a new request, initialized as follows:
-        // NB: XHR/XMLHttpRequest.cpp creates the request from these fields.
         let request_body = this.request_body.borrow().clone();
         let request = {
             let request_url = this.request_url.borrow();
             let request_url = request_url.as_ref().expect("open() set the request URL");
-            let author_request_headers = this.author_request_headers.borrow();
-            let header_names: Vec<ak::Span<'_, u8>> = author_request_headers
-                .iter()
-                .map(|(name, _)| ak::Span::new(name))
-                .collect();
-            let header_values: Vec<ak::Span<'_, u8>> = author_request_headers
-                .iter()
-                .map(|(_, value)| ak::Span::new(value))
-                .collect();
-            let rust_url = RustUrl::from_url(request_url);
-            let request = RequestAbi {
-                method: ak::Span::new(&request_method),
-                url: &raw const rust_url,
-                header_names: header_names.as_ptr(),
-                header_values: header_values.as_ptr(),
-                header_count: author_request_headers.len(),
-                body: request_body.as_ref().map_or(core::ptr::null_mut(), CppBody::as_ptr),
-                use_cors_preflight: this.upload_listener.get(),
-                include_credentials: this.cross_origin_credentials.get(),
-                use_url_credentials: request_url.includes_credentials(),
-            };
-            let settings_object = relevant_settings_object(associated_realm.global_object());
-            let host_defined = associated_realm
-                .host_defined()
-                .expect("a realm of LibWeb has host defined data");
-            // SAFETY: The settings object and the host defined data are live, the fields are lent for the call, and
-            //         LibWeb hands over a reference to the request.
-            unsafe {
-                CppRequest::adopt(web_xhr_create_request(
-                    settings_object.as_ptr(),
-                    host_defined.as_ptr(),
-                    &raw const request,
-                ))
+            // URL
+            //    This’s request URL.
+            let mut request = InfrastructureRequest::new(request_url.clone());
+            // method
+            //    This’s request method.
+            request.method.clone_from(&request_method);
+            // header list
+            //    This’s author request headers.
+            let mut header_list = HeaderList::new();
+            for (name, value) in this.author_request_headers.borrow().iter() {
+                header_list.append(Header::new(name.as_slice(), value.as_slice()));
             }
+            request.header_list = Rc::new(RefCell::new(header_list));
+            // unsafe-request flag
+            //    Set.
+            request.unsafe_request = true;
+            // body
+            //    This’s request body.
+            request.body.clone_from(&request_body);
+            // client
+            //    This’s relevant settings object.
+            request.client = Some(FetchClient::SettingsObject(relevant_settings_object(
+                associated_realm.global_object(),
+            )));
+            // mode
+            //    "cors".
+            request.mode = Mode::Cors;
+            // use-CORS-preflight flag
+            //    Set if this’s upload listener flag is set.
+            request.use_cors_preflight = this.upload_listener.get();
+            // credentials mode
+            //    If this’s cross-origin credentials is true, then "include"; otherwise "same-origin".
+            request.credentials_mode = if this.cross_origin_credentials.get() {
+                CredentialsMode::Include
+            } else {
+                CredentialsMode::SameOrigin
+            };
+            // use-URL-credentials flag
+            //    Set if this’s request URL includes credentials.
+            request.use_url_credentials = request_url.includes_credentials();
+            // initiator type
+            //    "xmlhttprequest".
+            request.initiator_type = Some(InitiatorType::XmlHttpRequest);
+            materialize(&request)
         };
 
         // 7. Unset this’s upload complete flag.
@@ -1545,6 +1558,7 @@ impl XMLHttpRequest {
             // NB: See process_response().
 
             // 10. Set this’s fetch controller to the result of fetching req with processRequestBodyChunkLength set to processRequestBodyChunkLength, processRequestEndOfBody set to processRequestEndOfBody, and processResponse set to processResponse.
+            give_request_origin_of_wrapper_world(vm, &request, associated_realm);
             // SAFETY: The settings object, the request and this are live, and LibWeb returns a live fetch controller.
             let fetch_controller = unsafe {
                 CppFetchController::from_raw(web_xhr_fetch(
@@ -1580,6 +1594,7 @@ impl XMLHttpRequest {
             // NB: See process_response_consume_body().
 
             // 3. Set this’s fetch controller to the result of fetching req with processResponseConsumeBody set to processResponseConsumeBody and useParallelQueue set to true.
+            give_request_origin_of_wrapper_world(vm, &request, associated_realm);
             // SAFETY: The settings object, the request, this and the flags are live, and LibWeb returns a live fetch
             //         controller.
             let fetch_controller = unsafe {
@@ -1694,7 +1709,7 @@ impl XMLHttpRequest {
     // https://xhr.spec.whatwg.org/#dom-xmlhttprequest-send
     pub(crate) fn process_response(this: Ref<Self>, vm: &Vm, request: *mut c_void, response: CppResponseView) {
         // 1. Set this’s response to response.
-        this.set_response(Response::Fetched(response));
+        this.set_response(Response::fetched_response(response));
 
         // 2. Handle errors for this.
         // NOTE: This cannot throw, as `handle_errors` only throws in a synchronous context.
@@ -1718,7 +1733,7 @@ impl XMLHttpRequest {
         }
 
         // 7. If this’s response’s body is null, then run handle response end-of-body for this and return.
-        let body = this.response.borrow().fetched().and_then(CppResponseView::body);
+        let body = this.response.borrow().fetched_view().and_then(CppResponseView::body);
         let Some(body) = body else {
             // NOTE: This cannot throw, as `handle_response_end_of_body` only throws in a synchronous context.
             this.handle_response_end_of_body(vm).must();
@@ -1814,7 +1829,7 @@ impl XMLHttpRequest {
 
         // 1. If nullOrFailureOrBytes is not failure, then set this’s response to response.
         if !matches!(null_or_failure_or_bytes, NullOrFailureOrBytes::Failure) {
-            self.set_response(Response::Fetched(response));
+            self.set_response(Response::fetched_response(response));
         }
 
         // 2. If nullOrFailureOrBytes is a byte sequence, then append nullOrFailureOrBytes to this’s received bytes.
@@ -1855,7 +1870,7 @@ impl XMLHttpRequest {
             .response
             .borrow()
             .fetched()
-            .and_then(|response| response.get_header(name.as_bytes()))
+            .and_then(|record| record.header_list.borrow().get(name.as_bytes()))
             .map(ByteString::from_bytes))
     }
 
@@ -1869,7 +1884,15 @@ impl XMLHttpRequest {
             .response
             .borrow()
             .fetched()
-            .map(CppResponseView::sort_and_combine)
+            .map(|record| {
+                record
+                    .header_list
+                    .borrow()
+                    .sort_and_combine()
+                    .into_iter()
+                    .map(|header| (header.name, header.value))
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
 
         // 3. Let headers be the result of sorting initialHeaders in ascending order, with a being less than b if a’s name is legacy-uppercased-byte less than b’s name.
@@ -2019,7 +2042,7 @@ impl XMLHttpRequest {
     // https://xhr.spec.whatwg.org/#dom-xmlhttprequest-status
     pub(crate) fn status(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<u16> {
         // The status getter steps are to return this’s response’s status.
-        Ok(self.response.borrow().fetched().map_or(0, CppResponseView::status))
+        Ok(self.response.borrow().fetched().map_or(0, |record| record.status))
     }
 
     // https://xhr.spec.whatwg.org/#dom-xmlhttprequest-statustext
@@ -2029,7 +2052,7 @@ impl XMLHttpRequest {
             .response
             .borrow()
             .fetched()
-            .map(CppResponseView::status_message)
+            .map(|record| record.status_message.clone())
             .unwrap_or_default();
         Ok(ByteString::from_bytes(status_message))
     }
@@ -2203,7 +2226,11 @@ impl XMLHttpRequest {
     pub(crate) fn response_url(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<UsvString> {
         // The responseURL getter steps are to return the empty string if this’s response’s URL is null;
         // otherwise its serialization with the exclude fragment flag set.
-        let url = self.response.borrow().fetched().and_then(|response| response.url(true));
-        Ok(url.map_or_else(|| UsvString::from_ascii(b""), |url| UsvString::from_utf16_string(&url)))
+        let url = self
+            .response
+            .borrow()
+            .fetched()
+            .and_then(|record| record.url().map(|url| url.serialize(ExcludeFragment::Yes).to_owned()));
+        Ok(url.map_or_else(|| UsvString::from_ascii(b""), |url| UsvString::from_utf8(&url)))
     }
 }

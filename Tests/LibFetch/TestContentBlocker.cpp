@@ -64,6 +64,26 @@ TEST_CASE(data_urls_exempt)
     EXPECT(blocker.is_filtered(url("https://evil.com/script.js"sv), source_url, ContentBlocker::ResourceType::Script));
 }
 
+TEST_CASE(sources_without_a_host_are_third_party)
+{
+    Vector<String> rules = {
+        "/any.png"_string,
+        "/third-party.png$third-party"_string,
+        "/first-party.png$~third-party"_string,
+        "/domain.png$domain=example.com"_string,
+    };
+
+    auto& blocker = make_blocker(move(rules));
+
+    for (auto source : { "data:text/html,hello"sv, "about:blank"sv, "about:srcdoc"sv, "blob:null/2b5b7c1e-3d0f-4c3a-9d5e-0a1b2c3d4e5f"sv }) {
+        auto source_url = url(source);
+        EXPECT(blocker.is_filtered(url("https://example.com/any.png"sv), source_url, ContentBlocker::ResourceType::Image));
+        EXPECT(blocker.is_filtered(url("https://example.com/third-party.png"sv), source_url, ContentBlocker::ResourceType::Image));
+        EXPECT(!blocker.is_filtered(url("https://example.com/first-party.png"sv), source_url, ContentBlocker::ResourceType::Image));
+        EXPECT(!blocker.is_filtered(url("https://example.com/domain.png"sv), source_url, ContentBlocker::ResourceType::Image));
+    }
+}
+
 TEST_CASE(invalid_filter_bytes_keep_previous_rules)
 {
     Vector<String> rules = {
@@ -248,6 +268,21 @@ TEST_CASE(document_content_security_policies)
     EXPECT_EQ(blocker.csp_directives(url("https://community.ipinfo.io/allow-script"sv), target, Type::Subdocument, "GET"sv), "worker-src 'none'"sv);
     EXPECT(blocker.csp_directives(target, url("https://activistpost.com/"sv), Type::Subdocument, "GET"sv).is_empty());
     EXPECT(blocker.csp_directives(target, target, Type::Script, "GET"sv).is_empty());
+}
+
+TEST_CASE(content_security_policies_cannot_have_reports_sent)
+{
+    using Type = ContentBlocker::ResourceType;
+    auto& blocker = make_blocker({
+        "||example.com^$csp=worker-src 'none'"_string,
+        "||example.com^$csp=report-uri https://example.org/"_string,
+        "||example.com^$csp=img-src 'none'; Report-URI https://example.org/"_string,
+        "||example.com^$csp=script-src 'none';report-to group"_string,
+        "||ads.example.com^"_string,
+    });
+    auto target = url("https://example.com/"sv);
+    EXPECT_EQ(blocker.csp_directives(target, target, Type::Document, "GET"sv), "worker-src 'none'"sv);
+    EXPECT(blocker.is_filtered(url("https://ads.example.com/"sv), target, Type::Script));
 }
 
 TEST_CASE(cosmetic_style_sheet)

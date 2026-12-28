@@ -6,7 +6,7 @@
 
 use super::super::publication::pseudo_kind;
 use super::super::*;
-use super::compute::DriveSubject;
+use super::compute::{DocumentFonts, DriveSubject};
 use super::winner_store::WinnerStore;
 use crate::css::cascaded_properties::CascadedValues;
 use crate::css::computed_longhand_table::FONT_METRICS_DEPEND_ON_VIEWPORT_METRICS;
@@ -26,6 +26,17 @@ pub(in crate::css::style) trait DriveRecords:
         node: StyleNodeID,
         target: super::records::PseudoElementTarget,
     ) -> Option<computed::StyleRecordView<'_>>;
+
+    /// The values the animations of `target` give its font, where its style is computed against them.
+    fn animated_font_of(&self, _target: computed::ComputedStyleTarget) -> Option<&AnimatedFontValues> {
+        None
+    }
+}
+
+/// The computed values of the font longhands of an element or pseudo-element that its animations set.
+pub(in crate::css::style) struct AnimatedFontValues {
+    pub(in crate::css::style) target: computed::ComputedStyleTarget,
+    pub(in crate::css::style) values: SmallVec<[(u16, RetainedStyleValueData); 2]>,
 }
 
 impl DriveRecords for RetainedState {
@@ -51,7 +62,7 @@ enum FontSizeRecascade {
     Size(f64, bool),
     /// A length in the ancestor chain resolves against the monospace font at the size reached so
     /// far, which the font resolver has not resolved yet.
-    AwaitsFont(bridge::FfiFontResolutionRequest),
+    AwaitsFont(bridge::FontResolutionRequest),
 }
 
 /// Driven values, with the length context they were driven against and the font the drive resolved.
@@ -68,6 +79,7 @@ impl RetainedState {
         records: &impl DriveRecords,
         target: computed::ComputedStyleTarget,
         inputs: &bridge::FfiDocumentStyleComputationInputs,
+        fonts: &DocumentFonts,
         default_size_raw: i32,
     ) -> FontSizeRecascade {
         use crate::css::css_pixels::CssPixels;
@@ -87,18 +99,32 @@ impl RetainedState {
             ancestor = self.projection.inheritance_parent(node);
         }
         views.reverse();
+        // NB: An outermost <svg> element computes the font-size its content inherits at an effective zoom of 1, as the
+        //     content is zoomed as a whole.
+        let is_outermost_svg_at = |index: usize| {
+            self.is_outermost_svg_element(
+                self.projection.adjustment_facts(views[index].0),
+                index.checked_sub(1).map(|parent| views[parent].0),
+            )
+        };
         let mut inherited_zoom = 1.0;
         let zooms: Vec<_> = views
             .iter()
-            .map(|(_, view)| {
+            .enumerate()
+            .map(|(index, (_, view))| {
                 if let Some(view) = view {
                     inherited_zoom = f64::from(view.longhands().effective_zoom());
                 }
-                inherited_zoom
+                if is_outermost_svg_at(index) {
+                    1.0
+                } else {
+                    inherited_zoom
+                }
             })
             .collect();
         let applies_zoom_at = |index: usize| {
             self.projection.adjustment_facts(views[index].0) & bridge::element_adjustment_fact::IS_SVG_ELEMENT == 0
+                || is_outermost_svg_at(index)
         };
         let value_at = |index: usize| {
             views[index]
@@ -107,7 +133,14 @@ impl RetainedState {
                 .and_then(|view| view.longhands().raw_cascaded_font_size())
         };
         let default_size = default_size_raw;
-        let document_inputs = FontSizeRecascadeDocumentInputs::from_document(inputs);
+        let (root, root_font_metrics_depend_on_viewport_metrics) = fonts.root.font_metrics();
+        let document_inputs = FontSizeRecascadeDocumentInputs {
+            root_font_size: root.font_size,
+            root_effective_zoom: fonts.root.effective_zoom(),
+            root_font_metrics_depend_on_viewport_metrics,
+            viewport_width: inputs.viewport_width,
+            viewport_height: inputs.viewport_height,
+        };
         // NB: The size an ancestor's animations give it wins over what the cascade of its ancestors decides, and so
         //     does a calc() size other than a percentage alone, which carries no keyword through to recompute. So the
         //     recascade goes on from that ancestor's computed size.
@@ -159,8 +192,8 @@ impl RetainedState {
             let inherited_size = batch.current_size * own_zoom;
             let root_zoom = if !applies_zoom {
                 1.0
-            } else if inputs.root_effective_zoom > 0.0 {
-                zoom / inputs.root_effective_zoom
+            } else if fonts.root.effective_zoom() > 0.0 {
+                zoom / fonts.root.effective_zoom()
             } else {
                 zoom
             };
@@ -205,7 +238,7 @@ impl RetainedState {
                     },
                     _ => (0, 14.0),
                 };
-            let request = bridge::FfiFontResolutionRequest {
+            let request = bridge::FontResolutionRequest {
                 font_family: bridge::FfiHostHandle::from_pointer(parent_font_family),
                 generic_font_language: parent_font.map_or(bridge::GenericFontLanguage::Default, |font| {
                     self.generic_font_language(views[index - 1].0)
@@ -233,7 +266,7 @@ impl RetainedState {
             let (line_height, inherited_font_metrics_depend_on_viewport_metrics) = index
                 .checked_sub(1)
                 .and_then(|parent| views[parent].1.as_ref())
-                .map_or((inputs.initial_line_height, false), |view| {
+                .map_or((fonts.initial.line_height, false), |view| {
                     let font = unsafe {
                         view.payloads[group_index::FONT]
                             .cast::<crate::css::computed_value_types::FontValues>()
@@ -249,34 +282,26 @@ impl RetainedState {
                 view.payloads.inherited_bits().writing_mode() == crate::css::css_enums::writing_mode::HORIZONTAL_TB
             });
             let mut context = FfiLengthResolutionContext {
-                viewport_width: inputs.viewport_width,
-                viewport_height: inputs.viewport_height,
-                font_metrics: FfiFontMetrics {
-                    font_size: inherited_size,
-                    x_height: drive_font_metric(resolved.x_height),
-                    cap_height: drive_font_metric(resolved.cap_height),
-                    zero_advance: drive_font_metric(resolved.zero_advance),
-                    line_height,
-                },
-                root_font_metrics: FfiFontMetrics {
-                    font_size: inputs.root_font_size * root_zoom,
-                    x_height: inputs.root_font_x_height * root_zoom,
-                    cap_height: inputs.root_font_cap_height * root_zoom,
-                    zero_advance: inputs.root_font_zero_advance * root_zoom,
-                    line_height: inputs.root_line_height * root_zoom,
-                },
-                font_metrics_depend_on_viewport_metrics: batch.depends_on_viewport_metrics
-                    || inherited_font_metrics_depend_on_viewport_metrics,
-                root_font_metrics_depend_on_viewport_metrics: inputs.root_font_metrics_depend_on_viewport_metrics,
-                has_container_width_basis: false,
-                has_container_height_basis: false,
-                container_width_basis: 0.0,
-                container_height_basis: 0.0,
-                container_width_basis_depends_on_viewport_metrics: false,
-                container_height_basis_depends_on_viewport_metrics: false,
-                subject_inline_axis_is_horizontal,
-                resolved_viewport_relative_length: std::ptr::null_mut(),
                 zoom: if applies_zoom { zoom } else { 1.0 },
+                ..FfiLengthResolutionContext::new(
+                    inputs.viewport_size(),
+                    (
+                        resolved.metrics_for_lengths(inherited_size, line_height),
+                        batch.depends_on_viewport_metrics || inherited_font_metrics_depend_on_viewport_metrics,
+                    ),
+                    (
+                        FfiFontMetrics {
+                            font_size: root.font_size * root_zoom,
+                            x_height: root.x_height * root_zoom,
+                            cap_height: root.cap_height * root_zoom,
+                            zero_advance: root.zero_advance * root_zoom,
+                            line_height: root.line_height * root_zoom,
+                            ideographic_advance: root.ideographic_advance * root_zoom,
+                        },
+                        root_font_metrics_depend_on_viewport_metrics,
+                    ),
+                    subject_inline_axis_is_horizontal,
+                )
             };
             // The ancestor's container-relative font size resolves against its own containers.
             self.container_unit_bases_with(records, *ancestor_node, false)
@@ -371,7 +396,21 @@ impl RetainedState {
             parent_writing_mode,
         );
         input.parent_inlinifies = parent_inlinifies;
+        input.is_outermost_svg_element = target == crate::css::style_compute::StyleAdjustmentTarget::Element
+            && self.is_outermost_svg_element(facts, parent);
         input
+    }
+
+    /// Whether an element with `facts`, the child of `parent`, is an <svg> element outside other SVG content, which is
+    /// laid out as a CSS box.
+    fn is_outermost_svg_element(&self, facts: u32, parent: Option<StyleNodeID>) -> bool {
+        facts & bridge::element_adjustment_fact::IS_SVG_ELEMENT != 0
+            && facts & bridge::element_adjustment_fact::REQUIRES_SVG_CONTAINER == 0
+            && parent.is_none_or(|parent| {
+                let parent_facts = self.projection.adjustment_facts(parent);
+                parent_facts & bridge::element_adjustment_fact::IS_SVG_ELEMENT == 0
+                    || parent_facts & bridge::element_adjustment_fact::IS_SVG_FOREIGN_OBJECT_ELEMENT != 0
+            })
     }
 
     /// The box-type transformation input of the composition the host samples over the record of
@@ -413,6 +452,7 @@ impl RetainedState {
         selected: Option<&[u64]>,
         store: &WinnerStore,
         inputs: &bridge::FfiDocumentStyleComputationInputs,
+        fonts: &DocumentFonts,
         suspended_font: &mut Option<font_resolution::FontRequest>,
     ) -> Option<DrivenValues> {
         let random_base_values = store
@@ -427,7 +467,7 @@ impl RetainedState {
         use crate::css::css_pixels::CssPixels;
         use crate::css::property_metadata::property_id as prop;
         use crate::css::style_compute::{
-            FfiEffectiveColorSchemeInput, FfiFontMetrics, FfiInputLineHeightMetrics, FfiLengthResolutionContext,
+            FfiEffectiveColorSchemeInput, FfiInputLineHeightMetrics, FfiLengthResolutionContext,
             FfiStyleComputationEnvironment, LONGHAND_DRIVE_PHASE_COLOR_SCHEME, LONGHAND_DRIVE_PHASE_FONT,
             LONGHAND_DRIVE_PHASE_LINE_HEIGHT, LONGHAND_DRIVE_PHASE_REMAINING, drive_property_computation,
             empty_longhand_driver_results, font_family_is_monospace, writing_mode_from_specified_keyword,
@@ -479,7 +519,7 @@ impl RetainedState {
         let mut recascaded_font_size_reads_viewport = false;
         let mut recascaded_font_size_includes_cascaded_value = false;
         let recascaded_font_size = if font_family_is_monospace != parent_font_family_is_monospace {
-            match self.recascaded_font_size_with(records, target, inputs, medium_font_size_raw) {
+            match self.recascaded_font_size_with(records, target, inputs, fonts, medium_font_size_raw) {
                 FontSizeRecascade::Size(recascaded, reads_viewport) => {
                     recascaded_font_size_reads_viewport = reads_viewport;
                     let own_size = store.winning_declaration(prop::FONT_SIZE).and_then(|(value, ..)| {
@@ -502,13 +542,7 @@ impl RetainedState {
         };
         // The document element inherits from the initial values and resolves its font against
         // the document's initial font, the way C++'s document resolution context does.
-        let initial_metrics = FfiFontMetrics {
-            font_size: inputs.initial_font_size,
-            x_height: inputs.initial_font_x_height,
-            cap_height: inputs.initial_font_cap_height,
-            zero_advance: inputs.initial_font_zero_advance,
-            line_height: inputs.initial_line_height,
-        };
+        let initial_metrics = fonts.initial;
         let (parent_metrics, parent_font_metrics_depend_on_viewport_metrics, parent_line_height_used) =
             match &parent_view {
                 Some(parent_view) => {
@@ -517,20 +551,13 @@ impl RetainedState {
                             .cast::<crate::css::computed_value_types::FontValues>()
                             .deref()
                     };
-                    let first_available = parent_font.first_available_font_metrics();
                     (
-                        FfiFontMetrics {
-                            font_size: parent_font.font_size_for_lengths(),
-                            x_height: drive_font_metric(first_available.x_height),
-                            cap_height: drive_font_metric(first_available.cap_height),
-                            zero_advance: drive_font_metric(first_available.zero_advance),
-                            line_height: parent_font.line_height_used().to_double(),
-                        },
+                        crate::css::style_compute::font_metrics_of(parent_font),
                         parent_view.dependency_flags & FONT_METRICS_DEPEND_ON_VIEWPORT_METRICS != 0,
                         parent_font.line_height_used().to_double(),
                     )
                 }
-                None => (initial_metrics, false, inputs.initial_line_height),
+                None => (initial_metrics, false, fonts.initial.line_height),
             };
         let snapshot = match &parent_view {
             Some(parent_view) => {
@@ -576,13 +603,7 @@ impl RetainedState {
                 view.payloads.inherited_bits().writing_mode() == crate::css::css_enums::writing_mode::HORIZONTAL_TB
             }),
         };
-        let document_root_font_metrics = FfiFontMetrics {
-            font_size: inputs.root_font_size,
-            x_height: inputs.root_font_x_height,
-            cap_height: inputs.root_font_cap_height,
-            zero_advance: inputs.root_font_zero_advance,
-            line_height: inputs.root_line_height,
-        };
+        let document_root = fonts.root.font_metrics();
         // A tree-counting function on a pseudo-element counts its originating element's siblings.
         let sibling_position = self.sibling_position(subject.target.node());
         let environment = FfiStyleComputationEnvironment {
@@ -613,33 +634,15 @@ impl RetainedState {
             device_pixels_per_css_pixel: inputs.device_pixels_per_css_pixel,
             initial_font_size_raw: inputs.initial_font_size_raw,
             default_font_size_raw: medium_font_size_raw,
-            root_effective_zoom: inputs.root_effective_zoom,
+            root_effective_zoom: fonts.root.effective_zoom(),
         };
         // The root metrics a phase resolves against: the document's, except for the document
         // element itself, whose font phase reads the initial font and whose line-height phase
         // reads its own font; its remaining phase reads the document's metrics as they stand,
         // which C++ refreshes only after computing it.
-        let length_context = |font_metrics: FfiFontMetrics,
-                              font_metrics_depend_on_viewport_metrics: bool,
-                              root_font_metrics: FfiFontMetrics,
-                              root_font_metrics_depend_on_viewport_metrics: bool| {
-            let mut length = FfiLengthResolutionContext {
-                viewport_width: inputs.viewport_width,
-                viewport_height: inputs.viewport_height,
-                font_metrics,
-                root_font_metrics,
-                font_metrics_depend_on_viewport_metrics,
-                root_font_metrics_depend_on_viewport_metrics,
-                has_container_width_basis: false,
-                has_container_height_basis: false,
-                container_width_basis: 0.0,
-                container_height_basis: 0.0,
-                container_width_basis_depends_on_viewport_metrics: false,
-                container_height_basis_depends_on_viewport_metrics: false,
-                subject_inline_axis_is_horizontal,
-                resolved_viewport_relative_length: std::ptr::null_mut(),
-                zoom: 1.0,
-            };
+        let length_context = |font, root| {
+            let mut length =
+                FfiLengthResolutionContext::new(inputs.viewport_size(), font, root, subject_inline_axis_is_horizontal);
             if let Some(bases) = &container_unit_bases {
                 bases.apply_to(&mut length);
             }
@@ -677,13 +680,11 @@ impl RetainedState {
             );
         };
         let font_length = if is_document_element {
-            length_context(initial_metrics, false, initial_metrics, false)
+            length_context((initial_metrics, false), (initial_metrics, false))
         } else {
             length_context(
-                parent_metrics,
-                parent_font_metrics_depend_on_viewport_metrics,
-                document_root_font_metrics,
-                inputs.root_font_metrics_depend_on_viewport_metrics,
+                (parent_metrics, parent_font_metrics_depend_on_viewport_metrics),
+                document_root,
             )
         };
         // The recascaded size stands in for the element's cascaded `font-size`, which the drive
@@ -708,6 +709,18 @@ impl RetainedState {
             Some(&font_length),
             None,
         );
+        // https://drafts.csswg.org/css-values-4/#font-relative-lengths
+        // NB: The animations of an element set its font over what its cascade decides, and its other values resolve
+        //     their lengths against the font they set.
+        let animated_font = records.animated_font_of(target);
+        let set_animated_font = |writer: &mut GroupValuesWriter<'_>, line_height: bool| {
+            for (property, value) in animated_font.into_iter().flat_map(|font| &font.values) {
+                if (*property == prop::LINE_HEIGHT) == line_height {
+                    writer.set(*property, value.clone());
+                }
+            }
+        };
+        set_animated_font(writer, false);
         // A recascaded size that read the viewport makes the element's style and font metrics
         // read it, as C++ marks them beside the size it writes.
         if recascaded_font_size_reads_viewport {
@@ -733,12 +746,11 @@ impl RetainedState {
                 engine_sample::computed_font_size_adjust_from_font(&request, &resolved),
             );
         }
-        let own_metrics = |line_height: f64| FfiFontMetrics {
-            font_size,
-            x_height: drive_font_metric(resolved.x_height),
-            cap_height: drive_font_metric(resolved.cap_height),
-            zero_advance: drive_font_metric(resolved.zero_advance),
-            line_height,
+        let own_font = |line_height: f64, results: &crate::css::style_compute::LonghandDriverResults| {
+            (
+                resolved.metrics_for_lengths(font_size, line_height),
+                results.font_metrics_depend_on_viewport_metrics,
+            )
         };
 
         // https://drafts.csswg.org/css-viewport/#zoom-property
@@ -747,11 +759,15 @@ impl RetainedState {
         let parent_effective_zoom = parent_view
             .as_ref()
             .map_or(1.0, |parent_view| f64::from(parent_view.longhands().effective_zoom()));
-        // NB: Zoom does not apply to the lengths of SVG elements.
-        let applies_zoom =
-            self.projection.adjustment_facts(target.node()) & bridge::element_adjustment_fact::IS_SVG_ELEMENT == 0;
-        let own_zoom = if applies_zoom {
+        // NB: Zoom does not apply to the lengths of SVG elements. The line height of an outermost <svg> element is
+        //     unzoomed for its content, which is zoomed as a whole.
+        let target_facts = self.projection.adjustment_facts(target.node());
+        let own_zoom = if target_facts & bridge::element_adjustment_fact::IS_SVG_ELEMENT == 0 {
             f64::from(writer.effective_zoom()) / parent_effective_zoom
+        } else if !target.is_pseudo()
+            && self.is_outermost_svg_element(target_facts, self.projection.inheritance_parent(target.node()))
+        {
+            1.0 / parent_effective_zoom
         } else {
             1.0
         };
@@ -759,18 +775,11 @@ impl RetainedState {
         let line_height_length = if is_document_element {
             // NB: DriveZoom zooms the root font metrics itself, so the root's basis for rlh stays unzoomed here.
             length_context(
-                own_metrics(zoomed_parent_line_height_used),
-                results.font_metrics_depend_on_viewport_metrics,
-                own_metrics(parent_line_height_used),
-                results.font_metrics_depend_on_viewport_metrics,
+                own_font(zoomed_parent_line_height_used, &results),
+                own_font(parent_line_height_used, &results),
             )
         } else {
-            length_context(
-                own_metrics(zoomed_parent_line_height_used),
-                results.font_metrics_depend_on_viewport_metrics,
-                document_root_font_metrics,
-                inputs.root_font_metrics_depend_on_viewport_metrics,
-            )
+            length_context(own_font(zoomed_parent_line_height_used, &results), document_root)
         };
         drive(
             &self.counters,
@@ -781,6 +790,7 @@ impl RetainedState {
             Some(&line_height_length),
             None,
         );
+        set_animated_font(writer, true);
 
         let line_height_before_adjustments =
             engine_sample::used_line_height(|property| Some(writer.effective_value(property)), &request, &resolved);
@@ -796,17 +806,11 @@ impl RetainedState {
         effective_color_scheme = writer.effective_color_scheme();
 
         let remaining_length = length_context(
-            own_metrics(line_height_before_adjustments),
-            results.font_metrics_depend_on_viewport_metrics,
+            own_font(line_height_before_adjustments, &results),
             if is_document_element {
-                own_metrics(line_height_before_adjustments)
+                own_font(line_height_before_adjustments, &results)
             } else {
-                document_root_font_metrics
-            },
-            if is_document_element {
-                results.font_metrics_depend_on_viewport_metrics
-            } else {
-                inputs.root_font_metrics_depend_on_viewport_metrics
+                document_root
             },
         );
         let input_line_height_metrics = if has(fact::CHECK_INPUT_LINE_HEIGHT) {
@@ -841,11 +845,4 @@ impl RetainedState {
             font,
         })
     }
-}
-
-/// A font's pixel metric as the drive resolves font-relative units against it: the C++ length
-/// resolution context carries the metrics as `CSSPixels`, so an `ex` resolves against the
-/// fixed-point x-height rather than the font's raw floating-point one.
-pub(in crate::css::style) fn drive_font_metric(value: f32) -> f64 {
-    crate::css::css_pixels::CssPixels::nearest_value_for_f32(value).to_double()
 }

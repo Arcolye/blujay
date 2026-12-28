@@ -1,10 +1,13 @@
-# The header of the vocabulary that libmedia_rust defines and C++ shares, LibMediaCodecs/VocabularyRustFFI.h. A crate of
-# its own writes it, so that the C++ that includes it waits for the header alone, not for libmedia_rust.
+# The header of the vocabulary that libmedia_rust defines and C++ shares, LibMediaCodecs/VocabularyRustFFI.h, and the
+# header of the enums that the FFmpeg shims exchange with libmediadecoders_rust. A crate of its own writes them, so that
+# the C++ that includes them waits for the headers alone, not for the crates.
 generate_rust_ffi_headers(
     MANIFEST_PATH ../LibMedia/Rust/vocabulary_headers/Cargo.toml
     CRATE_NAME libmedia_vocabulary_headers
     FFI_OUTPUT_DIR ${CMAKE_BINARY_DIR}/Libraries
-    FFI_HEADERS LibMediaCodecs/VocabularyRustFFI.h
+    FFI_HEADERS
+        LibMediaCodecs/VocabularyRustFFI.h
+        LibMediaCodecs/FFmpeg/FFmpegShimRustFFI.h
 )
 
 set(SOURCES
@@ -21,9 +24,8 @@ set(SOURCES
     FFmpeg/FFmpegVideoEncoder.cpp
     FFmpeg/MallocTuning.cpp
     GpuDeviceFailure.cpp
-    I420Picture.cpp
+    I420Conversion.cpp
     PlatformFeaturesFFI.cpp
-    RustProcessState.cpp
     VideoFrameMetadata.cpp
     VideoFramePool.cpp
     VideoSurface.cpp
@@ -110,11 +112,12 @@ add_dependencies(LibMediaCodecs libmedia_vocabulary_headers-ffi-headers)
 target_link_libraries(LibMediaCodecs PRIVATE LibAudio LibCore LibGfx LibIPC LibPlatformFeatures LibThreading)
 
 # The decoders that the MediaServer and the VideoDecoderServer share are the crate, which their archives hold.
-test_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME libmediadecoders_rust
-    ENVIRONMENT "LADYBIRD_BUILD_DIRECTORY=${CMAKE_BINARY_DIR}" "LADYBIRD_LIBRARY_DIRECTORY=$<TARGET_LINKER_FILE_DIR:LibMediaCodecs>"
+test_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME libmediadecoders_rust IN libmedia_test_demuxer FEATURES test-support
+    # Only the tests read it.
+    ENVIRONMENT
         "LADYBIRD_BUNDLED_LIBAVCODEC=${LADYBIRD_BUNDLED_AVCODEC_SONAME}")
 # The unit tests call into LibMediaCodecs' C interfaces, and so link it.
-add_dependencies(libmediadecoders_rust-test LibCore LibIPC LibMediaCodecs)
+add_rust_test_dependencies(libmediadecoders_rust LibCore LibIPC LibMediaCodecs)
 
 if (ANDROID)
     target_include_directories(LibMediaCodecs PRIVATE ${FFMPEG_INCLUDE_DIRS})

@@ -25,6 +25,10 @@
 //! exited there, so a speculation that fails costs one exit, and keeps the
 //! other checks moving.
 //!
+//! Some checks make no value: that the code is still valid, and that a
+//! prototype chain is. What relies on them does not depend on them as an
+//! input, so where one stays in the loop, no load after it moves.
+//!
 //! If every ordinary element store goes through the same elements check,
 //! a guard there can also let loads of other arrays move out of the loop.
 //! The store exits before touching an object one of those loads read.
@@ -35,6 +39,8 @@ use ak::ZoneVec;
 use super::dominators::{Dominators, Loop};
 use super::edit;
 use crate::code::ExitKind;
+use crate::codegen::lowering_info::Clobbers;
+use crate::codegen::lowering_info::lowering_info;
 use crate::ir::Block;
 use crate::ir::BlockId;
 use crate::ir::BranchCondition;
@@ -160,10 +166,6 @@ fn store_guard(graph: &Graph, loop_: &Loop, block_of: &[Option<usize>]) -> Optio
                 continue;
             }
             match data.op {
-                // NB: Typed arrays write their buffer, never ordinary indexed storage.
-                Op::StoreElementAt {
-                    kind: ElementsKind::TypedArray(_),
-                } => continue,
                 Op::StoreElementAt { .. } | Op::CallStoreHoleyElement => {}
                 _ => return None,
             }
@@ -310,13 +312,17 @@ pub fn run(graph: &mut Graph, work: &Zone, dominators: &mut Dominators) {
         let header_state = graph.block(loop_.header).start_frame_state;
         let mut exit_state: Option<Option<FrameStateId>> = None;
         hoisted.clear();
+        let mut keeps_guard = false;
         for block in loop_.blocks.iter() {
             let block_id = BlockId::from_index(block);
             let runs_every_iteration = dominators.runs_every_iteration(block_id, &loop_.back_edge_sources);
             let is_cold = graph.block(block_id).is_cold;
             body.assign(&graph.block(block_id).body);
             for node in body.iter().copied() {
+                // NB: Hoisting below unsets this for the guards that move.
+                let kept_guard_before = keeps_guard;
                 let data = graph.node(node);
+                keeps_guard |= data.op.info().guards_later_loads;
                 let mut properties = data.op.properties();
                 // OPTIMIZATION: Nothing writes these slots, so their loads leave even loops that call, like the
                 //               reloads the builder puts at loop headers (see `GraphBuilder::merge()`).
@@ -334,21 +340,10 @@ pub fn run(graph: &mut Graph, work: &Zone, dominators: &mut Dominators) {
                 //     iterations skip, stay there rather than run whenever the
                 //     loop is entered.
                 let rarely_runs = is_cold || (matches!(data.op, Op::ToBoolean) && !runs_every_iteration);
-                let may_call = properties.is_call
-                    || matches!(
-                        data.op,
-                        Op::SameValue
-                            | Op::StrictlyEquals { .. }
-                            | Op::StringsEqual { .. }
-                            | Op::StringEqualsValue { .. }
-                    );
-                let movable = !matches!(data.op, Op::Refine { .. })
-                    && !(may_call && rarely_runs)
-                    && !properties.can_lazy_exit
-                    && !properties.allocates
-                    && properties.writes.is_empty()
-                    && !properties.runs_code;
-                if !invariant_inputs || !movable {
+                let may_call = lowering_info(data).clobbers != Clobbers::Nothing;
+                let movable =
+                    !matches!(data.op, Op::Refine { .. }) && !(may_call && rarely_runs) && properties.has_no_effects();
+                if !invariant_inputs || !movable || (kept_guard_before && !properties.reads.is_empty()) {
                     continue;
                 }
                 let mut needs_guard = None;
@@ -397,6 +392,7 @@ pub fn run(graph: &mut Graph, work: &Zone, dominators: &mut Dominators) {
                     guarded.push(object);
                 }
                 hoisted.push(node);
+                keeps_guard = kept_guard_before;
             }
         }
         graph.blocks[preheader.index()].body.extend_from_slice(&hoisted);

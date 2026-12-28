@@ -118,29 +118,37 @@ impl StyleEngine {
         }
         self.ensure_invalidation_answerable();
         let current = self.current_invalidation();
+        let mut unmoving = FastSet::default();
         self.retained.projection.any_change_since_seal(|node, change| {
-            current.is_none_or(|(live, map)| self.change_may_affect_layout_geometry(live, map, node, change))
+            current.is_none_or(|(live, map)| {
+                self.change_may_affect_layout_geometry(live, map, node, change, &mut unmoving)
+            })
         })
     }
 
     /// Whether settling `change`, a pending change to one element's facts or relations, may move
     /// layout geometry: whether the elements it restyles may come to match, or stop matching, a
-    /// rule that may move geometry, or substitute the element's attributes.
+    /// rule that may move geometry, or substitute the element's attributes. `unmoving` holds the
+    /// facts asked about before, which no rule that may move geometry tests.
     fn change_may_affect_layout_geometry(
         &self,
         live: &Live,
         map: &InvalidationMap,
         node: StyleNodeID,
         change: ElementChange,
+        unmoving: &mut FastSet<Trigger>,
     ) -> bool {
         let program = &self.retained.rules;
         let rule_moves = |entry: u32| program.rule_may_affect_layout_geometry(live.index.rule_of(entry));
-        let moves = |trigger: Trigger| {
-            map.effects(&trigger).any(|effect| rule_moves(effect.entry))
-                || map.lone_entries(&trigger).any(rule_moves)
-                || map
-                    .queries_testing(&trigger)
-                    .any(|(query, _)| rule_moves(map.relative_entry(query)))
+        // OPTIMIZATION: The same class often changes on many elements at once, so the rules testing a fact are
+        //               only read the first time it is asked about.
+        let mut moves = |trigger: Trigger| {
+            unmoving.insert(trigger)
+                && (map.effects(&trigger).any(|effect| rule_moves(effect.entry))
+                    || map.lone_entries(&trigger).any(rule_moves)
+                    || map
+                        .queries_testing(&trigger)
+                        .any(|(query, _)| rule_moves(map.relative_entry(query))))
         };
         let feature = match change {
             ElementChange::State(fact) => return moves(Trigger::State(fact)),
@@ -301,6 +309,28 @@ mod tests {
         let (mut engine, nodes) = document_with_rules(".anchor:has(.inner) { background-color: green; }");
         add_class(&mut engine, nodes[2], "inner");
         assert!(!engine.pending_transaction_may_affect_layout_geometry());
+    }
+
+    #[test]
+    fn cursor_facts_keep_the_installed_styles_of_their_frame() {
+        let (mut engine, nodes) = linear_document();
+        let sheet = add_sheet(&mut engine, TreeScopeID::DOCUMENT);
+        start_live(&mut engine, nodes[0]);
+
+        let before = engine.hover_cursor_facts();
+        assert_eq!(before.text_may_be_selected(nodes[1]), Some(true));
+
+        // Change just the style, leaving all the elements and their attributes in place.
+        add_rules(&mut engine, sheet, ":root { user-select: none; }");
+        run_style_update(&mut engine, nodes[0]);
+        let unselectable = engine.hover_cursor_facts();
+        assert_eq!(unselectable.text_may_be_selected(nodes[1]), Some(false));
+
+        add_rules(&mut engine, sheet, ":root { user-select: text; }");
+        run_style_update(&mut engine, nodes[0]);
+        assert_eq!(engine.hover_cursor_facts().text_may_be_selected(nodes[1]), Some(true));
+        assert_eq!(unselectable.text_may_be_selected(nodes[1]), Some(false));
+        assert_eq!(before.text_may_be_selected(nodes[1]), Some(true));
     }
 
     #[test]

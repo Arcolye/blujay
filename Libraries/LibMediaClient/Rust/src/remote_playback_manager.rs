@@ -18,7 +18,6 @@ use libmedia_rust::decoder_error::DecoderError;
 use libmedia_rust::demuxer_scan_state::{CombinedScanState, DemuxerScanState};
 use libmedia_rust::gfx::Size;
 use libmedia_rust::media_source_extensions::MAXIMUM_SOURCE_BUFFERS_PER_PLAYBACK_SESSION;
-use libmedia_rust::media_source_extensions::source_buffer_processor::PublishedState;
 use libmedia_rust::media_time::MediaTimeReader;
 use libmedia_rust::media_timeline::MediaTimeline;
 use libmedia_rust::playback_debug_info::PlaybackDebugInfo;
@@ -31,7 +30,7 @@ use libmedia_rust::time_ranges::{BufferedRanges, Range};
 use libmedia_rust::track::Track;
 use libmedia_rust::track_type::TrackType;
 use libmedia_rust::video_sink_handle::{VideoSinkHandle, allocate_video_sink_handle};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
@@ -50,7 +49,6 @@ pub type DurationChangeCallback = Rc<dyn Fn(Duration)>;
 pub type SeekDecidedCallback = Rc<dyn Fn(SeekDecision)>;
 pub type ErrorCallback = Rc<dyn Fn(DecoderError)>;
 pub type VideoResizeHandler = Rc<dyn Fn(Size<u32>)>;
-pub type DebugInfoReporter = Rc<dyn Fn(PlaybackDebugInfo)>;
 
 struct VideoSink {
     track_identifier: u64,
@@ -81,7 +79,8 @@ struct SourceBufferSource {
 // playback clock through shared memory, so nothing a script observes waits on the server.
 pub struct RemotePlaybackManager {
     client: RefCell<Option<Rc<Client>>>,
-    debug_info_reporter: CallbackSlot<DebugInfoReporter>,
+    debug_info_reporter: CallbackSlot<PlaybackManagerCallback>,
+    latest_debug_info: RefCell<Option<PlaybackDebugInfo>>,
     session_id: u64,
 
     time_reader: RefCell<Option<MediaTimeReader>>,
@@ -178,6 +177,7 @@ impl RemotePlaybackManager {
         Self {
             client: RefCell::new(client),
             debug_info_reporter: CallbackSlot::new(),
+            latest_debug_info: RefCell::new(None),
             session_id,
             time_reader: RefCell::new(None),
             timeline: Cell::new(MediaTimeline::default()),
@@ -552,27 +552,41 @@ impl RemotePlaybackManager {
         }
     }
 
-    pub fn seek(&self, timestamp: Duration, mode: SeekMode) {
+    pub fn seek(self: &Rc<Self>, timestamp: Duration, mode: SeekMode) {
         self.seek_timestamp.set(timestamp);
         self.advance_seek_request_id();
-        self.request_id_of_latest_seek.set(self.latest_seek_request_id.get());
+        let seek_request_id = self.latest_seek_request_id.get();
+        self.request_id_of_latest_seek.set(seek_request_id);
         if PLAYBACK_MANAGER_DEBUG {
             ak::dbgln!(
                 "RemotePlaybackManager({}): Requesting seek {} to {:?} ({}) in {}",
                 self.session_id,
-                self.latest_seek_request_id.get(),
+                seek_request_id,
                 timestamp,
                 mode,
                 self.state()
             );
         }
-        if self.can_send() {
-            self.send(media_server::messages::Seek {
+        let manager = Rc::downgrade(self);
+        let decide = move |decision| {
+            if let Some(manager) = manager.upgrade() {
+                manager.seek_decided(seek_request_id, decision);
+            }
+        };
+        if let Some(client) = self.client() {
+            let request = media_server::messages::Seek {
                 session_id: self.session_id,
-                seek_request_id: self.latest_seek_request_id.get(),
+                seek_request_id,
                 timestamp,
                 mode,
-            });
+            };
+            if let Err(unsent) = client.connection.call_local(request, move |result| {
+                decide(result.map_or(SeekDecision::Skip, |response| response.decision));
+            }) {
+                current_event_loop().deferred_invoke_local(move || unsent.fail());
+            }
+        } else {
+            current_event_loop().deferred_invoke_local(move || decide(SeekDecision::Skip));
         }
         let previous_state = self.state();
         self.seek_is_beginning.set(true);
@@ -610,12 +624,15 @@ impl RemotePlaybackManager {
         }
     }
 
-    // While a reporter is set, the server describes the playback to it at an interval.
-    pub fn set_debug_info_reporter(&self, reporter: Option<DebugInfoReporter>) {
+    // While a reporter is set, the server describes the playback at an interval, and the reporter hears of each.
+    pub fn set_debug_info_reporter(&self, reporter: Option<PlaybackManagerCallback>) {
         let was_reporting = self.debug_info_reporter.is_set();
         let previous_reporter = self.debug_info_reporter.replace(reporter);
         drop(previous_reporter);
         let reports = self.debug_info_reporter.is_set();
+        if !reports {
+            self.clear_latest_debug_info();
+        }
         if reports != was_reporting && self.can_send() {
             self.send(media_server::messages::SetPlaybackSessionReportsDebugInfo {
                 session_id: self.session_id,
@@ -626,8 +643,17 @@ impl RemotePlaybackManager {
 
     pub(crate) fn debug_info_reported(&self, info: PlaybackDebugInfo) {
         if let Some(reporter) = self.debug_info_reporter.get() {
-            reporter(info);
+            *self.latest_debug_info.borrow_mut() = Some(info);
+            reporter();
         }
+    }
+
+    pub fn latest_debug_info(&self) -> Ref<'_, Option<PlaybackDebugInfo>> {
+        self.latest_debug_info.borrow()
+    }
+
+    pub fn clear_latest_debug_info(&self) {
+        self.latest_debug_info.take();
     }
 
     pub fn set_audio_group(&self, audio_group: PlaybackGroupId) {
@@ -1050,7 +1076,7 @@ impl RemotePlaybackManager {
         self.dispatch_seekable_ranges_change();
     }
 
-    pub(crate) fn seek_decided(&self, seek_request_id: u64, decision: SeekDecision) {
+    fn seek_decided(&self, seek_request_id: u64, decision: SeekDecision) {
         if seek_request_id != self.request_id_of_latest_seek.get() {
             return;
         }
@@ -1169,34 +1195,6 @@ impl RemotePlaybackManager {
     pub(crate) fn source_buffer_coded_frames_processed(&self, source_buffer_id: u64, group_end_timestamp: Duration) {
         if let Some(source_buffer) = self.find_source_buffer(source_buffer_id) {
             source_buffer.coded_frames_processed(group_end_timestamp);
-        }
-    }
-
-    pub(crate) fn source_buffer_append_completed(
-        &self,
-        source_buffer_id: u64,
-        append_generation: u64,
-        state: PublishedState,
-    ) {
-        if let Some(source_buffer) = self.find_source_buffer(source_buffer_id) {
-            source_buffer.append_completed(append_generation, state);
-        }
-    }
-
-    pub(crate) fn source_buffer_append_failed(
-        &self,
-        source_buffer_id: u64,
-        append_generation: u64,
-        state: PublishedState,
-    ) {
-        if let Some(source_buffer) = self.find_source_buffer(source_buffer_id) {
-            source_buffer.append_failed(append_generation, state);
-        }
-    }
-
-    pub(crate) fn source_buffer_removal_completed(&self, source_buffer_id: u64, state: PublishedState) {
-        if let Some(source_buffer) = self.find_source_buffer(source_buffer_id) {
-            source_buffer.removal_completed(state);
         }
     }
 }

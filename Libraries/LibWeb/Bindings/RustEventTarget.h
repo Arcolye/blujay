@@ -6,7 +6,6 @@
 
 #pragma once
 
-#include <LibWeb/Bindings/RustInterface.h>
 #include <LibWeb/DOM/EventTarget.h>
 
 namespace Web::Bindings {
@@ -14,36 +13,18 @@ namespace Web::Bindings {
 // The EventTarget that an object of an interface implemented in Rust owns, whose wrappers are the object's
 // (Libraries/LibWeb/Bindings/Rust/src/bindings/event_target.rs).
 class RustEventTarget final : public DOM::EventTarget {
-    WEB_NON_IDL_WRAPPABLE(RustEventTarget, DOM::EventTarget);
+    GC_CELL(RustEventTarget, DOM::EventTarget);
     GC_DECLARE_ALLOCATOR(RustEventTarget);
 
 public:
-    // https://dom.spec.whatwg.org/#get-the-parent
-    using GetTheParent = RustEventTarget* (*)(RustInterfaceCell * owner);
-    using EventListenerListChanged = void (*)(RustInterfaceCell* owner);
-
     static GC::Ref<RustEventTarget> create();
 
-    void set_owner(InterfaceName, RustInterfaceCell&, GetTheParent);
-    void set_event_listener_list_changed_steps(EventListenerListChanged steps)
-    {
-        m_event_listener_list_changed = steps;
-        set_event_target_core_flag(DOM::RustFFI::EVENT_TARGET_HAS_EVENT_LISTENER_LIST_CHANGED_STEPS);
-    }
-
 private:
-    RustEventTarget() = default;
+    RustEventTarget();
 
-    virtual EventTarget* get_parent(DOM::Event const&) override;
-    virtual void event_listener_list_changed() override;
-    virtual bool is_owned_by_rust_interface_object() const override { return true; }
-    virtual RustInterfaceCell* rust_interface_owner(InterfaceName&) override;
     virtual void visit_edges(Visitor&) override;
 
-    InterfaceName m_owner_interface_name { InterfaceName::Unknown };
-    GC::Ptr<RustInterfaceCell> m_owner;
-    GetTheParent m_get_the_parent { nullptr };
-    EventListenerListChanged m_event_listener_list_changed { nullptr };
+    DOM::RustFFI::RustEventTargetCore m_core {};
 };
 
 }

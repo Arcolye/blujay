@@ -17,11 +17,12 @@ use crate::css::css_pixels::{CssPixels, FIXED_POINT_DENOMINATOR};
 use crate::css::declaration_block::DeclarationBlockHeader;
 use crate::css::property_metadata::{longhands_for_shorthand, property_id, property_is_shorthand};
 use crate::css::serialize::shorthand_value_of_longhands;
+use crate::css::style::computed_style_read;
 use crate::css::style_compute::{absolute_size_font_mapping, font_family_is_monospace};
 use crate::css::style_value::{RetainedStyleValueData, StyleValueData};
 use crate::css::style_value_arc::StyleValueArc;
 use crate::dom::editability;
-use crate::dom::element::as_element;
+use crate::dom::element::{as_element, inline_style_declarations};
 use crate::dom::element_factory::create_element_in_html_namespace;
 use crate::dom::element_factory::{self, CreatedElementName};
 use crate::dom::hooks::{self, DIRECTIONALITY_LTR, ResolvedDisplay};
@@ -39,8 +40,6 @@ use crate::editing::history;
 use crate::html::directionality::directionality;
 use crate::html::presentational_hints::parse_legacy_font_size;
 use crate::stage::MainThread;
-
-crate::stage::main_thread_ffi_entries!(without_host);
 
 pub(crate) fn is_text(node: NodeRef) -> bool {
     node.class_id().is_a(NodeClassId::Text)
@@ -218,7 +217,7 @@ pub(crate) fn resolved_value(
     node: NodeRef,
     property: u16,
 ) -> Option<RetainedStyleValueData> {
-    hooks::resolved_value(main_thread, nearest_inclusive_ancestor_element(node)?, property)
+    computed_style_read::resolved_value(main_thread, nearest_inclusive_ancestor_element(node)?, property)
 }
 
 /// The value that the declarations `block` set the property numbered `property` to, and whether they do so with
@@ -252,7 +251,7 @@ pub(crate) fn property_in_style_attribute(
     element: NodeRef,
     property: u16,
 ) -> Option<StyleValueArc> {
-    let block = hooks::inline_style_declarations(main_thread, element)?;
+    let block = inline_style_declarations(main_thread, element)?;
     declared_value(&block, property).map(|(value, _)| value)
 }
 
@@ -2542,6 +2541,11 @@ pub(crate) fn move_node_preserving_ranges(
 
         let new_next_sibling = child_at_index(new_parent, new_index as usize);
         history::insert_node_before(main_thread, node, new_parent, new_next_sibling);
+
+        // NB: The ranges only follow the node if it was inserted.
+        if node.parent() != Some(new_parent) {
+            return;
+        }
 
         for (index, preserved_range) in preserved_ranges.iter().enumerate() {
             let adjust_boundary = |(mut boundary_node, mut boundary_offset): BoundaryPoint| -> BoundaryPoint {

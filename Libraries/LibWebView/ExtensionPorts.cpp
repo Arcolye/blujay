@@ -61,12 +61,6 @@ static void deliver(PortEnd const& end, StringView event_name, String const& arg
         end.page->async_deliver_extension_event(end.document_id, end.content_script_extension_uuid, token, MUST(String::from_utf8(event_name)), arguments_json);
 }
 
-static void respond(PortEnd const& end, u64 request_id, Optional<String> error, Optional<String> result_json)
-{
-    if (end.page->is_open())
-        end.page->async_deliver_extension_api_response(end.document_id, end.content_script_extension_uuid, request_id, move(error), move(result_json));
-}
-
 // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/runtime/Port#ondisconnect
 static void tell_of_disconnect(PortEnd const& end, u64 port_id, Optional<StringView> error = {})
 {
@@ -101,28 +95,29 @@ static ErrorOr<void, String> check_port_limits(Extension const& extension, PortE
 }
 
 // Gives the port its ID, which the opener learns first, and tells the receivers of it.
-static void open(Extension const& extension, PortEnd opener, u64 request_id, Vector<PortEnd> receivers, StringView event_arguments_tail)
+static void open(Extension const& extension, PortEnd opener, ExtensionAPIReply const& reply, Vector<PortEnd> receivers, StringView event_arguments_tail)
 {
     auto port_id = Extension::allocate_event_token();
-    respond(opener, request_id, {}, String::number(port_id));
+    reply({}, String::number(port_id));
     if (receivers.is_empty()) {
         tell_of_disconnect(opener, port_id, Extension::no_message_receiver_error);
         return;
     }
     auto arguments_json = MUST(String::formatted("[{},{}]", port_id, event_arguments_tail));
+    auto event = opener.content_script_extension_uuid == extension.user_script_context_id() ? "runtime.onUserScriptConnect"sv : "runtime.onConnect"sv;
     Port port { extension.uuid(), move(opener), {}, false, {} };
     for (auto& receiver : receivers) {
         // NB: The token of the event is the ID of the port, which the document answers with whether it listens.
-        deliver(receiver, "runtime.onConnect"sv, arguments_json, port_id);
+        deliver(receiver, event, arguments_json, port_id);
         port.receivers.append({ move(receiver), true });
     }
     ports().set(port_id, move(port));
 }
 
-void connect(Extension const& extension, PortEnd opener, String const& sender_json, u64 request_id, String const& name_json)
+void connect(Extension const& extension, PortEnd opener, String const& sender_json, ExtensionAPIReply const& reply, String const& name_json)
 {
     if (auto result = check_port_limits(extension, opener); result.is_error()) {
-        respond(opener, request_id, result.release_error(), {});
+        reply(result.release_error(), {});
         return;
     }
     Vector<PortEnd> receivers;
@@ -131,25 +126,25 @@ void connect(Extension const& extension, PortEnd opener, String const& sender_js
             return;
         receivers.append({ page, document_id, {} });
     });
-    open(extension, move(opener), request_id, move(receivers), MUST(String::formatted("{},{}", name_json, sender_json)));
+    open(extension, move(opener), reply, move(receivers), MUST(String::formatted("{},{}", name_json, sender_json)));
 }
 
-void connect_to_tab(Extension const& extension, PortEnd opener, URL::URL const& sender_url, u64 request_id, CanonicalTraversable const& traversable, Optional<u64> frame_id, String const& name_json)
+void connect_to_tab(Extension const& extension, PortEnd opener, URL::URL const& sender_url, ExtensionAPIReply const& reply, CanonicalTraversable const& traversable, Optional<u64> frame_id, String const& name_json)
 {
     if (auto result = check_port_limits(extension, opener); result.is_error()) {
-        respond(opener, request_id, result.release_error(), {});
+        reply(result.release_error(), {});
         return;
     }
     JsonObject sender;
     sender.set("id"sv, extension.id());
     sender.set("url"sv, sender_url.serialize());
     Vector<PortEnd> receivers;
-    ExtensionContentScripts::for_each_document(extension, [&](WebContentPage& page, CanonicalNavigable const& navigable) {
+    ExtensionContentScripts::for_each_messaging_context(extension, [&](WebContentPage& page, CanonicalNavigable const& navigable, String const& context_id) {
         if (&page.traversable() != &traversable || (frame_id.has_value() && navigable.extension_frame_id() != *frame_id))
             return;
-        receivers.append({ page, navigable.active_document().id(), extension.uuid() });
+        receivers.append({ page, navigable.active_document().id(), context_id });
     });
-    open(extension, move(opener), request_id, move(receivers), MUST(String::formatted("{},{}", name_json, sender.serialized())));
+    open(extension, move(opener), reply, move(receivers), MUST(String::formatted("{},{}", name_json, sender.serialized())));
 }
 
 static void close_native_port(u64 port_id, Optional<StringView> error)
@@ -162,15 +157,15 @@ static void close_native_port(u64 port_id, Optional<StringView> error)
 }
 
 // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/runtime/connectNative
-void connect_to_native_application(Extension const& extension, PortEnd opener, u64 request_id, String const& host_json)
+void connect_to_native_application(Extension const& extension, PortEnd opener, ExtensionAPIReply const& reply, String const& host_json)
 {
     if (auto result = check_port_limits(extension, opener); result.is_error()) {
-        respond(opener, request_id, result.release_error(), {});
+        reply(result.release_error(), {});
         return;
     }
     // An application runs for a while after its port closes, and counts until it has exited.
     if (ExtensionNativeApplication::running_count(extension.id()) >= max_native_applications_per_extension) {
-        respond(opener, request_id, "Too many native applications are running"_string, {});
+        reply("Too many native applications are running"_string, {});
         return;
     }
 
@@ -179,7 +174,7 @@ void connect_to_native_application(Extension const& extension, PortEnd opener, u
     auto application = ExtensionNativeApplication::launch(path, host.get_string("manifestPath"sv)->to_byte_string(), extension.id());
     if (application.is_error()) {
         warnln("Unable to start the native messaging host {}: {}", path, application.error());
-        respond(opener, request_id, MUST(String::from_utf8(ExtensionNativeApplication::start_error)), {});
+        reply(MUST(String::from_utf8(ExtensionNativeApplication::start_error)), {});
         return;
     }
 
@@ -191,23 +186,23 @@ void connect_to_native_application(Extension const& extension, PortEnd opener, u
     application.value()->on_close = [port_id](Optional<StringView> error) {
         close_native_port(port_id, error);
     };
-    respond(opener, request_id, {}, String::number(port_id));
+    reply({}, String::number(port_id));
     ports().set(port_id, Port { extension.uuid(), move(opener), {}, false, application.release_value() });
 }
 
-void post_message(Extension const& extension, PortEnd const& from, u64 request_id, u64 port_id, String const& message_json)
+void post_message(Extension const& extension, PortEnd const& from, ExtensionAPIReply const& reply, u64 port_id, String const& message_json)
 {
     auto port = ports().get(port_id);
     if (!port.has_value() || port->extension_uuid != extension.uuid()) {
-        respond(from, request_id, "The port is closed"_string, {});
+        reply("The port is closed"_string, {});
         return;
     }
     if (port->native_application && is_same_end(port->opener, from)) {
         if (port->native_application->post_message(message_json)) {
-            respond(from, request_id, {}, {});
+            reply({}, {});
             return;
         }
-        respond(from, request_id, MUST(String::from_utf8(ExtensionNativeApplication::communication_error)), {});
+        reply(MUST(String::from_utf8(ExtensionNativeApplication::communication_error)), {});
         close_native_port(port_id, ExtensionNativeApplication::communication_error);
         return;
     }
@@ -218,16 +213,16 @@ void post_message(Extension const& extension, PortEnd const& from, u64 request_i
     } else if (port->receivers.find_first_index_if([&](auto const& receiver) { return is_same_end(receiver.end, from); }).has_value()) {
         deliver(port->opener, "runtime.onPortMessage"sv, arguments_json);
     } else {
-        respond(from, request_id, "The port is closed"_string, {});
+        reply("The port is closed"_string, {});
         return;
     }
-    respond(from, request_id, {}, {});
+    reply({}, {});
 }
 
-void disconnect(Extension const& extension, PortEnd const& from, u64 request_id, u64 port_id)
+void disconnect(Extension const& extension, PortEnd const& from, ExtensionAPIReply const& reply, u64 port_id)
 {
     // NB: A port that is closed already, or that is not the extension's, has nothing to close.
-    respond(from, request_id, {}, {});
+    reply({}, {});
     auto it = ports().find(port_id);
     if (it == ports().end() || it->value.extension_uuid != extension.uuid())
         return;
@@ -287,11 +282,16 @@ static void close_ends(Function<bool(PortEnd const&)> const& is_gone)
     }
 }
 
-void document_did_go_away(Web::HTML::CrossProcessId document_id)
+void user_scripts_revoked(String const& context_id)
+{
+    close_ends([&](PortEnd const& end) { return end.content_script_extension_uuid == context_id; });
+}
+
+void document_did_go_away(WebContentPage const& page, Web::HTML::CrossProcessId document_id)
 {
     if (ports().is_empty())
         return;
-    close_ends([&](PortEnd const& end) { return end.document_id == document_id; });
+    close_ends([&](PortEnd const& end) { return end.page == &page && end.document_id == document_id; });
 }
 
 void page_did_close(WebContentPage& page)

@@ -25,6 +25,25 @@ pub const PRIVATE_STORE_ID: &str = "firefox-private";
 /// Prefix for keyed private session stores (e.g., per-folder private sessions).
 pub const PRIVATE_STORE_PREFIX: &str = "firefox-private-";
 
+/// A window or download always uses the cookie store of its session. An extension cannot pick the store of an Isolated
+/// or Private folder for a new one.
+pub(super) fn check_store(store: &str, is_private: bool, has_cookies_permission: bool) -> Result<(), String> {
+    if !has_cookies_permission {
+        return Err(format!("No permission for cookieStoreId: {store}"));
+    }
+    match store {
+        DEFAULT_STORE_ID if is_private => {
+            Err("Illegal to set non-private cookieStoreId in a private window".to_owned())
+        }
+        PRIVATE_STORE_ID if !is_private => {
+            Err("Illegal to set private cookieStoreId in a non-private window".to_owned())
+        }
+        DEFAULT_STORE_ID | PRIVATE_STORE_ID => Ok(()),
+        _ if store.starts_with("firefox-container-") => Err("Contextual identities are currently disabled".to_owned()),
+        _ => Err(format!("Illegal cookieStoreId: {store}")),
+    }
+}
+
 /// The most cookies that getAll() gives. It rejects a call that matches more.
 // FIXME: Give every matching cookie, once the answer can come in parts.
 pub const MAX_GET_ALL_COOKIES: usize = 10_000;
@@ -340,7 +359,10 @@ impl ExtraStore {
 
 /// The store that a call names, if it is one that the extension may use.
 enum Store {
-    Known { id: String, is_private: bool },
+    Known {
+        id: String,
+        is_private: bool,
+    },
     /// A store that does not exist, which a query finds nothing in.
     Missing(String),
 }
@@ -358,7 +380,7 @@ impl Store {
     }
 }
 
-fn store_id(is_private: bool) -> &'static str {
+pub(super) fn store_id(is_private: bool) -> &'static str {
     if is_private { PRIVATE_STORE_ID } else { DEFAULT_STORE_ID }
 }
 

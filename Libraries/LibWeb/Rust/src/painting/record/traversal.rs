@@ -53,13 +53,6 @@ pub(crate) fn record_display_list(
     result
 }
 
-/// The tape of a display list of `chunks`, each as its recording or the publication of that recording left it.
-fn tape_of(chunks: &[Arc<RecordedChunk>]) -> Arc<RecordedDisplayList> {
-    Arc::new(RecordedDisplayList::of_chunks(
-        chunks.iter().map(|chunk| &**chunk.latest()),
-    ))
-}
-
 fn record_display_list_impl<O: Observer>(
     source: &PaintSource<'_>,
     scratch: &mut RecordingScratch,
@@ -129,7 +122,6 @@ fn record_display_list_impl<O: Observer>(
         ink_bounds_audit: super::ink_bounds::InkBoundsAudit::new(),
         source_recording,
         run_draws_vector_image_placeholders: false,
-        run_image_draws: Vec::new(),
         live_producer: false,
         producer_reads_window_focus: std::cell::Cell::new(false),
         producer_reads_accumulated_scale: std::cell::Cell::new(false),
@@ -152,7 +144,7 @@ fn record_display_list_impl<O: Observer>(
     let prologue = recorder.take_run_chunk();
     let prologue_id = prologue.as_ref().map(|chunk| chunk.recorded().id);
     let has_inspector_overlays = inputs.inspector_highlight.is_some()
-        || inputs.grid_overlays.is_some()
+        || !inputs.grid_overlays.is_empty()
         || !inputs.flex_overlays.is_empty()
         || inputs.caret_debug_rect.is_some();
     let find_in_page_current_match_bounces =
@@ -186,28 +178,21 @@ fn record_display_list_impl<O: Observer>(
                 && !frame.find_in_page_current_match_bounces
                 && frame.find_in_page_dim_opacity == inputs.find_in_page_dim_opacity
         })
-        .map(|(frame, root)| {
-            (
-                Arc::clone(&frame.chunks),
-                Arc::clone(&frame.display_list),
-                Arc::clone(root),
-            )
-        });
+        .map(|(frame, root)| (Arc::clone(&frame.chunks), Arc::clone(root)));
     let reuses_from_published_recording = published_root.is_some() && unchanged_frame.is_none();
-    let (chunks, display_list, recorded_root) = match unchanged_frame {
-        Some((chunks, display_list, root)) => {
+    let (chunks, recorded_root) = match unchanged_frame {
+        Some((chunks, root)) => {
             recorder
                 .observer
                 .observe(|log| log.leaf(Operation::Scope(root_scope), Action::Copy, false));
-            (chunks, display_list, Some(root))
+            (chunks, Some(root))
         }
         None if inputs.records_without_visual_contexts => {
             recorder.trace_paint(Operation::Named(None, "svg-image-document"), |recorder| {
                 recorder.record_svg_image_document(viewport);
             });
             let chunks: Arc<[Arc<RecordedChunk>]> = prologue.into_iter().chain(recorder.take_run_chunk()).collect();
-            let display_list = tape_of(&chunks);
-            (chunks, display_list, None)
+            (chunks, None)
         }
         None => {
             let recorded_root = Assembler::new(
@@ -232,8 +217,7 @@ fn record_display_list_impl<O: Observer>(
                 chunks.extend(recorder.take_run_chunk());
             }
             let chunks: Arc<[Arc<RecordedChunk>]> = chunks.into();
-            let display_list = tape_of(&chunks);
-            (chunks, display_list, Some(recorded_root))
+            (chunks, Some(recorded_root))
         }
     };
     recorder.ink_bounds_audit.report();
@@ -262,7 +246,6 @@ fn record_display_list_impl<O: Observer>(
         root_group_color,
         hit_test_items_stamp: source.hit_test_items_stamp(),
         chunks,
-        display_list,
         recorded_root,
         window: window.clone(),
         has_blocking_wheel_event_listeners,
@@ -272,8 +255,6 @@ fn record_display_list_impl<O: Observer>(
         accumulated_scales,
         capture_log: recorder.observer.finish(),
         vector_image_ids_by_request: Vec::new(),
-        // The publication gathers these from the chunks, which include those reused from the recording before.
-        image_draw_scales: Arc::default(),
         resources: Default::default(),
         display_list_id: 0,
         surface_clear_color: None,
@@ -348,7 +329,7 @@ fn require_only_what_misses_the_window_is_left_out(
 ) {
     use crate::painting::display_list::builder::{bounding_rect_computed_from_payload, for_each_command};
     use crate::painting::display_list::chunks::chunks_of;
-    let (windowed, whole) = (&of_window.display_list, &of_whole_document.display_list);
+    let (windowed, whole) = (of_window.display_list(), of_whole_document.display_list());
     let mut chunks_of_window = chunks_of(&windowed.bytes, &windowed.command_runs, &windowed.chunks).peekable();
     for (chunk, bytes, runs) in chunks_of(&whole.bytes, &whole.command_runs, &whole.chunks) {
         let is_the_same_chunk = chunks_of_window
@@ -439,7 +420,7 @@ fn reused_output_is_verified() -> bool {
 fn require_same_recording(assembled: &RecordingOutput, from_scratch: &RecordingOutput) {
     use crate::painting::display_list::builder::{bounding_rect_computed_from_payload, for_each_command};
     use crate::painting::display_list::chunks::{chunk_id, chunks_of};
-    let (assembled_list, scratch_list) = (&assembled.display_list, &from_scratch.display_list);
+    let (assembled_list, scratch_list) = (assembled.display_list(), from_scratch.display_list());
     let assembled_bytes = without_vector_image_ids(&assembled_list.bytes);
     let scratch_bytes = without_vector_image_ids(&scratch_list.bytes);
     if assembled_bytes != scratch_bytes {
@@ -480,7 +461,7 @@ fn require_same_recording(assembled: &RecordingOutput, from_scratch: &RecordingO
             .collect()
     };
     assert!(
-        chunk_ends(assembled_list) == chunk_ends(scratch_list),
+        chunk_ends(&assembled_list) == chunk_ends(&scratch_list),
         "A recording cut its tape into other chunks than recording from scratch does"
     );
     for (chunk, bytes, runs) in chunks_of(

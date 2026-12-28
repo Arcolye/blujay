@@ -16,11 +16,13 @@
 
 use core::cell::Cell;
 
+use libgc_api::Trace;
+
 use crate::bytecode::executable::StaticPropertyLookupCacheSite;
 use crate::gc::class::{Class, GcCell, define_cell};
-use crate::gc::visitor::{Trace, Visitor};
 use crate::interpreter::vm::Vm;
 use crate::layout::cell::{CellHeader, Gc};
+use crate::layout::member::RecordedCell;
 use crate::layout::object::Object;
 use crate::layout::value::Value;
 use crate::runtime::common_property_names::NAMES;
@@ -86,9 +88,11 @@ enum DefaultConversion {
 }
 
 #[repr(C)]
+#[derive(Trace)]
 pub struct SpecialPropertyCache {
     header: CellHeader,
     /// The class of the objects the cache knows of, since objects of different classes can have the same shape.
+    #[gc(untraced)]
     class: Cell<Option<&'static Class>>,
     /// Whether objects of more than one class had the shape, which the cache gives up on.
     gave_up: Cell<bool>,
@@ -96,27 +100,17 @@ pub struct SpecialPropertyCache {
     generation: Cell<u32>,
     /// The validity of the shape of the prototype of the objects that the cache watches in this generation, which it
     /// only watches once.
-    watched_prototype_chain_validity: Cell<Option<Gc<WatchpointSet>>>,
+    watched_prototype_chain_validity: RecordedCell<Option<Gc<WatchpointSet>>>,
     /// What Get of each key gives, or empty while that is not known.
-    values: [Cell<Value>; SPECIAL_PROPERTY_KEY_COUNT],
+    values: [RecordedCell<Value>; SPECIAL_PROPERTY_KEY_COUNT],
     /// What %Object.prototype.toString% gives for the objects, while that is known.
-    object_to_string: Cell<Option<Gc<PrimitiveString>>>,
+    object_to_string: RecordedCell<Option<Gc<PrimitiveString>>>,
     /// Whether ToPrimitive gives object_to_string with the preferred type string, and with the others.
+    #[gc(untraced)]
     default_conversions: [Cell<DefaultConversion>; 2],
 }
 
 define_cell!(SpecialPropertyCache, Other);
-
-// SAFETY: Visits the values and the string the cache knows, and the validity it watches.
-unsafe impl Trace for SpecialPropertyCache {
-    fn trace<'c>(&'c self, visitor: &mut Visitor<'c>) {
-        // NB: The fields are visited in place, so that a collection that moves their cells rewrites them here rather
-        //     than keeping the cells where they are.
-        self.watched_prototype_chain_validity.trace(visitor);
-        self.values.trace(visitor);
-        self.object_to_string.trace(visitor);
-    }
-}
 
 impl SpecialPropertyCache {
     fn create(vm: &Vm) -> Gc<SpecialPropertyCache> {
@@ -125,9 +119,9 @@ impl SpecialPropertyCache {
             class: Cell::new(None),
             gave_up: Cell::new(false),
             generation: Cell::new(0),
-            watched_prototype_chain_validity: Cell::new(None),
-            values: core::array::from_fn(|_| Cell::new(Value::EMPTY)),
-            object_to_string: Cell::new(None),
+            watched_prototype_chain_validity: RecordedCell::new(None),
+            values: core::array::from_fn(|_| RecordedCell::new(Value::EMPTY)),
+            object_to_string: RecordedCell::new(None),
             default_conversions: core::array::from_fn(|_| Cell::new(DefaultConversion::Unknown)),
         })
     }
@@ -203,6 +197,14 @@ fn cache_of(object: &Object) -> Option<Gc<SpecialPropertyCache>> {
     (core::ptr::eq(class, object.class()) && !object.has_unimplemented_properties()).then_some(cache)
 }
 
+/// Whether what the cache knows of `first` also holds for `second`, because they have the same shape and class.
+#[inline]
+pub fn knows_the_same_of(first: &Object, second: &Object) -> bool {
+    first.shape() == second.shape()
+        && core::ptr::eq(first.class(), second.class())
+        && first.has_unimplemented_properties() == second.has_unimplemented_properties()
+}
+
 /// OPTIMIZATION: ToPrimitive(object, preferred_type) when it gives what %Object.prototype.toString% gives for the
 ///               object without running code.
 #[inline]
@@ -258,7 +260,7 @@ pub fn get(vm: &Vm, object: &Object, key: SpecialPropertyKey) -> ThrowCompletion
 
 /// Has the cache of the shape of `object` know that Get(object, key) gives `value`, if that holds without running code
 /// for as long as the watchpoint sets it relies on do not fire.
-fn learn(vm: &Vm, object: &Object, key: SpecialPropertyKey, property_key: &PropertyKey, value: Value) {
+pub(crate) fn learn(vm: &Vm, object: &Object, key: SpecialPropertyKey, property_key: &PropertyKey, value: Value) {
     // NB: The objects of a dictionary shape or of a prototype shape change it in place.
     let shape = object.shape();
     if shape.is_dictionary() || shape.is_prototype_shape() || !object.has_ordinary_named_property_lookup() {

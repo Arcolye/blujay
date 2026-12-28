@@ -8,7 +8,6 @@
 
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
-use core::mem::offset_of;
 
 use ak::Utf16String;
 use libjs_rust::api::{CellRoot, EmbedderCell, Gc, GcRefCell, Realm, Trace, Vm};
@@ -17,13 +16,16 @@ use crate::bindings::cpp_cell::{LentCppCell, cpp_class};
 use crate::bindings::environment_settings_object::settings_object_argument;
 use crate::bindings::event_target::CppEventTarget;
 use crate::bindings::interface::{
-    Inherits, Ref, Wrappable, Wrapped, allocate, cell_from_abi, cell_into_abi, implementation_if_wrapper, upcast,
+    Ref, Wrappable, Wrapped, allocate, cell_from_abi, cell_into_abi, implementation_if_wrapper, upcast,
     with_temporary_execution_context, with_temporary_execution_context_and_callbacks,
 };
 use crate::bindings::promise::promise_from_abi;
 use crate::bindings::world::{self, BrandedCallContext, StoredPromise};
 use crate::bindings::{Exception, MustNotThrow, WebIdlResult};
+use crate::dom::event::inherits_event;
 use crate::dom::event::{Event, EventInit, EventInterface};
+use crate::fetch::infrastructure::http::bodies::CppBody;
+use crate::fetch::infrastructure::http::response_view::CppResponseView;
 use crate::fetch::request::Request;
 use crate::fetch::response::Response;
 use crate::service_worker::extendable_event::{ExtendableEvent, ExtendableEventInit, add_lifetime_promise};
@@ -114,13 +116,7 @@ type WaitingFetchEvent = (u64, Ref<FetchEvent>, CellRoot<EmbedderCell<Wrapped<Fe
 
 impl Wrappable for FetchEvent {}
 
-impl Inherits<ExtendableEvent> for FetchEvent {
-    const PARENT_IS_AT_START: bool = offset_of!(Self, extendable_event) == 0;
-
-    fn parent(&self) -> &ExtendableEvent {
-        &self.extendable_event
-    }
-}
+inherits_event!(FetchEvent, ExtendableEvent, extendable_event);
 
 impl FetchEvent {
     fn create(vm: &Vm, realm: Gc<Realm>, event_type: &Utf16String, event_init: FetchEventInit) -> Ref<Self> {
@@ -276,7 +272,12 @@ impl FetchEvent {
             };
 
             // NB: An opaque filtered response has no body, and the body of its internal response is the one to read.
-            let stream = response_object.response().unsafe_body().map(|body| body.stream());
+            let stream = response_object
+                .record()
+                .unsafe_response()
+                .body
+                .as_ref()
+                .map(CppBody::stream);
 
             // AD-HOC: A response whose body is disturbed or locked gives a network error, matching other engines.
             if stream.is_some_and(|stream| stream.disturbed() || is_readable_stream_locked(stream)) {
@@ -343,7 +344,8 @@ impl FetchEvent {
             let reader = response
                 .and(*self.potential_response_body_reader.borrow())
                 .map_or(core::ptr::null_mut(), cell_into_abi);
-            let response = response.map_or(core::ptr::null_mut(), |response| response.response().as_ptr());
+            let response = response.map(|response| response.engine_response());
+            let response = response.as_ref().map_or(core::ptr::null_mut(), CppResponseView::as_ptr);
             // SAFETY: The context and the function are what C++ passed with the event, which it keeps until it is
             //         called.
             unsafe { (dispatched.on_settled)(dispatched.ctx, outcome as u8, response, reader) };

@@ -27,6 +27,11 @@ enum class HeadlessMode {
     Test,
 };
 
+enum class ShowTerminalStatusLine {
+    No,
+    Yes,
+};
+
 enum class NewWindow {
     No,
     Yes,
@@ -86,6 +91,11 @@ enum class DisableSandbox {
     Yes,
 };
 
+enum class DisableZygote {
+    No,
+    Yes,
+};
+
 enum class ForceVideoDecoderServer {
     No,
     Yes,
@@ -106,6 +116,7 @@ struct BrowserOptions {
     int window_width { 800 };
     int window_height { 600 };
     double device_pixel_ratio { 1.0 };
+    ShowTerminalStatusLine show_terminal_status_line { ShowTerminalStatusLine::Yes };
     NewWindow new_window { NewWindow::No };
     AllowPopups allow_popups { AllowPopups::No };
     DisableScripting disable_scripting { DisableScripting::No };
@@ -119,6 +130,7 @@ struct BrowserOptions {
     Optional<u16> devtools_port;
     EnableContentBlocker enable_content_blocker { EnableContentBlocker::Yes };
     DisableSandbox disable_sandbox { DisableSandbox::No };
+    DisableZygote disable_zygote { DisableZygote::No };
     ForceVideoDecoderServer force_video_decoder_server { ForceVideoDecoderServer::No };
     Vector<ByteString> content_blocker_list_paths {};
     // How much memory a WebContent process may use before it is ended. Zero means that there is no limit, and no value

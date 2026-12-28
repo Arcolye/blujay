@@ -17,10 +17,11 @@ use libjs_rust::api::{
 
 use crate::bindings::conversions::create_uint8_array;
 use crate::bindings::interface::{InterfaceCell, Ref, Wrappable, allocate, create_dictionary_object};
-use crate::bindings::realm_data::{WrapperWorld, wrapper_world_of};
+use crate::bindings::realm_data::wrapper_world_of;
 use crate::bindings::setlike::WorldEntries;
 use crate::bindings::structured_data::{Serializable, SerializationReader, SerializationWriter};
 use crate::bindings::world::{self, BrandedCallContext, StoredValue, ToWorldValue};
+use crate::bindings::wrapper_world::WrapperWorld;
 use crate::bindings::{Exception, WebIdlResult};
 use crate::crypto::crypto_algorithms::hybrid_kem_kind_from_name;
 
@@ -119,7 +120,6 @@ impl InternalAlgorithmData {
 /// keeps the realm of the object alive, and with it the world.
 #[derive(Trace)]
 struct CachedAlgorithmObject {
-    #[gc(untraced)]
     world: WrapperWorld,
     object: StoredValue,
 }
@@ -146,7 +146,7 @@ fn create_key_algorithm_object(cx: &BrandedCallContext<'_>, name: &Utf16String) 
     let object = create_dictionary_object(cx);
     object.create_data_property_or_throw(
         cx.vm(),
-        &PropertyKey::from_utf8("name"),
+        const { &PropertyKey::from_constant_string("name") },
         Value::from_string(PrimitiveString::create(cx.vm(), name.clone())),
     )?;
     Ok(object)
@@ -193,7 +193,7 @@ fn create_algorithm_object(cx: &BrandedCallContext<'_>, algorithm: &InternalAlgo
             )?;
             object.create_data_property_or_throw(
                 vm,
-                &PropertyKey::from_utf8("hash"),
+                const { &PropertyKey::from_constant_string("hash") },
                 Value::from_object(create_key_algorithm_object(cx, hash)?),
             )?;
             Ok(object)
@@ -211,7 +211,7 @@ fn create_algorithm_object(cx: &BrandedCallContext<'_>, algorithm: &InternalAlgo
             let object = create_key_algorithm_object(cx, name)?;
             object.create_data_property_or_throw(
                 vm,
-                &PropertyKey::from_utf8("length"),
+                const { &PropertyKey::from_constant_string("length") },
                 Value::from_i32(i32::from(*length)),
             )?;
             Ok(object)
@@ -220,12 +220,12 @@ fn create_algorithm_object(cx: &BrandedCallContext<'_>, algorithm: &InternalAlgo
             let object = create_key_algorithm_object(cx, name)?;
             object.create_data_property_or_throw(
                 vm,
-                &PropertyKey::from_utf8("hash"),
+                const { &PropertyKey::from_constant_string("hash") },
                 Value::from_object(create_key_algorithm_object(cx, hash)?),
             )?;
             object.create_data_property_or_throw(
                 vm,
-                &PropertyKey::from_utf8("length"),
+                const { &PropertyKey::from_constant_string("length") },
                 Value::from_f64(f64::from(*length)),
             )?;
             Ok(object)
@@ -234,7 +234,7 @@ fn create_algorithm_object(cx: &BrandedCallContext<'_>, algorithm: &InternalAlgo
             let object = create_key_algorithm_object(cx, name)?;
             object.create_data_property_or_throw(
                 vm,
-                &PropertyKey::from_utf8("length"),
+                const { &PropertyKey::from_constant_string("length") },
                 Value::from_f64(f64::from(*length)),
             )?;
             Ok(object)

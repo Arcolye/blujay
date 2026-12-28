@@ -5,6 +5,7 @@
  */
 
 #include <LibTest/TestCase.h>
+#include <LibURL/Parser.h>
 #include <LibWebView/AutocompleteMuxer.h>
 #include <LibWebView/AutocompleteRanker.h>
 #include <LibWebView/Omnibox.h>
@@ -206,7 +207,13 @@ struct Harness {
         // Text completed inline goes where Return goes, and only the completion is selected, even while new rows are
         // on their way.
         if (omnibox.is_inline_completed()) {
-            if (!return_target.has_value() || !return_target->text.bytes_as_string_view().contains(display_text, CaseSensitivity::CaseInsensitive))
+            auto target_contains_display_text = [&] {
+                if (return_target->text.bytes_as_string_view().contains(display_text, CaseSensitivity::CaseInsensitive))
+                    return true;
+                auto target_url = URL::Parser::basic_parse(return_target->text);
+                return target_url.has_value() && WebView::url_for_editing(*target_url).contains(display_text, CaseSensitivity::CaseInsensitive);
+            };
+            if (!return_target.has_value() || !target_contains_display_text())
                 fail("Return ignores the inline completion on display"sv);
             if (!selection_start.has_value() || !display_text.bytes_as_string_view().starts_with(omnibox.query().bytes_as_string_view(), CaseSensitivity::CaseInsensitive))
                 fail("the inline completion does not extend the text as typed"sv);
@@ -583,6 +590,24 @@ TEST_CASE(automatic_default_uses_point_and_percentage_hysteresis)
         search_row("a"sv),
     });
     EXPECT_EQ(harness.omnibox.suggestions().first().text, "https://another.example/"sv);
+}
+
+TEST_CASE(a_visited_host_with_a_port_replaces_a_completion_for_another_host)
+{
+    Harness harness;
+    harness.begin_editing();
+    harness.press_key('d');
+    auto other_host = history_row("https://db.example/"sv, 1000);
+    harness.provider->deliver({ other_host, search_row("d"sv) });
+    EXPECT_EQ(harness.display_text, "db.example"sv);
+
+    harness.press_key('b');
+    auto visited_host = history_row("https://db:8443/"sv, 950);
+    visited_host.is_visited_host = true;
+    harness.provider->deliver({ visited_host, other_host, search_row("db"sv) });
+    EXPECT_EQ(harness.omnibox.suggestions().first().text, visited_host.text);
+    harness.omnibox.return_pressed();
+    EXPECT_EQ(harness.commits.last(), visited_host.text);
 }
 
 TEST_CASE(inline_completion_has_a_larger_stability_margin)
@@ -1706,7 +1731,7 @@ struct ScenarioProfile {
     Vector<WebView::HistoryEntry> history;
     Vector<WebView::AutocompleteBookmark> bookmarks;
     Vector<WebView::StoredOmniboxEngagement> engagements;
-    Optional<WebView::SearchEngine> search_engine { WebView::builtin_search_engines().first() };
+    Optional<WebView::SearchEngine> search_engine { { "Bing"_string, "https://www.bing.com/search?q=%s"_string } };
 
     void visit(StringView url, StringView title, i64 direct_visit_count, bool has_favicon = true)
     {
@@ -1856,6 +1881,27 @@ ScenarioProfile reddit_profile()
     return profile;
 }
 
+}
+
+TEST_CASE(deleting_a_visited_hosts_port_submits_the_search)
+{
+    ScenarioProfile profile;
+    profile.visit("https://db:8443/"sv, "Database"sv, 1);
+    Scenario scenario(move(profile));
+    scenario.type("db"sv);
+    EXPECT_EQ(scenario.harness.display_text, "db:8443"sv);
+    EXPECT_EQ(scenario.harness.selection_start, 2u);
+    EXPECT_EQ(scenario.return_destination(), "https://db:8443/"sv);
+
+    scenario.harness.press_backspace();
+    EXPECT_EQ(scenario.harness.display_text, "db"sv);
+    EXPECT(scenario.return_searches());
+    scenario.deliver();
+    EXPECT(scenario.top_row_is_highlighted());
+    EXPECT_EQ(scenario.top_row().source, AutocompleteSuggestionSource::Search);
+    scenario.harness.omnibox.return_pressed();
+    EXPECT_EQ(scenario.harness.commits.last(), "db"sv);
+    EXPECT_EQ(scenario.harness.commit_destination_kinds.last(), WebView::OmniboxDestinationKind::Search);
 }
 
 TEST_CASE(scenario_typing_a_visited_site_completes_it_with_its_favicon)
@@ -2059,10 +2105,34 @@ TEST_CASE(scenario_typed_text_that_looks_like_an_address_also_offers_a_search)
 
     // The search goes to the search engine, though its text reads as an address.
     auto const& search_engine = scenario.profile.search_engine;
-    auto search_url = WebView::url_for_omnibox_destination("setup.py"sv, WebView::OmniboxDestinationKind::Search, search_engine, WebView::AppendTLD::No);
-    EXPECT(search_url.has_value() && search_url->serialize() == search_engine->format_search_query_for_navigation("setup.py"sv));
-    auto address_url = WebView::url_for_omnibox_destination("setup.py"sv, WebView::OmniboxDestinationKind::URL, search_engine, WebView::AppendTLD::No);
-    EXPECT(address_url.has_value() && address_url->serialize() == "https://setup.py/"sv);
+    auto search = WebView::resolve_omnibox_destination("setup.py"sv, WebView::OmniboxDestinationKind::Search, search_engine, WebView::AppendTLD::No);
+    EXPECT_EQ(search.get<WebView::OmniboxSearch>().url.serialize(), search_engine->format_search_query_for_navigation("setup.py"sv));
+    auto address = WebView::resolve_omnibox_destination("setup.py"sv, WebView::OmniboxDestinationKind::URL, search_engine, WebView::AppendTLD::No);
+    EXPECT_EQ(address.get<WebView::OmniboxNavigation>().url.serialize(), "https://setup.py/"sv);
+}
+
+TEST_CASE(destination_of_committed_text)
+{
+    using WebView::AppendTLD;
+    using WebView::OmniboxDestinationKind;
+    WebView::SearchEngine engine { "Example"_string, "https://search.example/?q=%s"_string };
+
+    auto resolve = [](StringView text, OmniboxDestinationKind kind, Optional<WebView::SearchEngine> const& search_engine, AppendTLD append_tld) {
+        auto destination = WebView::resolve_omnibox_destination(text, kind, search_engine, append_tld);
+        return destination.visit(
+            [](WebView::OmniboxNavigation const& navigation) { return ByteString::formatted("navigate {}", navigation.url); },
+            [](WebView::OmniboxSearch const& search) { return ByteString::formatted("search {}", search.url); },
+            [](WebView::OmniboxExternalURL const& external) { return ByteString::formatted("open {}, or {}", external.url, external.fallback_search_url); },
+            [](Empty) { return ByteString { "nothing" }; });
+    };
+
+    EXPECT_EQ(resolve("panda"sv, OmniboxDestinationKind::Search, engine, AppendTLD::No), "search https://search.example/?q=panda"sv);
+    EXPECT_EQ(resolve("panda"sv, OmniboxDestinationKind::Search, engine, AppendTLD::Yes), "navigate https://panda.com/"sv);
+    EXPECT_EQ(resolve("panda"sv, OmniboxDestinationKind::Search, {}, AppendTLD::Yes), "navigate https://panda.com/"sv);
+    EXPECT_EQ(resolve("panda"sv, OmniboxDestinationKind::Search, {}, AppendTLD::No), "navigate about:settings#search"sv);
+    EXPECT_EQ(resolve("tel:123"sv, OmniboxDestinationKind::URL, engine, AppendTLD::No), "open tel:123, or https://search.example/?q=tel%3A123"sv);
+    EXPECT_EQ(resolve("tel:123"sv, OmniboxDestinationKind::URL, {}, AppendTLD::No), "open tel:123, or None"sv);
+    EXPECT_EQ(resolve("tel:123"sv, OmniboxDestinationKind::Search, engine, AppendTLD::No), "search https://search.example/?q=tel%3A123"sv);
 }
 
 TEST_CASE(scenario_a_typed_address_and_the_same_remote_phrase_offer_one_search)
@@ -2219,4 +2289,46 @@ TEST_CASE(escape_closes_a_popup_that_shows_older_rows)
     EXPECT_EQ(harness.omnibox.escape_pressed(), Omnibox::EscapeAction::ClosedPopup);
     EXPECT(!harness.shown_popup.is_visible);
     EXPECT_EQ(harness.omnibox.escape_pressed(), Omnibox::EscapeAction::EndEditing);
+}
+
+TEST_CASE(completion_and_preview_show_the_decoded_address)
+{
+    Harness harness;
+    harness.begin_editing();
+
+    harness.press_key('b');
+    harness.provider->deliver({ history_row("https://xn--bcher-kva.de/stra%C3%9Fe"sv), search_row("b"sv) });
+    EXPECT_EQ(harness.display_text, "bücher.de/straße"sv);
+
+    harness.display_text = "bücher.de/s"_string;
+    harness.selection_start = {};
+    harness.omnibox.text_edited(harness.display_text, true);
+    harness.provider->deliver({ history_row("https://xn--bcher-kva.de/stra%C3%9Fe"sv), search_row("bücher.de/s"sv) });
+    EXPECT_EQ(harness.display_text, "bücher.de/straße"sv);
+
+    harness.omnibox.return_pressed();
+    EXPECT_EQ(harness.commits.last(), "https://xn--bcher-kva.de/stra%C3%9Fe"sv);
+
+    harness.begin_editing();
+    harness.press_key('q');
+    harness.provider->deliver({ search_row("q"sv), history_row("https://xn--bcher-kva.de/stra%C3%9Fe"sv) });
+    EXPECT(harness.omnibox.select_next_suggestion());
+    EXPECT_EQ(harness.display_text, "https://bücher.de/straße"sv);
+
+    harness.omnibox.return_pressed();
+    EXPECT_EQ(harness.commits.last(), "https://xn--bcher-kva.de/stra%C3%9Fe"sv);
+
+    harness.begin_editing();
+    harness.press_key('q');
+    harness.provider->deliver({ search_row("q"sv), search_row("https://example.com/caf%C3%A9"sv) });
+    EXPECT(harness.omnibox.select_next_suggestion());
+    EXPECT_EQ(harness.display_text, "https://example.com/caf%C3%A9"sv);
+
+    harness.begin_editing();
+    harness.display_text = "example.com/strasse"_string;
+    harness.selection_start = {};
+    harness.omnibox.text_edited(harness.display_text, true);
+    harness.provider->deliver({ search_row("example.com/strasse"sv), history_row("https://example.com/stra%C3%9Fe"sv) });
+    EXPECT(harness.omnibox.select_next_suggestion());
+    EXPECT_EQ(harness.display_text, "https://example.com/straße"sv);
 }

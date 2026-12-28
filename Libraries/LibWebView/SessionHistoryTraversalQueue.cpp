@@ -10,22 +10,15 @@
 
 namespace WebView {
 
-void SessionHistoryTraversalQueue::append_session_history_traversal_steps(SessionHistoryTraversalSteps steps, Optional<RevocableOperation> revocable_operation)
+void SessionHistoryTraversalQueue::append_session_history_traversal_steps(SessionHistoryTraversalSteps steps)
 {
-    m_algorithm_set.append({ {}, move(steps), ++m_last_enqueued_sequence_number, {}, revocable_operation });
+    m_algorithm_set.append({ {}, move(steps), ++m_last_enqueued_sequence_number, {} });
     schedule_processing();
-}
-
-bool SessionHistoryTraversalQueue::remove_steps_of_revoked_operation(RevocableOperation const& operation)
-{
-    return m_algorithm_set.remove_first_matching([&](auto const& item) {
-        return item.revocable_operation == operation;
-    });
 }
 
 void SessionHistoryTraversalQueue::append_session_history_synchronous_navigation_steps(Web::HTML::CrossProcessId target_navigable, RefPtr<CanonicalSessionHistoryEntry> target_entry, SessionHistoryTraversalSteps steps)
 {
-    m_algorithm_set.append({ target_navigable, move(steps), ++m_last_enqueued_sequence_number, move(target_entry), {} });
+    m_algorithm_set.append({ target_navigable, move(steps), ++m_last_enqueued_sequence_number, move(target_entry) });
     schedule_processing();
 }
 
@@ -57,7 +50,7 @@ Optional<SessionHistoryTraversalQueue::Item> SessionHistoryTraversalQueue::take_
 void SessionHistoryTraversalQueue::process_queue()
 {
     for (;;) {
-        if (m_running_steps && !m_running_steps->is_resolved() && !m_running_steps->is_rejected()) {
+        if (is_running_steps()) {
             m_running_steps->when_resolved([weak_this = make_weak_ptr()](Empty) {
                 if (weak_this)
                     weak_this->process_queue();

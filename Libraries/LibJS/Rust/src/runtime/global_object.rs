@@ -6,6 +6,7 @@
 
 use core::fmt::Write;
 use core::ops::Deref;
+use liballocator::Vector;
 
 use ak::Utf16String;
 use libgc_api::Trace;
@@ -15,7 +16,9 @@ use crate::interpreter::vm::{EvalMode, Vm};
 use crate::layout::cell::Gc;
 use crate::layout::object::Object;
 use crate::layout::value::Value;
-use crate::runtime::abstract_operations::{CallerMode, perform_eval};
+use crate::runtime::abstract_operations::{
+    CallerMode, checked_js_string_length_sum, max_js_string_length, perform_eval,
+};
 use crate::runtime::common_property_names::NAMES;
 use crate::runtime::completion::ThrowCompletionOr;
 use crate::runtime::error::ErrorKind;
@@ -504,8 +507,16 @@ impl GlobalObject {
 
         // 1. Let inputString be ? ToString(string).
         let input_string = string.to_utf16_string(vm)?;
-        let input_string = Utf16View::of_string(&input_string);
 
+        // NB: Step 6 runs before steps 2 to 5, which run no code.
+        // 6. Let R be ℝ(? ToInt32(radix)).
+        let radix = vm.argument(1).to_i32(vm)?;
+
+        Ok(Self::parse_int_string(Utf16View::of_string(&input_string), radix))
+    }
+
+    /// Steps 2 to 16 of parseInt for the string `inputString` and R, which run no code and make no cell.
+    pub(crate) fn parse_int_string(input_string: Utf16View, mut radix: i32) -> Value {
         // 2. Let S be ! TrimString(inputString, start).
         // OPTIMIZATION: We can skip the trimming step when the value already starts with an alphanumeric ASCII character.
         let trimmed_string = if input_string.is_empty() || is_ascii_alphanumeric(input_string.code_unit_at(0)) {
@@ -529,9 +540,6 @@ impl GlobalObject {
             trimmed_view = trimmed_view.substring_view(1, trimmed_view.length_in_code_units() - 1);
         }
 
-        // 6. Let R be ℝ(? ToInt32(radix)).
-        let mut radix = vm.argument(1).to_i32(vm)?;
-
         // 7. Let stripPrefix be true.
         let mut strip_prefix = true;
 
@@ -539,7 +547,7 @@ impl GlobalObject {
         if radix != 0 {
             // a. If R < 2 or R > 36, return NaN.
             if !(2..=36).contains(&radix) {
-                return Ok(js_nan());
+                return js_nan();
             }
 
             // b. If R ≠ 16, set stripPrefix to false.
@@ -592,7 +600,7 @@ impl GlobalObject {
             .take_while(|&code_unit| parse_digit(code_unit).is_some())
             .count();
         if digit_count == 0 {
-            return Ok(js_nan());
+            return js_nan();
         }
         let digits = trimmed_view
             .code_units()
@@ -617,7 +625,7 @@ impl GlobalObject {
         // a. If sign = -1, return -0𝔽.
         // b. Return +0𝔽.
         // 16. Return 𝔽(sign × mathInt).
-        Ok(Value::from_f64(f64::from(sign) * number))
+        Value::from_f64(f64::from(sign) * number)
     }
 
     // 19.2.6.1 decodeURI ( encodedURI ), https://tc39.es/ecma262/#sec-decodeuri-encodeduri
@@ -684,11 +692,25 @@ impl GlobalObject {
         let string = vm.argument(0).to_utf16_string(vm)?;
         let string = Utf16View::of_string(&string);
 
-        // 3. Let R be the empty String.
-        let mut escaped = Vec::with_capacity(string.length_in_code_units());
-
         // 4. Let unescapedSet be the string-concatenation of the ASCII word characters and "@*+-./".
         let unescaped_set = AsciiSet::new(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@*_+-./");
+
+        let mut length = string.length_in_code_units();
+        if length > max_js_string_length() / 6 {
+            for unit in string.code_units() {
+                if !unescaped_set.contains(unit) {
+                    length = checked_js_string_length_sum(
+                        vm,
+                        length,
+                        if unit < 256 { 2 } else { 5 },
+                        ErrorType::StringSizeMustNotOverflow,
+                    )?;
+                }
+            }
+        }
+
+        // 3. Let R be the empty String.
+        let mut escaped = Vec::with_capacity(length);
 
         // 2. Let length be the length of string.
         // 5. Let k be 0.
@@ -826,13 +848,32 @@ fn encode(vm: &Vm, string: Utf16View<'_>, unescaped_set: &str) -> ThrowCompletio
     // 1. Let strLen be the length of string.
     let string_length = string.length_in_code_units();
 
-    // 2. Let R be the empty String.
-    let mut encoded_builder = Vec::with_capacity(string_length);
-
     // 3. Let alwaysUnescaped be the string-concatenation of the ASCII word characters and "-.!~*'()".
     // 4. Let unescapedSet be the string-concatenation of alwaysUnescaped and extraUnescaped.
     // OPTIMIZATION: We pass in the entire unescapedSet as a StringView to avoid an extra allocation.
     let unescaped_set = AsciiSet::new(unescaped_set.as_bytes());
+
+    let mut capacity = string_length;
+    if string_length > max_js_string_length() / 9 {
+        let mut index = 0;
+        capacity = 0;
+        while index < string_length {
+            let point = code_point_at(string, index);
+            let Some(character) = char::from_u32(point.code_point) else {
+                return vm.throw_completion(ErrorKind::URIError, ErrorType::URIMalformed, &[]);
+            };
+            let size = if unescaped_set.contains(string.code_unit_at(index)) {
+                1
+            } else {
+                3 * character.len_utf8()
+            };
+            capacity = checked_js_string_length_sum(vm, capacity, size, ErrorType::StringSizeMustNotOverflow)?;
+            index += point.code_unit_count;
+        }
+    }
+
+    // 2. Let R be the empty String.
+    let mut encoded_builder = Vec::with_capacity(capacity);
 
     // 5. Let k be 0.
     let mut k = 0;
@@ -900,7 +941,7 @@ fn decode_percent_encoded_byte(vm: &Vm, string: Utf16View<'_>, percent_index: us
 // 19.2.6.6 Decode ( string, preserveEscapeSet ), https://tc39.es/ecma262/#sec-decode
 // FIXME: Add spec comments to this implementation. It deviates a lot, so that's a bit tricky.
 fn decode(vm: &Vm, string: Utf16View<'_>, reserved_set: &str) -> ThrowCompletionOr<Utf16String> {
-    let mut decoded_builder = Vec::with_capacity(string.length_in_code_units());
+    let mut decoded_builder = Vector::with_capacity(string.length_in_code_units());
     let mut k = 0;
     while k < string.length_in_code_units() {
         let code_unit = string.code_unit_at(k);

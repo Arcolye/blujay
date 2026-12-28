@@ -23,7 +23,8 @@ use crate::layout::object::Object;
 use crate::layout::value::Value;
 use crate::runtime::array::Array;
 use crate::runtime::array_iterator::{
-    ArrayIterator, iterated_array_like_element, iterated_array_like_length, uses_builtin_array_iterator,
+    ArrayIterator, iterated_array_like_element, iterated_array_like_length, makes_builtin_array_iterator,
+    uses_builtin_array_iterator,
 };
 use crate::runtime::async_from_sync_iterator_prototype::create_async_from_sync_iterator;
 use crate::runtime::common_property_names::NAMES;
@@ -166,10 +167,7 @@ pub fn array_append(
         let rhs_map = source.and_then(|object| object.downcast::<Map>());
         let mut iterator_record = None;
 
-        if (rhs_array.is_some()
-            || source.is_some_and(|object| object.has_parameter_map())
-            || rhs_set.is_some()
-            || rhs_map.is_some())
+        if let Some(source) = source
             && matches!(
                 lhs_array.indexed_storage_kind(),
                 IndexedStorageKind::None | IndexedStorageKind::Packed
@@ -191,8 +189,7 @@ pub fn array_append(
             // OPTIMIZATION: The built-in array iterator yields the packed elements of a simple array
             //               or unmapped arguments whose length still matches the number of elements.
             let realm = current_realm(vm);
-            if let Some(source) = source
-                && uses_builtin_array_iterator(vm, realm, iterator_method)
+            if uses_builtin_array_iterator(vm, realm, iterator_method)
                 && (rhs_array.is_some_and(|array| array.is_simple_packed_array())
                     || is_packed_unmapped_arguments(realm, &source))
                 && source.indexed_packed_element_count() <= u32::MAX - lhs_size
@@ -207,11 +204,7 @@ pub fn array_append(
                 && set_iteration_is_unobservable(vm, current_realm(vm), iterator_method)
                 && rhs_set.set_size() <= (u32::MAX - lhs_size) as usize
             {
-                let mut index = lhs_size;
-                rhs_set.for_each_value(|value| {
-                    lhs_array.indexed_put(index, value, DEFAULT_ATTRIBUTES);
-                    index += 1;
-                });
+                rhs_set.for_each_value(|value| lhs_array.indexed_append(value, DEFAULT_ATTRIBUTES));
                 return SlowPathControl::continue_at(pc + op::ArrayAppend::LENGTH);
             }
             if let Some(rhs_map) = rhs_map
@@ -220,12 +213,20 @@ pub fn array_append(
             {
                 // NB: Creating the entry arrays can trigger garbage collection, which does not modify maps.
                 let realm = current_realm(vm);
-                let mut index = lhs_size;
                 rhs_map.for_each_entry(|key, value| {
                     let entry = Array::create_from(vm, realm, &[key, value]);
-                    lhs_array.indexed_put(index, Value::from_object(entry), DEFAULT_ATTRIBUTES);
-                    index += 1;
+                    lhs_array.indexed_append(Value::from_object(entry), DEFAULT_ATTRIBUTES);
                 });
+                return SlowPathControl::continue_at(pc + op::ArrayAppend::LENGTH);
+            }
+
+            // OPTIMIZATION: Making a builtin array iterator cannot be observed, so take its steps without one.
+            if makes_builtin_array_iterator(vm, realm, &source, iterator_method) {
+                let mut index = 0.0;
+                while let Some((element, next_index)) = asm_try!(vm, pc, fast_array_mode_step(vm, &source, index)) {
+                    lhs_array.indexed_append(element, DEFAULT_ATTRIBUTES);
+                    index = next_index.as_f64();
+                }
                 return SlowPathControl::continue_at(pc + op::ArrayAppend::LENGTH);
             }
 
@@ -236,30 +237,26 @@ pub fn array_append(
             ));
         }
 
-        let mut index = u64::from(lhs_size);
         if let Some(iterator_record) = iterator_record {
             loop {
                 let iterator_value = asm_try!(vm, pc, iterator_step_value(vm, &iterator_record));
                 let Some(iterator_value) = iterator_value else {
                     break;
                 };
-                // NB: The index is truncated to the u32 that indexed_put() takes.
-                lhs_array.indexed_put(index as u32, iterator_value, DEFAULT_ATTRIBUTES);
-                index += 1;
+                lhs_array.indexed_append(iterator_value, DEFAULT_ATTRIBUTES);
             }
             return SlowPathControl::continue_at(pc + op::ArrayAppend::LENGTH);
         }
 
         let result = get_iterator_values(vm, rhs, |iterator_value| {
-            lhs_array.indexed_put(index as u32, iterator_value, DEFAULT_ATTRIBUTES);
-            index += 1;
+            lhs_array.indexed_append(iterator_value, DEFAULT_ATTRIBUTES);
             None
         });
         if result.is_error() {
             return handle_asm_exception(vm, pc, result.value());
         }
     } else {
-        lhs_array.indexed_put(lhs_size, rhs, DEFAULT_ATTRIBUTES);
+        lhs_array.indexed_append(rhs, DEFAULT_ATTRIBUTES);
     }
 
     SlowPathControl::continue_at(pc + op::ArrayAppend::LENGTH)
@@ -321,6 +318,10 @@ pub fn new_regexp(vm: &Vm, pc: u32, instruction: &op::NewRegExp, values: &mut op
     );
     regexp_object.set_realm(realm);
     regexp_object.set_legacy_features_enabled(true);
+    // OPTIMIZATION: Every RegExp object of the literal has the same pattern and flags, so a new one does not have to look
+    //               its compiled regex up by them.
+    let regex = executable.regex_of_literal(pc, || vm.regex_cache().get(&regexp_object.regex_cache_key()));
+    regexp_object.set_cached_regex(regex);
     values.dst = Value::from_object(regexp_object);
     SlowPathControl::continue_at(pc + op::NewRegExp::LENGTH)
 }
@@ -357,11 +358,11 @@ pub fn new_type_error(
     SlowPathControl::continue_at(pc + op::NewTypeError::LENGTH)
 }
 
-// NB: In fast array mode, GetIterator makes no iterator for an array whose iteration nothing can observe. The
-//     iterator register holds the index of the next element as a number, and the next register holds the array.
-//     The done register tells when the iteration is done. IteratorNextUnpack, IteratorStep and
-//     IteratorToArray step it like an array iterator, and IteratorClose closes it like one. Other iterator records
-//     always hold an object in the iterator register.
+// NB: In fast array mode, GetIterator makes no iterator for an array, a typed array or another object that iterates
+//     with a builtin array iterator, like a list of DOM nodes. The iterator register holds the index of the next
+//     element as a number, and the next register holds the object. The done register tells when the iteration is done.
+//     IteratorNextUnpack, IteratorStep and IteratorToArray step it like an array iterator, and IteratorClose closes it
+//     like one. Other iterator records always hold an object in the iterator register.
 
 /// The index of the next element in fast array mode, if the iterator register is in that mode.
 fn fast_array_mode_index(iterator_object: Value) -> Option<f64> {
@@ -375,12 +376,8 @@ fn fast_array_mode_array(vm: &Vm, iterable: Value, method: Gc<FunctionObject>) -
     if !iterable.is_object() {
         return None;
     }
-    let realm = current_realm(vm);
-    if !uses_builtin_array_iterator(vm, realm, method) {
-        return None;
-    }
     let array = iterable.as_object();
-    array.downcast::<Array>().is_some().then_some(array)
+    makes_builtin_array_iterator(vm, current_realm(vm), &array, method).then_some(array)
 }
 
 /// The next step of an iteration in fast array mode at `index`, like %ArrayIteratorPrototype%.next ( ): the element
@@ -430,6 +427,12 @@ pub fn get_iterator(
             pc,
             get_iterator_impl_with_cache(vm, values.iterable, IteratorHint::Async, cache)
         );
+        super::feedback::record_iterator_kind(
+            vm,
+            instruction.keyed_feedback,
+            values.iterable,
+            Some(iterator_record.iterator()),
+        );
         values.dst_iterator_object = Value::from_object(iterator_record.iterator());
         values.dst_iterator_next = iterator_record.next_method();
         values.dst_iterator_done = Value::from_bool(iterator_record.done());
@@ -443,6 +446,7 @@ pub fn get_iterator(
     if instruction.mode == GetIteratorMode::SyncAllowFastArray as u8
         && let Some(array) = fast_array_mode_array(vm, values.iterable, method)
     {
+        super::feedback::record_iterator_kind(vm, instruction.keyed_feedback, values.iterable, None);
         values.dst_iterator_object = Value::from_i32(0);
         values.dst_iterator_next = Value::from_object(array);
         values.dst_iterator_done = Value::FALSE;
@@ -450,6 +454,12 @@ pub fn get_iterator(
     }
 
     let iterator_record = asm_try!(vm, pc, get_iterator_from_method_impl(vm, values.iterable, method));
+    super::feedback::record_iterator_kind(
+        vm,
+        instruction.keyed_feedback,
+        values.iterable,
+        Some(iterator_record.iterator()),
+    );
     values.dst_iterator_object = Value::from_object(iterator_record.iterator());
     values.dst_iterator_next = iterator_record.next_method();
     values.dst_iterator_done = Value::from_bool(iterator_record.done());
@@ -495,7 +505,12 @@ pub fn iterator_close_slow_path(
     SlowPathControl::continue_at(pc + op::IteratorClose::LENGTH)
 }
 
-pub fn iterator_next_unpack(vm: &Vm, pc: u32, values: &mut op::IteratorNextUnpackValues) -> SlowPathControl {
+pub fn iterator_next_unpack(
+    vm: &Vm,
+    pc: u32,
+    _instruction: &op::IteratorNextUnpack,
+    values: &mut op::IteratorNextUnpackValues,
+) -> SlowPathControl {
     if values.iterator_done.as_bool() {
         values.dst_value = Value::UNDEFINED;
         return SlowPathControl::continue_at(pc + op::IteratorNextUnpack::LENGTH);
@@ -525,7 +540,12 @@ pub fn iterator_next_unpack(vm: &Vm, pc: u32, values: &mut op::IteratorNextUnpac
     SlowPathControl::continue_at(pc + op::IteratorNextUnpack::LENGTH)
 }
 
-pub fn iterator_step_slow_path(vm: &Vm, pc: u32, values: &mut op::IteratorStepValues) -> SlowPathControl {
+pub fn iterator_step_slow_path(
+    vm: &Vm,
+    pc: u32,
+    _instruction: &op::IteratorStep,
+    values: &mut op::IteratorStepValues,
+) -> SlowPathControl {
     // The generator skips elisions once the iterator is exhausted.
     debug_assert!(!values.iterator_done.as_bool());
     if let Some(index) = fast_array_mode_index(values.iterator_object) {
@@ -561,14 +581,23 @@ pub fn iterator_to_array(vm: &Vm, pc: u32, values: &mut op::IteratorToArrayValue
 
     if let Some(mut iterated_index) = fast_array_mode_index(values.iterator_object) {
         let iterated_array = values.iterator_next_method.as_object();
-        while let Some((element, next_index)) =
-            asm_try!(vm, pc, fast_array_mode_step(vm, &iterated_array, iterated_index))
+        // OPTIMIZATION: Reading packed elements cannot be observed, so copy them all at once.
+        if let Some(packed_array) = iterated_array.downcast::<Array>()
+            && packed_array.is_simple_packed_array()
         {
-            array
-                .create_data_property_or_throw(vm, &PropertyKey::from_number(index), element)
-                .must();
-            index += 1;
-            iterated_index = next_index.as_f64();
+            let length = packed_array.indexed_array_like_size();
+            let start = (iterated_index as u32).min(length);
+            array.set_packed_slice(&packed_array, start, length - start);
+        } else {
+            while let Some((element, next_index)) =
+                asm_try!(vm, pc, fast_array_mode_step(vm, &iterated_array, iterated_index))
+            {
+                array
+                    .create_data_property_or_throw(vm, &PropertyKey::from_number(index), element)
+                    .must();
+                index += 1;
+                iterated_index = next_index.as_f64();
+            }
         }
         values.dst = Value::from_object(array);
         return SlowPathControl::continue_at(pc + op::IteratorToArray::LENGTH);
@@ -647,7 +676,7 @@ pub fn add_disposable_resource(
         InitializeBindingHint::SyncDispose
     };
     let stack = DisposableResourceStack::from_value(values.stack);
-    asm_try!(vm, pc, stack.add_disposable_resource(vm, values.value, hint));
+    asm_try!(vm, pc, stack.add_disposable_resource(vm, values.value, hint, None));
     SlowPathControl::continue_at(pc + op::AddDisposableResource::LENGTH)
 }
 
@@ -778,7 +807,22 @@ fn suspend(vm: &Vm, continuation: u32, kind: SuspendKind, value: Value) -> SlowP
     let value = if value.is_empty() { Value::UNDEFINED } else { value };
     context.register(register::RETURN_VALUE).set(value);
     context.register(register::EXCEPTION).set(Value::EMPTY);
+    if context.returns_promise_to_caller.get() {
+        return return_promise_to_caller(vm, value);
+    }
     SlowPathControl::EXIT
+}
+
+/// Ends the call of the async function in the running frame, an inline frame, whose code returned `value` or awaits
+/// it for the first time: the interpreter continues in the frame's caller, unless that waits in native code.
+#[inline(never)]
+pub(crate) fn return_promise_to_caller(vm: &Vm, value: Value) -> SlowPathControl {
+    let returns_to_native_caller = vm.running_execution_context_ref().returns_to_native_caller.get();
+    vm.return_promise_from_running_frame(Ok(value));
+    if returns_to_native_caller {
+        return SlowPathControl::EXIT;
+    }
+    SlowPathControl::dispatch_at(vm.running_execution_context_ref().program_counter.get())
 }
 
 pub fn r#await(vm: &Vm, pc: u32, values: &op::AwaitValues) -> SlowPathControl {

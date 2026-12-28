@@ -13,7 +13,7 @@ use core::ptr::NonNull;
 use libjs_rust::api::ref_cell_for_trace;
 
 use libjs_rust::api::{
-    Array, DeferGc, EmbedderCell, EmbedderClass, EmbedderValue, Gc, Must, NativeFunction, Object, Promise,
+    Array, CellRoot, DeferGc, EmbedderCell, EmbedderClass, EmbedderValue, Gc, Must, NativeFunction, Object, Promise,
     PromiseCapability, PromiseState, PropertyKey, Realm, RejectionOperation, Trace, Value, Visitor, Vm, call,
     new_promise_capability, safe_promise_resolve,
 };
@@ -293,7 +293,7 @@ pub(crate) fn react_to_promise<C: Trace + Copy + 'static>(
     on_rejected: Option<ReactionSteps<C>>,
 ) -> WebIdlPromise {
     let realm = promise_realm(promise);
-    let name = PropertyKey::from_utf8("");
+    let name = const { PropertyKey::from_constant_string("") };
 
     // 1. Let onFulfilledSteps be the following steps given argument V:
     let on_fulfilled_steps = |vm: &Vm, function: &NativeSteps<(C, Gc<Realm>), Option<ReactionSteps<C>>>| {
@@ -606,7 +606,7 @@ fn wait_for_all_with_steps(
     promises: &[WebIdlPromise],
     make_steps: impl FnOnce(&DeferGc<'_>) -> WaitForAllSteps,
 ) {
-    let name = PropertyKey::from_utf8("");
+    let name = const { PropertyKey::from_constant_string("") };
 
     // 1. Let fullfilledCount be 0.
     // 2. Let rejected be false.
@@ -717,7 +717,7 @@ pub(crate) fn queue_a_microtask<C: Trace + Copy + 'static>(vm: &Vm, realm: Gc<Re
             Ok(Value::UNDEFINED)
         },
         0,
-        &PropertyKey::from_utf8(""),
+        const { &PropertyKey::from_constant_string("") },
         Some(realm),
         None,
         None,
@@ -801,10 +801,23 @@ impl OnceSteps {
         }))
     }
 
+    pub(crate) fn rooted(self) -> RootedOnceSteps {
+        RootedOnceSteps(CellRoot::new(self.0))
+    }
+
     pub(crate) fn run(self, vm: &Vm) {
         // NB: The cell keeps what the steps capture alive while they run, and lets go of it once they have.
         self.0.0.borrow().as_ref().expect("deferred steps run once").run(vm);
         self.0.0.take();
+    }
+}
+
+/// Steps that something outside of the heap holds, and keeps alive until it runs them.
+pub(crate) struct RootedOnceSteps(CellRoot<EmbedderCell<PendingSteps>>);
+
+impl RootedOnceSteps {
+    pub(crate) fn run(self) {
+        OnceSteps(self.0.cell()).run(Vm::of_this_thread());
     }
 }
 

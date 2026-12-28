@@ -9,7 +9,6 @@
 
 #include <AK/Utf16String.h>
 #include <LibGC/Ptr.h>
-#include <LibWeb/Bindings/IntersectionObserver.h>
 #include <LibWeb/Bindings/RustInterface.h>
 #include <LibWeb/Forward.h>
 
@@ -34,8 +33,9 @@ public:
     void observe(DOM::Element&);
     void unobserve(DOM::Element&);
 
-    // Whether the last update of intersection observations found the target intersecting.
-    bool target_is_intersecting(DOM::Element&) const;
+    // Whether the last update of intersection observations found the target intersecting, or nothing if no update has
+    // observed it yet.
+    Optional<bool> target_is_intersecting(DOM::Element&) const;
 };
 
 GC::Ref<WebIDL::CallbackType> create_lazy_load_intersection_observer_callback(DOM::Document&);

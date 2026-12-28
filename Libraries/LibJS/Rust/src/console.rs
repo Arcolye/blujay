@@ -6,7 +6,8 @@
 
 //! The console namespace of https://console.spec.whatwg.org, and the client a host gives it to print with.
 
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
+use liballocator::Vector;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,7 @@ use crate::gc::class::{GcCell, define_cell};
 use crate::gc::root::MarkedVec;
 use crate::interpreter::vm::Vm;
 use crate::layout::cell::{CellHeader, Gc};
+use crate::layout::member::RecordedCell;
 use crate::layout::object::Object;
 use crate::layout::realm::Realm;
 use crate::layout::value::Value;
@@ -66,7 +68,7 @@ pub enum PrinterArguments<'vm> {
 pub struct Console {
     header: CellHeader,
     realm: Gc<Realm>,
-    client: Cell<Option<Gc<ConsoleClient>>>,
+    client: RecordedCell<Option<Gc<ConsoleClient>>>,
 
     #[gc(untraced)]
     counters: RefCell<HashMap<Utf16FlyString, u32>>,
@@ -99,7 +101,7 @@ impl Console {
         vm.heap().allocate(|_| Console {
             header: CellHeader::for_class(Self::CLASS),
             realm,
-            client: Cell::new(None),
+            client: RecordedCell::new(None),
             counters: RefCell::default(),
             timer_table: RefCell::default(),
             group_stack: RefCell::default(),
@@ -770,7 +772,7 @@ impl Console {
     }
 
     fn value_vector_to_string(&self, vm: &Vm, values: &MarkedVec<'_, Value>) -> ThrowCompletionOr<Utf16String> {
-        let mut builder: Vec<u16> = Vec::new();
+        let mut builder: Vector<u16> = Vector::new();
 
         for index in 0..values.len() {
             let item = values.get(index).expect("the index is in bounds");

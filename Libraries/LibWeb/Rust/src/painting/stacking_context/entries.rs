@@ -69,9 +69,7 @@ pub(crate) type StackingContextEntryColumn = CowColumn<Option<Arc<StackingContex
 
 /// A root's table, for writing. It copies the table, and its row's chunk, only if a published
 /// frame shares them and the table changes.
-struct TableMut<'a>(
-    RowMut<&'a mut StackingContextEntryColumn, Option<Arc<StackingContextEntries>>, PAINTABLE_SLOTS_PER_CHUNK>,
-);
+struct TableMut<'a>(RowMut<'a, Option<Arc<StackingContextEntries>>, PAINTABLE_SLOTS_PER_CHUNK>);
 
 impl Deref for TableMut<'_> {
     type Target = StackingContextEntries;
@@ -96,6 +94,16 @@ fn table_mut(tables: &mut StackingContextEntryColumn, root: NodeSlotId) -> Optio
 /// Drops the table of the root in a row, if it has one.
 pub(crate) fn drop_table(tables: &mut StackingContextEntryColumn, index: usize) {
     tables.set(index, None);
+}
+
+/// Where an entry goes in a sorted list, after those that `comes_before` it.
+fn insertion_position<T>(entries: &[T], comes_before: impl Fn(&T) -> bool) -> usize {
+    // OPTIMIZATION: The boxes of a subtree arrive in document order, so most entries go at the end.
+    if entries.last().is_none_or(&comes_before) {
+        entries.len()
+    } else {
+        entries.partition_point(comes_before)
+    }
 }
 
 impl LayoutNodeArena {
@@ -145,7 +153,7 @@ impl LayoutNodeArena {
         };
         // Find the box's place in order-modified document order before writing the table.
         let nonzero_z_index_insertion = facts.nonzero_z_index_child_contribution().map(|z_index| {
-            let position = entries.child_contexts_with_nonzero_z_index.partition_point(|entry| {
+            let position = insertion_position(&entries.child_contexts_with_nonzero_z_index, |entry| {
                 entry
                     .z_index
                     .cmp(&z_index)
@@ -156,9 +164,9 @@ impl LayoutNodeArena {
         });
         let stack_level_zero_position =
             (nonzero_z_index_insertion.is_none() && facts.contributes_to_stack_level_zero()).then(|| {
-                entries
-                    .stack_level_zero_boxes
-                    .partition_point(|entry| self.compare_order_modified_document_order(*entry, slot).is_lt())
+                insertion_position(&entries.stack_level_zero_boxes, |entry| {
+                    self.compare_order_modified_document_order(*entry, slot).is_lt()
+                })
             });
         let Some(mut table) = table_mut(&mut self.paintable_rows.stacking_context_entries, enclosing) else {
             return;
@@ -383,7 +391,7 @@ impl LayoutNodeArena {
         self.set_overlays_painted_after_hoisted_boxes(&listed_scrollers, false);
         self.paintable_rows.stacking_context_roots_flagged_for_resort.clear();
         let mut slots_in_paint_order: Vec<NodeSlotId> = Vec::new();
-        paint_order::for_each_in_paint_subtree(&self.paintable_rows(), viewport, |slot| {
+        paint_order::for_each_in_laid_out_subtree(&self.paintable_rows(), viewport, |slot| {
             slots_in_paint_order.push(slot);
         });
         for slot in slots_in_paint_order {

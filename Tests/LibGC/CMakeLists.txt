@@ -7,11 +7,13 @@ set(TEST_SOURCES
     TestGCContainers.cpp
     TestGCEphemeron.cpp
     TestGCFunction.cpp
+    TestGCGenerations.cpp
     TestGCHeapGroup.cpp
     TestGCIdleCollection.cpp
     TestGCIncrementalSweep.cpp
     TestGCRustAPI.cpp
     TestGCThreads.cpp
+    TestGCTimer.cpp
     TestGCTypeIsolation.cpp
     TestGCVisitor.cpp
     TestMember.cpp

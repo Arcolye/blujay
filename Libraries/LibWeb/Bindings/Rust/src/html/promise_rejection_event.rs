@@ -8,15 +8,13 @@
 
 //! PromiseRejectionEvent, https://html.spec.whatwg.org/multipage/webappapis.html#promiserejectionevent
 
-use core::cell::Cell;
-use core::mem::offset_of;
-
 use ak::Utf16String;
-use libjs_rust::api::{Gc, Realm, Trace, Vm};
+use libjs_rust::api::{Gc, Realm, RecordedCell, Trace, Vm};
 
 use crate::bindings::WebIdlResult;
-use crate::bindings::interface::{Inherits, Ref, Wrappable, allocate};
+use crate::bindings::interface::{Ref, Wrappable, allocate};
 use crate::bindings::world::{self, BrandedCallContext, StoredValue};
+use crate::dom::event::inherits_event;
 use crate::dom::event::{Event, EventInit};
 
 /// The dictionary PromiseRejectionEventInit of HTML/PromiseRejectionEvent.idl.
@@ -34,16 +32,10 @@ pub(crate) struct PromiseRejectionEvent {
     promise: StoredValue,
     reason: StoredValue,
     /// The realm of the wrapper world whose listeners alone the event is dispatched to, if it is for one world.
-    world_realm: Cell<Option<Gc<Realm>>>,
+    world_realm: RecordedCell<Option<Gc<Realm>>>,
 }
 
-impl Inherits<Event> for PromiseRejectionEvent {
-    const PARENT_IS_AT_START: bool = offset_of!(Self, event) == 0;
-
-    fn parent(&self) -> &Event {
-        &self.event
-    }
-}
+inherits_event!(PromiseRejectionEvent, Event, event);
 
 impl Wrappable for PromiseRejectionEvent {}
 
@@ -59,7 +51,7 @@ impl PromiseRejectionEvent {
             event,
             promise: event_init.promise,
             reason: event_init.reason.unwrap_or(StoredValue::UNDEFINED),
-            world_realm: Cell::new(None),
+            world_realm: RecordedCell::new(None),
         })
     }
 

@@ -12,6 +12,8 @@ use crate::interpreter::vm::Vm;
 use crate::layout::cell::Gc;
 use crate::layout::object::Object;
 use crate::layout::value::Value;
+use crate::layout_forward::RawNativeFunctionPointer;
+use crate::runtime::abstract_operations::checked_js_string_length_sum;
 use crate::runtime::common_property_names::NAMES;
 use crate::runtime::completion::ThrowCompletionOr;
 use crate::runtime::error::ErrorKind;
@@ -24,6 +26,10 @@ use crate::runtime::property_key::PropertyKey;
 use crate::runtime::realm::Realm;
 use crate::runtime::symbol::Symbol;
 use crate::runtime::symbol_object::SymbolObject;
+use crate::utf16::Utf16View;
+
+/// %Symbol.prototype.toString%.
+pub(crate) static TO_STRING_FUNCTION: RawNativeFunctionPointer = raw_native!(SymbolPrototype::to_string);
 
 /// %Symbol.prototype%.
 #[repr(C)]
@@ -53,15 +59,7 @@ impl SymbolPrototype {
     fn initialize(object: &Object, vm: &Vm, realm: Gc<Realm>) {
         let names = &NAMES;
         let attributes = PropertyAttributes::new(Attribute::WRITABLE | Attribute::CONFIGURABLE);
-        object.define_native_function(
-            vm,
-            realm,
-            &names.toString,
-            raw_native!(SymbolPrototype::to_string),
-            0,
-            attributes,
-            None,
-        );
+        object.define_native_function(vm, realm, &names.toString, TO_STRING_FUNCTION, 0, attributes, None);
         object.define_native_function(
             vm,
             realm,
@@ -120,6 +118,19 @@ impl SymbolPrototype {
         let symbol = this_symbol_value(vm, vm.this_value())?;
 
         // 2. Return SymbolDescriptiveString(sym).
+        Self::descriptive_string(vm, symbol)
+    }
+
+    /// SymbolDescriptiveString(symbol), as a string value.
+    pub(crate) fn descriptive_string(vm: &Vm, symbol: Gc<Symbol>) -> ThrowCompletionOr<Value> {
+        if let Some(description) = symbol.description() {
+            checked_js_string_length_sum(
+                vm,
+                Utf16View::of_string(description).length_in_code_units(),
+                "Symbol()".len(),
+                ErrorType::StringSizeMustNotOverflow,
+            )?;
+        }
         Ok(Value::from_string(PrimitiveString::create(
             vm,
             symbol.descriptive_string(),

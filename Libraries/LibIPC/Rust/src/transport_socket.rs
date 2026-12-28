@@ -996,13 +996,6 @@ impl TransportSocket {
         })
     }
 
-    /// Sends a message, or queues it behind earlier ones that wait for room in the socket. Refuses it once a stop is
-    /// asked for or a send has failed, and refuses one with more attachments than a peer takes.
-    pub fn post_message(&self, bytes: Vec<u8>, attachments: Vec<Attachment>) -> io::Result<()> {
-        crate::validate_message_size(bytes.len(), attachments.len())?;
-        self.post_message_with_any_number_of_attachments(OutgoingPayload::Owned(bytes), attachments)
-    }
-
     /// As `post_message()`, but leaves it to the peer to refuse a message with too many attachments, as
     /// `IPC::Transport` does. Lent bytes are only handed over if the message has to wait behind others.
     pub fn post_message_with_any_number_of_attachments(
@@ -1165,6 +1158,10 @@ impl TransportSocket {
     /// runs while the IO thread holds a lock, so it should only pass on what it hears.
     pub fn set_arrival_listener(&self, listener: ArrivalListener) {
         self.shared.inbox.set_arrival_listener(listener);
+    }
+
+    pub(crate) fn set_message_preparer(&self, preparer: crate::transport::MessagePreparer) {
+        self.shared.inbox.set_message_preparer(preparer);
     }
 
     pub(crate) fn set_response_router(&self, response_router: Arc<crate::response_router::ResponseRouter>) {

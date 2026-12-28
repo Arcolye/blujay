@@ -37,6 +37,7 @@ struct FrameColorSpace {
     kind: u8,
     color_primaries: u8,
     transfer_characteristics: u8,
+    maximum_content_light_level: f32,
     icc_profile: *const u8,
     icc_profile_size: usize,
 }
@@ -46,6 +47,7 @@ impl FrameColorSpace {
         kind: COLOR_SPACE_KIND_SRGB,
         color_primaries: 0,
         transfer_characteristics: 0,
+        maximum_content_light_level: 0.0,
         icc_profile: core::ptr::null(),
         icc_profile_size: 0,
     };
@@ -129,6 +131,7 @@ const BITMAP_KIND_WITH_COLOR_SPACE: u8 = 2;
 const COLOR_SPACE_KIND_SRGB: u8 = 0;
 const COLOR_SPACE_KIND_CICP: u8 = 1;
 const COLOR_SPACE_KIND_ICC_PROFILE: u8 = 2;
+const COLOR_SPACE_KIND_CICP_WITH_PEAK: u8 = 3;
 
 // NB: These are the values of Media::ColorPrimaries and Media::TransferCharacteristics.
 const COLOR_PRIMARIES_BT709: u8 = 1;
@@ -136,7 +139,9 @@ const COLOR_PRIMARIES_SMPTE432: u8 = 12;
 const TRANSFER_CHARACTERISTICS_LINEAR: u8 = 8;
 const TRANSFER_CHARACTERISTICS_SRGB: u8 = 13;
 
+const BITMAP_FORMAT_BGRA8888: i32 = 2;
 const BITMAP_FORMAT_RGBA8888: i32 = 4;
+const ALPHA_TYPE_PREMULTIPLIED: i32 = 0;
 const ALPHA_TYPE_UNPREMULTIPLIED: i32 = 1;
 
 const BITMAP_FORMATS: [(i32, &[u8]); 4] = [(1, b"BGRx8888"), (2, b"BGRA8888"), (3, b"RGBx8888"), (4, b"RGBA8888")];
@@ -232,11 +237,20 @@ fn serialize_bitmap_data(serialized: &mut SerializationWriter, frame: Option<&Im
     if !has_color_space {
         return;
     }
-    serialized.write_u8(color_space.kind);
     if color_space.kind == COLOR_SPACE_KIND_CICP {
+        let has_peak = color_space.maximum_content_light_level > 0.0;
+        serialized.write_u8(if has_peak {
+            COLOR_SPACE_KIND_CICP_WITH_PEAK
+        } else {
+            COLOR_SPACE_KIND_CICP
+        });
         serialized.write_u8(color_space.color_primaries);
         serialized.write_u8(color_space.transfer_characteristics);
+        if has_peak {
+            serialized.write_u32(color_space.maximum_content_light_level.to_bits());
+        }
     } else {
+        serialized.write_u8(color_space.kind);
         // SAFETY: The bytes borrow from the frame, which lives for the call.
         serialized
             .write_bytes(unsafe { ak::slice_from_raw_parts(color_space.icc_profile, color_space.icc_profile_size) });
@@ -248,6 +262,7 @@ fn write_transferred_color_space(data_holder: &mut TransferDataWriter, color_spa
     if color_space.kind == COLOR_SPACE_KIND_CICP {
         data_holder.write(&color_space.color_primaries);
         data_holder.write(&color_space.transfer_characteristics);
+        data_holder.write(&color_space.maximum_content_light_level);
     } else if color_space.kind == COLOR_SPACE_KIND_ICC_PROFILE {
         // SAFETY: The bytes borrow from the frame, which lives for the call.
         data_holder.write(unsafe { ak::slice_from_raw_parts(color_space.icc_profile, color_space.icc_profile_size) });
@@ -311,6 +326,7 @@ fn read_transferred_color_space(
         COLOR_SPACE_KIND_CICP => {
             color_space.color_primaries = data_holder.read()?;
             color_space.transfer_characteristics = data_holder.read()?;
+            color_space.maximum_content_light_level = data_holder.read()?;
         }
         COLOR_SPACE_KIND_ICC_PROFILE => {
             let icc_profile = data_holder.read_bytes()?;
@@ -414,17 +430,25 @@ fn deserialize_bitmap_data(
     )?;
     let data = serialized.read_borrowed_bytes()?;
 
-    let (mut color_space_kind, mut color_primaries, mut transfer_characteristics) = (COLOR_SPACE_KIND_SRGB, 0, 0);
-    let mut icc_profile: &[u8] = &[];
+    let mut color_space = FrameColorSpace::SRGB;
     if kind == BITMAP_KIND_WITH_COLOR_SPACE {
-        color_space_kind = serialized.read_u8()?;
+        let color_space_kind = serialized.read_u8()?;
         match color_space_kind {
             COLOR_SPACE_KIND_SRGB => {}
-            COLOR_SPACE_KIND_CICP => {
-                color_primaries = serialized.read_u8()?;
-                transfer_characteristics = serialized.read_u8()?;
+            COLOR_SPACE_KIND_CICP | COLOR_SPACE_KIND_CICP_WITH_PEAK => {
+                color_space.kind = COLOR_SPACE_KIND_CICP;
+                color_space.color_primaries = serialized.read_u8()?;
+                color_space.transfer_characteristics = serialized.read_u8()?;
+                if color_space_kind == COLOR_SPACE_KIND_CICP_WITH_PEAK {
+                    color_space.maximum_content_light_level = f32::from_bits(serialized.read_u32()?);
+                }
             }
-            COLOR_SPACE_KIND_ICC_PROFILE => icc_profile = serialized.read_borrowed_bytes()?,
+            COLOR_SPACE_KIND_ICC_PROFILE => {
+                let icc_profile = serialized.read_borrowed_bytes()?;
+                color_space.kind = COLOR_SPACE_KIND_ICC_PROFILE;
+                color_space.icc_profile = icc_profile.as_ptr();
+                color_space.icc_profile_size = icc_profile.len();
+            }
             _ => return Err(data_clone_error(b"Invalid ImageBitmap color space")),
         }
     }
@@ -437,13 +461,7 @@ fn deserialize_bitmap_data(
         alpha_type,
         data: data.as_ptr(),
         data_size: data.len(),
-        color_space: FrameColorSpace {
-            kind: color_space_kind,
-            color_primaries,
-            transfer_characteristics,
-            icc_profile: icc_profile.as_ptr(),
-            icc_profile_size: icc_profile.len(),
-        },
+        color_space,
     };
     let mut frame = core::ptr::null_mut();
     let realm = cx.realm();
@@ -495,8 +513,7 @@ impl<'a> PixelView<'a> {
             kind: COLOR_SPACE_KIND_CICP,
             color_primaries,
             transfer_characteristics,
-            icc_profile: core::ptr::null(),
-            icc_profile_size: 0,
+            ..FrameColorSpace::SRGB
         };
         let color_space = match color_space {
             PredefinedColorSpace::Srgb => FrameColorSpace::SRGB,
@@ -533,6 +550,7 @@ pub(crate) fn copy_of_pixels(
     (x, y, width, height): (i32, i32, i32, i32),
     flip: bool,
     in_srgb: bool,
+    premultiply_alpha: bool,
 ) -> Option<ImageFrameHandle> {
     // AD-HOC: A bitmap is at most 65535 pixels wide and high, and has fewer than 2^31 bytes.
     if !(1..=0xffff).contains(&width) || !(1..=0xffff).contains(&height) {
@@ -546,6 +564,11 @@ pub(crate) fn copy_of_pixels(
     bytes.try_reserve_exact(size).ok()?;
     bytes.resize(size, 0u8);
 
+    let alpha_type = if premultiply_alpha {
+        ALPHA_TYPE_PREMULTIPLIED
+    } else {
+        ALPHA_TYPE_UNPREMULTIPLIED
+    };
     let left = i64::from(x).clamp(0, i64::from(source.width));
     let right = (i64::from(x) + i64::from(width)).clamp(0, i64::from(source.width));
     for row in 0..i64::from(height) {
@@ -557,8 +580,28 @@ pub(crate) fn copy_of_pixels(
         let source_start = source_row as usize * source.pitch + left as usize * BYTES_PER_PIXEL;
         let length = (right - left) as usize * BYTES_PER_PIXEL;
         let destination_start = destination_row as usize * row_size + (left - i64::from(x)) as usize * BYTES_PER_PIXEL;
-        bytes[destination_start..destination_start + length]
-            .copy_from_slice(&source.bytes[source_start..source_start + length]);
+        let destination = &mut bytes[destination_start..destination_start + length];
+        destination.copy_from_slice(&source.bytes[source_start..source_start + length]);
+        if source.alpha_type != alpha_type && matches!(source.format, BITMAP_FORMAT_BGRA8888 | BITMAP_FORMAT_RGBA8888) {
+            for pixel in destination.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
+                let alpha = u16::from(pixel[3]);
+                if alpha == 255 {
+                    continue;
+                }
+                if alpha == 0 {
+                    pixel[..3].fill(0);
+                    continue;
+                }
+                for component in &mut pixel[..3] {
+                    let value = u16::from(*component);
+                    *component = if premultiply_alpha {
+                        ((value * alpha + 127) / 255) as u8
+                    } else {
+                        ((value * 255 + alpha / 2) / alpha).min(255) as u8
+                    };
+                }
+            }
+        }
     }
 
     let pixels = FramePixels {
@@ -566,7 +609,7 @@ pub(crate) fn copy_of_pixels(
         height,
         pitch: row_size as u64,
         format: source.format,
-        alpha_type: source.alpha_type,
+        alpha_type,
         data: bytes.as_ptr(),
         data_size: bytes.len(),
         color_space: if in_srgb {
@@ -612,6 +655,14 @@ pub(crate) enum ImageOrientation {
     None,
 }
 
+/// https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#premultiplyalpha
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PremultiplyAlpha {
+    None,
+    Premultiply,
+    Default,
+}
+
 /// https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#colorspaceconversion
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ColorSpaceConversion {
@@ -633,6 +684,7 @@ pub(crate) enum ResizeQuality {
 pub(crate) struct ImageBitmapOptions {
     pub(crate) color_space_conversion: ColorSpaceConversion,
     pub(crate) image_orientation: ImageOrientation,
+    pub(crate) premultiply_alpha: PremultiplyAlpha,
     pub(crate) resize_height: Option<u32>,
     pub(crate) resize_quality: ResizeQuality,
     pub(crate) resize_width: Option<u32>,

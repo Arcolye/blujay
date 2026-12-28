@@ -4,14 +4,13 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-use core::cell::Cell;
-
 use libgc_api::Trace;
 
 use crate::gc::class::{GcCell, define_cell};
 use crate::gc::root::MarkedVec;
 use crate::interpreter::vm::Vm;
 use crate::layout::cell::Gc;
+use crate::layout::member::RecordedCell;
 use crate::layout::object::Object;
 use crate::layout::value::Value;
 use crate::layout_forward::RawNativeFunctionPointer;
@@ -35,15 +34,26 @@ use crate::runtime::realm::Realm;
 use crate::runtime::set::{Set, get_set_record, set_data_has};
 use crate::runtime::set_iterator::SetIterator;
 
-/// %Set.prototype.add%, which the Set constructor calls directly when it finds it as the adder.
+/// %Set.prototype.add%, which the Set constructor calls directly when it finds it as the adder, and JIT code calls
+/// through a runtime helper.
 pub(crate) static ADD_FUNCTION: RawNativeFunctionPointer = raw_native!(SetPrototype::add);
+/// %Set.prototype.delete%, which JIT code calls through a runtime helper.
+pub(crate) static DELETE_FUNCTION: RawNativeFunctionPointer = raw_native!(SetPrototype::delete_);
+/// %Set.prototype.has%, which JIT code calls through a runtime helper.
+pub(crate) static HAS_FUNCTION: RawNativeFunctionPointer = raw_native!(SetPrototype::has);
+/// The getter of %Set.prototype.size%, which JIT code calls through a runtime helper.
+pub(crate) static SIZE_GETTER: RawNativeFunctionPointer = raw_native!(SetPrototype::size_getter);
+/// %Set.prototype.values%, which is also %Set.prototype.keys% and %Set.prototype%[@@iterator], and
+/// %Set.prototype.entries%, which JIT code calls through runtime helpers.
+pub(crate) static VALUES_FUNCTION: RawNativeFunctionPointer = raw_native!(SetPrototype::values);
+pub(crate) static ENTRIES_FUNCTION: RawNativeFunctionPointer = raw_native!(SetPrototype::entries);
 
 /// %Set.prototype%.
 #[repr(C)]
 #[derive(Trace)]
 pub struct SetPrototype {
     base: Object,
-    values_function: Cell<Option<Gc<FunctionObject>>>,
+    values_function: RecordedCell<Option<Gc<FunctionObject>>>,
 }
 
 define_object_class!(SetPrototype, extends: [Object], methods: {
@@ -71,7 +81,7 @@ impl SetPrototype {
                 Some(realm.object_prototype()),
                 MayInterfereWithIndexedPropertyAccess::No,
             ),
-            values_function: Cell::new(None),
+            values_function: RecordedCell::new(None),
         })
     }
 
@@ -92,11 +102,11 @@ impl SetPrototype {
 
         define_native_function(&names.add, ADD_FUNCTION, 1);
         define_native_function(&names.clear, raw_native!(SetPrototype::clear), 0);
-        define_native_function(&names.delete_, raw_native!(SetPrototype::delete_), 1);
+        define_native_function(&names.delete_, DELETE_FUNCTION, 1);
         define_native_function(&names.difference, raw_native!(SetPrototype::difference), 1);
-        define_native_function(&names.entries, raw_native!(SetPrototype::entries), 0);
+        define_native_function(&names.entries, ENTRIES_FUNCTION, 0);
         define_native_function(&names.forEach, raw_native!(SetPrototype::for_each), 1);
-        define_native_function(&names.has, raw_native!(SetPrototype::has), 1);
+        define_native_function(&names.has, HAS_FUNCTION, 1);
         define_native_function(&names.intersection, raw_native!(SetPrototype::intersection), 1);
         define_native_function(&names.isDisjointFrom, raw_native!(SetPrototype::is_disjoint_from), 1);
         define_native_function(&names.isSubsetOf, raw_native!(SetPrototype::is_subset_of), 1);
@@ -105,7 +115,7 @@ impl SetPrototype {
             vm,
             realm,
             &names.size,
-            raw_native!(SetPrototype::size_getter),
+            SIZE_GETTER,
             None,
             PropertyAttributes::new(Attribute::CONFIGURABLE),
         );
@@ -115,7 +125,7 @@ impl SetPrototype {
             1,
         );
         define_native_function(&names.union_, raw_native!(SetPrototype::union_), 1);
-        define_native_function(&names.values, raw_native!(SetPrototype::values), 0);
+        define_native_function(&names.values, VALUES_FUNCTION, 0);
         let values_function = object.get_without_side_effects(vm, &names.values).as_function();
         object
             .as_gc()

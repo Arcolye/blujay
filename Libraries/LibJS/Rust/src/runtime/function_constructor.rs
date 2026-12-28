@@ -5,8 +5,10 @@
  */
 
 use ak::Utf16String;
+use liballocator::Vector;
 use libgc_api::Trace;
 
+use crate::compile::ParsedDynamicFunction;
 use crate::gc::class::{GcCell, define_cell};
 use crate::gc::root::MarkedVec;
 use crate::interpreter::vm::{CompilationType, Vm};
@@ -184,7 +186,7 @@ impl FunctionConstructor {
         let realm = vm.current_realm().expect("a dynamic function is created in a realm");
 
         // 12. Let joinedParamsString be the empty String.
-        let mut parameters_string: Vec<u16> = Vec::new();
+        let mut parameters_string: Vector<u16> = Vector::new();
 
         // 13. If argCount > 0, then
         //     a. Set joinedParamsString to paramStrings[0].
@@ -201,12 +203,12 @@ impl FunctionConstructor {
         }
 
         // 14. Let bodyParseString be the string-concatenation of 0x000A (LINE FEED), bodyString, and 0x000A (LINE FEED).
-        let mut body_parse_string: Vec<u16> = vec![u16::from(b'\n')];
+        let mut body_parse_string: Vector<u16> = Vector::from([u16::from(b'\n')]);
         Utf16View::of_string(&body_string).append_to(&mut body_parse_string);
         body_parse_string.push(u16::from(b'\n'));
 
         // 15. Let sourceString be the string-concatenation of prefix, " anonymous(", joinedParamsString, 0x000A (LINE FEED), ") {", bodyParseString, and "}".
-        let mut source_text: Vec<u16> = prefix.encode_utf16().collect();
+        let mut source_text: Vector<u16> = prefix.encode_utf16().collect();
         source_text.extend(" anonymous(".encode_utf16());
         source_text.extend_from_slice(&parameters_string);
         source_text.extend("\n) {".encode_utf16());
@@ -235,6 +237,9 @@ impl FunctionConstructor {
                     return vm.throw_completion_with_message(ErrorKind::SyntaxError, parser_error.to_string());
                 }
             };
+        if let Some(source_code) = function_data.source_code() {
+            source_code.set_has_muted_errors(vm.is_running_code_with_muted_errors());
+        }
 
         // 26. Let funcProto be ? GetPrototypeFromConstructor(newTarget, fallbackProto).
         let prototype = get_prototype_from_constructor(vm, new_target, fallback_prototype)?;
@@ -331,11 +336,12 @@ pub fn compile_dynamic_function(
     body_parse_string: &[u16],
     kind: FunctionKind,
 ) -> Result<Gc<SharedFunctionInstanceData>, ParserError> {
-    let source_code = SourceCode::create(Utf16String::default(), source_text.clone());
-    let result =
-        crate::compile::parse_dynamic_function(&source_code.code(), parameters_string, body_parse_string, kind);
-    let description = match result {
-        Ok(description) => description,
+    let result = crate::compile::parse_dynamic_function(source_text, parameters_string, body_parse_string, kind);
+    let ParsedDynamicFunction {
+        description,
+        source_url,
+    } = match result {
+        Ok(function) => function,
         Err(errors) => {
             let error = errors.first().expect("a failed compilation reports an error");
             return Err(ParserError {
@@ -346,6 +352,7 @@ pub fn compile_dynamic_function(
         }
     };
 
+    let source_code = SourceCode::create_for_dynamic_code(source_url, source_text);
     let function_data = SharedFunctionInstanceData::create(vm, &description, false, Some(&source_code));
     function_data.set_source_text_owner(source_text.clone());
     Ok(function_data)

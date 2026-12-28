@@ -23,6 +23,7 @@
 
 #ifdef USE_DIRECTX
 #    include <AK/Windows.h>
+#    include <Compositor/SkiaDirect3DMemoryAllocator.h>
 #    include <gpu/ganesh/d3d/GrD3DBackendContext.h>
 #    include <gpu/ganesh/d3d/GrD3DDirectContext.h>
 #endif
@@ -148,6 +149,16 @@ void SkiaBackendContext::flush_and_submit_async(PaintingSurface& surface, Functi
     flush_info.fFinishedProc = invoke_async_flush_callback;
     flush_info.fFinishedContext = new Function<void()>(move(callback));
     flush_surface(*this, surface, flush_info);
+    if (!context.submit(GrSyncCpu::kNo))
+        exit_for_lost_gpu_context();
+
+    perform_post_flush_cleanup();
+}
+
+void SkiaBackendContext::flush_and_submit_without_waiting()
+{
+    auto& context = *sk_context();
+    context.flush();
     if (!context.submit(GrSyncCpu::kNo))
         exit_for_lost_gpu_context();
 
@@ -349,6 +360,7 @@ RefPtr<SkiaBackendContext> SkiaBackendContext::create_direct3d_context(NonnullRe
     backend_context.fDevice.retain(direct3d_context->device());
     backend_context.fQueue.retain(direct3d_context->queue());
     backend_context.fProtectedContext = GrProtected::kNo;
+    backend_context.fMemoryAllocator = create_skia_direct3d_memory_allocator(*direct3d_context);
 
     auto context = GrDirectContexts::MakeD3D(backend_context);
     if (!context) {

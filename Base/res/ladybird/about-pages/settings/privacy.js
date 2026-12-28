@@ -125,7 +125,7 @@ const dateFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }
 function updatePasskeys(data) {
     passkeysList.replaceChildren();
     if (!data.available) {
-        passkeysDescription.textContent = "Ladybird cannot keep passkeys on this device yet.";
+        passkeysDescription.textContent = "Blujay cannot keep passkeys on this device yet.";
         passkeysShow.disabled = true;
         return;
     }
@@ -133,7 +133,7 @@ function updatePasskeys(data) {
     if (data.failed) {
         const failure = document.createElement("p");
         failure.className = "card-group description";
-        failure.textContent = "Ladybird could not read the passkeys on this device. Try again.";
+        failure.textContent = "Blujay could not read the passkeys on this device. Try again.";
         passkeysList.appendChild(failure);
         return;
     }
@@ -142,7 +142,7 @@ function updatePasskeys(data) {
     if (data.passkeys.length === 0) {
         const empty = document.createElement("p");
         empty.className = "card-group description";
-        empty.textContent = "There are no passkeys in Ladybird.";
+        empty.textContent = "There are no passkeys in Blujay.";
         passkeysList.appendChild(empty);
         return;
     }
@@ -205,6 +205,6 @@ document.addEventListener("WebUIMessage", event => {
     } else if (event.detail.name === "loadPasskeys") {
         updatePasskeys(event.detail.data);
     } else if (event.detail.name === "passkeyRemovalFailed") {
-        window.alert("Ladybird could not remove the passkey. It is still on this device.");
+        window.alert("Blujay could not remove the passkey. It is still on this device.");
     }
 });

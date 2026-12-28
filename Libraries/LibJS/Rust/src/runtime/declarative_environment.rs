@@ -18,7 +18,7 @@ use libgc_api::Trace;
 
 use crate::gc::class::{Class, GcCell, define_cell};
 use crate::gc::gc_ref_cell::GcRefCell;
-use crate::gc::visitor::Visitor;
+use crate::gc::visitor::{EdgeStores, Visitor};
 use crate::interpreter::vm::Vm;
 use crate::jit::dependencies::{CellId, Dependency};
 use crate::layout::buffer::InterpreterBuffer;
@@ -75,12 +75,8 @@ impl DeclarativeEnvironmentRareData {
     }
 }
 
-// SAFETY: The flags hold no cells; the storage traces the rest.
-unsafe impl Trace for DeclarativeEnvironmentRareData {
-    fn trace<'c>(&'c self, visitor: &mut Visitor<'c>) {
-        self.storage.trace(visitor);
-    }
-}
+// SAFETY: The flags hold no cells.
+libgc_api::trace_fields!(unsafe DeclarativeEnvironmentRareData { storage; untraced: header, binding_flags });
 
 define_cell!(DeclarativeEnvironmentRareData, Other);
 
@@ -128,7 +124,7 @@ impl BindingValues<'_> {
     fn set(&self, index: usize, value: Value) {
         assert!(index < self.size(), "the binding exists");
         // SAFETY: The value is in bounds, and nothing borrows the values.
-        unsafe { self.environment.binding_values.get().add(index).write(value) };
+        unsafe { value_storage::store(self.environment.binding_values.get().add(index), value) };
     }
 
     fn append(&self, value: Value) {
@@ -137,7 +133,7 @@ impl BindingValues<'_> {
             self.reallocate(padded_binding_capacity(size + 1));
         }
         // SAFETY: There is room for one more value.
-        unsafe { self.environment.binding_values.get().add(size).write(value) };
+        unsafe { value_storage::store(self.environment.binding_values.get().add(size), value) };
         self.environment
             .binding_count
             .set(u32::try_from(size + 1).expect("the binding count fits in u32"));
@@ -166,7 +162,7 @@ impl BindingValues<'_> {
             }
             new_data
         };
-        self.environment.binding_values.set(new_data);
+        value_storage::install(&self.environment.binding_values, new_data);
         self.environment.inline_binding_capacity.set(0);
     }
 }
@@ -192,6 +188,12 @@ unsafe impl Trace for DeclarativeEnvironment {
             visitor.visit_interior_pointer(&self.binding_values, storage);
             visitor.visit_values(values);
         }
+    }
+
+    fn edge_stores() -> EdgeStores {
+        // SAFETY: The shape and the rare data are members, and the barriers of the runtime, the interpreter and the JIT
+        //         record the stores of binding values and the changes of their storage.
+        unsafe { EdgeStores::assume_recorded() }
     }
 }
 
@@ -236,11 +238,8 @@ pub fn allocate_environment<T: GcCell>(
     };
     let count = shape.binding_count;
     let environment = if let Some(size_class) = inline_binding_size_class(shape.size()) {
-        let environment = heap.allocate_with_size_class(
-            heap.size_classes(T::CLASS, cell_sizes)[size_class],
-            |_| environment,
-            Value::EMPTY,
-        );
+        let environment =
+            heap.allocate_with_size_class(heap.size_classes(cell_sizes)[size_class], environment, Value::EMPTY);
         let record = declarative(&environment);
         // SAFETY: The size class has room for the bindings after T.
         let values = unsafe { environment.as_ptr().cast::<u8>().add(size_of::<T>()) }.cast::<Value>();
@@ -259,7 +258,7 @@ pub fn allocate_environment<T: GcCell>(
         let environment = heap.allocate(|_| environment);
         // Value storage allocation does not collect.
         let values = value_storage::allocate(heap, count, Value::EMPTY);
-        declarative(&environment).binding_values.set(values);
+        value_storage::install(&declarative(&environment).binding_values, values);
         for (index, flags) in shape.storage.flags.iter().enumerate() {
             if flags & BINDING_FLAG_INITIALIZED_TO_UNDEFINED != 0 {
                 // SAFETY: The storage has one slot per flag.
@@ -276,12 +275,8 @@ pub fn allocate_environment<T: GcCell>(
 
 define_cell!(GlobalDeclarativeEnvironment, Other, extends: [DeclarativeEnvironment, Environment]);
 
-// SAFETY: Visits what the declarative environment holds. The serial number is no cell.
-unsafe impl Trace for GlobalDeclarativeEnvironment {
-    fn trace<'c>(&'c self, visitor: &mut Visitor<'c>) {
-        self.base.trace(visitor);
-    }
-}
+// SAFETY: The serial number is no cell.
+libgc_api::trace_fields!(unsafe GlobalDeclarativeEnvironment { base; untraced: serial_number });
 
 impl Deref for GlobalDeclarativeEnvironment {
     type Target = DeclarativeEnvironment;

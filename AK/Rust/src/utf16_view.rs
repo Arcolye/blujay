@@ -6,6 +6,8 @@
 
 //! A borrowed string of code units, as `AK::Utf16View` is in C++.
 
+use core::hash::{Hash, Hasher};
+
 use crate::{Utf16String, Utf16StringUnits};
 
 /// A borrowed string of code units, in either of the two forms `AK::Utf16String` stores them in: one byte per code
@@ -76,6 +78,7 @@ impl<'a> Utf16View<'a> {
         }
     }
 
+    #[inline]
     pub fn eq_ignore_ascii_case(self, other: &str) -> bool {
         self.len() == other.len() && self.starts_with_ignore_ascii_case(other)
     }
@@ -83,10 +86,17 @@ impl<'a> Utf16View<'a> {
     /// Whether this starts with `prefix`, which must be ASCII, in any mix of ASCII upper and lower case.
     pub fn starts_with_ignore_ascii_case(self, prefix: &str) -> bool {
         debug_assert!(prefix.is_ascii());
-        self.len() >= prefix.len()
-            && self.code_units().zip(prefix.bytes()).all(|(code_unit, byte)| {
-                u8::try_from(code_unit).is_ok_and(|code_unit| code_unit.eq_ignore_ascii_case(&byte))
-            })
+        let prefix = prefix.as_bytes();
+        match self {
+            Self::Latin1(code_units) => code_units
+                .get(..prefix.len())
+                .is_some_and(|code_units| code_units.eq_ignore_ascii_case(prefix)),
+            Self::Utf16(code_units) => code_units.get(..prefix.len()).is_some_and(|code_units| {
+                code_units.iter().zip(prefix).all(|(&code_unit, byte)| {
+                    u8::try_from(code_unit).is_ok_and(|code_unit| code_unit.eq_ignore_ascii_case(byte))
+                })
+            }),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -111,6 +121,29 @@ impl<'a> Utf16View<'a> {
             Self::Latin1(code_units) => output.extend(code_units.iter().copied().map(u16::from)),
             Self::Utf16(code_units) => output.extend_from_slice(code_units),
         }
+    }
+}
+
+/// Hashes the code units of a string. Equal strings can have different storage, so this feeds the hasher the same
+/// UTF-16 code units in the same groups regardless of the width of the storage.
+pub fn hash_code_units<T: Copy + Into<u16>, H: Hasher>(units: &[T], state: &mut H) {
+    let (chunks, rest) = units.as_chunks::<8>();
+    // Up to seven code units fit in a word with their length. Send that word first, so that a short string needs only a
+    // single write.
+    let mut last = rest.len() as u128;
+    for &unit in rest {
+        last = (last << 16) | u128::from(unit.into());
+    }
+    if chunks.is_empty() {
+        state.write_u128(last);
+        return;
+    }
+    // The top bit is free. Set it to say that full chunks follow, with their count, keeping the input to the hasher
+    // prefix-free.
+    state.write_u128(last | (1 << 127));
+    state.write_usize(chunks.len());
+    for chunk in chunks {
+        u16::hash_slice(&chunk.map(Into::into), state);
     }
 }
 

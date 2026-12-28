@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <AK/ByteBuffer.h>
 #include <AK/Function.h>
 #include <AK/HashTable.h>
 #include <AK/NonnullRefPtr.h>
@@ -43,8 +44,7 @@ enum class MayReadLocalFile : u8 {
     Yes,
 };
 
-// Whether the user started a navigation in the browser's UI: from the address bar, a bookmark or the command line, say.
-// Only the Hub knows, as a navigation without a source document can also be a traversal that a page asked for.
+// Whether the user started a download in the browser's UI, such as from a context menu.
 enum class StartedInBrowserUI : u8 {
     No,
     Yes,
@@ -54,10 +54,9 @@ enum class StartedInBrowserUI : u8 {
 // web-accessible.
 struct ExtensionNavigationAccess {
     enum class Scope : u8 {
-        // Any fetch other than a navigation's loads no extension's files.
         None,
         WebAccessibleResources,
-        // A navigation that an extension's page starts, or a traversal to an entry that held one.
+        // A navigation or worker script load started by an extension, or a traversal to one of its pages.
         OneExtension,
         // A navigation that the user starts from the browser's UI.
         EveryExtension,
@@ -86,6 +85,8 @@ public:
     };
 
     static NonnullRefPtr<NetworkLoader> create(ClientProvider, ContentBlocking, MayReadLocalFile);
+    // A loader whose network use counts towards the view's, if there is one.
+    static NonnullRefPtr<NetworkLoader> create(BrowsingSession&, ViewImplementation const*, MayReadLocalFile, Optional<NavigationFrame> = {}, RefPtr<PartitionedRequestServerClient> previous_client = {});
 
     static ClientProvider client_provider_for(BrowsingSession&, Optional<u64> performance_owner, Optional<NavigationFrame> = {}, RefPtr<PartitionedRequestServerClient> previous_client = {});
 
@@ -95,6 +96,7 @@ public:
 
     void set_uses_proxy_autoconfig() { m_uses_proxy_autoconfig = true; }
 
+    NavigationFrame const& navigation_frame() const { return m_extension_access.frame; }
     void set_extension_access(ExtensionNavigationAccess access) { m_extension_access = move(access); }
     // The fetch of the loader ended, so a load that starts after it waits for nothing.
     void requester_did_close();
@@ -140,6 +142,12 @@ private:
     HashTable<String> m_sites_without_content_blocking;
 };
 
+// The most that the Hub reads of a worker's script, which it holds whole.
+static constexpr size_t maximum_worker_script_size = 256 * MiB;
+
+// Runs the steps with nothing for a body that could not be read, or that is larger than maximum_size.
+WEBVIEW_API void read_delivered_body(Web::Fetch::Infrastructure::Response const&, Web::Fetch::Engine::LocalBodyPresentation const&, size_t maximum_size, Function<void(Optional<ByteBuffer>)> steps);
+
 // https://fetch.spec.whatwg.org/#fetch-controller
 class WEBVIEW_API FetchController
     : public RefCounted<FetchController>
@@ -158,9 +166,10 @@ public:
     };
 
     // Where the body of an HTTP(S) response goes: it stays in RequestServer for a document or download to adopt, or it
-    // is delivered to the Hub.
+    // is delivered to the Hub. LeftAtSource also leaves the body of a blob: response in blob_url_entry().
     enum class ResponseBody : u8 {
         LeftInRequestServer,
+        LeftAtSource,
         Delivered,
     };
 
@@ -188,6 +197,8 @@ public:
     void accept_redirect_as_final();
     void abandon_redirect();
     void cancel();
+    // Another fetch of the loader goes on for the requester, so this fetch no longer closes it.
+    void hand_over_requester() { m_network_loader = nullptr; }
 
 private:
     class EventSink;

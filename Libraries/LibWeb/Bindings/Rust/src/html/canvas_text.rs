@@ -41,7 +41,7 @@ impl ContextState {
             letter_spacing,
             word_spacing,
         );
-        let path = path_of_runs(&runs);
+        let mut path = path_of_runs(&runs);
         let text_width: f32 = runs.iter().map(|run| run.width).sum();
         let transform = text_transform(
             &self.drawing_state(),
@@ -51,7 +51,8 @@ impl ContextState {
             text_width,
             max_width,
         );
-        path.copy_transformed(transform.values)
+        path.transform(transform);
+        path
     }
 }
 
@@ -227,8 +228,8 @@ impl<K: CanvasKind> RenderingContext2D<K> {
 
         // FIXME: Use the font that was used to create the glyphs of the runs.
         let first_font = font.cascade.first();
-        let ascent = first_font.facts().ascent;
-        let descent = first_font.facts().descent;
+        let ascent = first_font.facts().metrics.ascent;
+        let descent = first_font.facts().metrics.descent;
         let hanging_baseline = ascent * 0.8;
         let text_baseline: CanvasTextBaseline = self.drawing_state().text_baseline;
         let baseline_offset = baseline_offset(text_baseline, first_font);

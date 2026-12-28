@@ -15,6 +15,7 @@
 #include <LibCore/File.h>
 #include <LibCore/System.h>
 #include <LibCore/Timer.h>
+#include <LibFileSystem/FileSystem.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibTest/TestCase.h>
 #include <LibThreading/Thread.h>
@@ -1421,6 +1422,92 @@ TEST_CASE(download_outlives_the_last_view_of_its_isolated_session)
         auto download = finished_download("a download from a deleted isolated folder"sv, recorder);
         EXPECT_EQ(download.status, WebView::FileDownloader::DownloadStatus::Failed);
     }
+}
+
+TEST_CASE(deleting_an_isolated_session_stops_a_pending_hyperlink_request)
+{
+    Test::HeadlessTestEnvironment environment { "TestDeletedIsolatedHyperlink"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto theme = TRY_OR_FAIL(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
+    TestHttpServer server { "Content-Type: application/octet-stream\r\n"sv, make_body(4096), {} };
+    auto view = IsolatedView::create(theme);
+    auto session = view->session().make_weak_ptr();
+    load_page(*view, server.page_url());
+    server.hold_headers(true);
+    click_download_link(*view, server.url().serialize(), "pending.bin"sv);
+    auto timer = Core::Timer::create_repeating(AK::Duration::from_milliseconds(10), [] { });
+    timer->start();
+    Core::EventLoop::current().spin_until([&] { return server.request_count() > 0; });
+    view = nullptr;
+    Core::EventLoop::current().spin_until([] { return !has_isolated_client(); });
+    EXPECT(session);
+    app->delete_isolated_session_storage("isolated-container"_string);
+    EXPECT(!session);
+}
+
+namespace {
+
+// Its RequestServers retire as soon as no page uses them.
+class ApplicationWithoutIdleRequestServers : public Test::HeadlessApplication {
+    WEB_VIEW_APPLICATION(ApplicationWithoutIdleRequestServers)
+
+public:
+    using Test::HeadlessApplication::HeadlessApplication;
+
+    virtual void create_platform_options(WebView::BrowserOptions& browser_options, WebView::RequestServerOptions& request_server_options, WebView::WebContentOptions&) override
+    {
+        browser_options.headless_mode = WebView::HeadlessMode::Test;
+        browser_options.disable_sql_database = WebView::DisableSQLDatabase::Yes;
+        request_server_options.idle_site_request_server_timeout = AK::Duration::zero();
+    }
+};
+
+void expect_download_outlives_idle_request_servers(StringView what, Function<OwnPtr<WebView::HeadlessWebView>(Core::AnonymousBuffer)> const& create_view)
+{
+    Test::HeadlessTestEnvironment environment { "TestIdleDownload"sv };
+    VERIFY(setenv("XDG_DOWNLOAD_DIR", environment.directory().characters(), 1) == 0);
+    signal(SIGPIPE, SIG_IGN);
+    auto app = TRY_OR_FAIL(environment.create_application<ApplicationWithoutIdleRequestServers>());
+    auto theme = TRY_OR_FAIL(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
+    auto body = make_body(4096);
+    TestHttpServer server { "Content-Type: application/octet-stream\r\n"sv, body, 2048 };
+    FinishedDownloadRecorder recorder;
+    {
+        auto view = create_view(theme);
+        load_page(*view, server.page_url());
+        click_download_link(*view, server.url().serialize(), "idle.bin"sv);
+        Core::EventLoop::current().spin_until([&] { return recorder.has_started(); });
+    }
+    auto deadline = Core::Timer::create_single_shot(AK::Duration::from_seconds(10), [] { });
+    deadline->start();
+    auto path = LexicalPath::join(environment.directory(), "idle.bin"sv).string();
+    // NB: The list forgets a private download as it ends.
+    Core::EventLoop::current().spin_until([&] { return FileSystem::exists(path) || !deadline->is_active(); });
+    if (!FileSystem::exists(path)) {
+        warnln("FAIL: {}: the download did not finish", what);
+        FAIL("The download did not finish");
+        return;
+    }
+    auto file = TRY_OR_FAIL(Core::File::open(path, Core::File::OpenMode::Read));
+    auto contents = TRY_OR_FAIL(file->read_until_eof());
+    EXPECT(contents.bytes() == body.bytes());
+}
+
+}
+
+TEST_CASE(normal_download_outlives_idle_request_servers)
+{
+    expect_download_outlives_idle_request_servers("normal"sv, [](auto theme) -> OwnPtr<WebView::HeadlessWebView> { return WebView::HeadlessWebView::create(theme, { 800, 600 }); });
+}
+
+TEST_CASE(isolated_download_outlives_idle_request_servers)
+{
+    expect_download_outlives_idle_request_servers("isolated"sv, [](auto theme) -> OwnPtr<WebView::HeadlessWebView> { return IsolatedView::create(theme); });
+}
+
+TEST_CASE(private_download_outlives_idle_request_servers)
+{
+    expect_download_outlives_idle_request_servers("private"sv, [](auto theme) -> OwnPtr<WebView::HeadlessWebView> { return WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes); });
 }
 
 TEST_CASE(resetting_private_browsing_stops_a_pending_hyperlink_request)

@@ -273,9 +273,7 @@ void RequestServerManager::client_disconnected(RequestServerInstance& instance, 
     instance.m_navigation_clients.remove(client_id);
     auto retires_without_delay = instance.m_client_ids_retiring_without_delay.remove(client_id);
 
-    bool const is_default_browser_instance = !instance.site().has_value()
-        && instance.m_session.ptr() == &Application::default_session();
-    if (is_default_browser_instance || !instance.m_client_ids.is_empty())
+    if (!instance.site().has_value() || !instance.m_client_ids.is_empty())
         return;
 
     // NB: This runs inside a message handler of the instance's control connection, which retiring the instance drops.

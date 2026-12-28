@@ -168,6 +168,7 @@ static FFI::DownloadSameSiteContext to_rust(HTTP::Cookie::SameSiteContext const&
 FileDownloader::DownloadSource::DownloadSource(BrowsingSession& session)
     : is_private(session.is_private())
     , private_session(is_private == IsPrivate::Yes ? &session : nullptr)
+    , isolated_session(is_private == IsPrivate::No && session.storage_key().has_value() ? &session : nullptr)
 {
 }
 
@@ -192,12 +193,23 @@ u64 FileDownloader::add_download(DownloadSource const& source, FFI::FfiNewDownlo
                             .is_private = source.is_private,
                             .private_session = session ? Optional<WeakPtr<BrowsingSession>> { session->make_weak_ptr() } : OptionalNone {},
                             .detached_session = download.session_has_ended ? session : nullptr,
-                            .request_session = make<UIRequestSession>(source.is_private, session.ptr()),
+                            .isolated_session_key = source.isolated_session ? source.isolated_session->storage_key() : OptionalNone {},
+                            .request_session = make<UIRequestSession>(source.is_private, source.isolated_session ? source.isolated_session.ptr() : session.ptr()),
                             .network_isolation_key = {},
                             .on_response_finished = {},
                             .response_timing = {},
                         });
+    // Blujay: An isolated session ends with its last view, and its RequestServers with it.
+    if (source.isolated_session)
+        keep_isolated_session_until_end(id, *source.isolated_session);
     return id;
+}
+
+void FileDownloader::keep_isolated_session_until_end(u64 id, BrowsingSession& session)
+{
+    // NB: Nothing would let go of it for a download that has ended already.
+    if (auto download = this->download(id); download.has_value() && status_is_active(download->status))
+        m_transfers.get(id)->detached_session = session;
 }
 
 u64 FileDownloader::start_download(DownloadSource const& source, URL::URL const& url, LexicalPath destination, Optional<u64> total_size, MayReplaceDestination may_replace_destination, StringView temporary_directory)
@@ -247,10 +259,6 @@ u64 FileDownloader::adopt_download(BrowsingSession& session, URL::URL const& url
         m_transfers.get(id)->network_isolation_key = move(network_isolation_key);
 
     if (auto download = this->download(id); download.has_value() && download->status == DownloadStatus::InProgress) {
-        // Blujay: An isolated session ends with its last view, and its RequestServers with it.
-        if (session.is_private() == IsPrivate::No && session.storage_key().has_value())
-            m_transfers.get(id)->detached_session = session;
-
         // The response lives in the RequestServer of its owner.
         RefPtr<Requests::Request> request;
         if (auto request_server = RequestServerManager::the().instance_for_client(owner_client_id); request_server && request_server->session() == &session)
@@ -494,10 +502,16 @@ void FileDownloader::retry_download(u64 id)
 {
     auto& transfer = m_transfers.ensure(id);
     auto session = transfer.private_session.has_value() ? transfer.private_session->strong_ref() : nullptr;
-    auto session_has_ended = transfer.private_session.has_value() && !session;
+    auto session_has_ended = (transfer.private_session.has_value() && !session) || transfer.isolated_session_was_deleted;
+    // Blujay: An isolated session can be opened again, unlike a private one.
+    if (transfer.isolated_session_key.has_value() && !session_has_ended)
+        session = Application::session_for_new_view(IsPrivate::No, transfer.isolated_session_key);
     if (!transfer.request_session && !session_has_ended)
         transfer.request_session = make<UIRequestSession>(transfer.is_private, session.ptr());
+    auto isolated_session = transfer.isolated_session_key.has_value() ? session : nullptr;
     FFI::webview_downloads_retry(m_rust, id, session_has_ended);
+    if (isolated_session)
+        keep_isolated_session_until_end(id, *isolated_session);
 }
 
 void FileDownloader::pause_active_downloads()
@@ -528,15 +542,24 @@ void FileDownloader::discard_private_downloads(BrowsingSession* session)
     FFI::webview_downloads_discard_private(m_rust, &session_id, session->browsing_has_ended());
 }
 
-void FileDownloader::release_isolated_session(BrowsingSession const& session)
+void FileDownloader::release_isolated_session(String const& session_key)
 {
+    for (auto id : m_pending_downloads.keys()) {
+        auto pending = m_pending_downloads.get(id);
+        if (!pending.has_value() || pending->session->is_private() == IsPrivate::Yes || pending->session->storage_key() != session_key)
+            continue;
+        pending->controller->cancel();
+        finish_pending_download(id);
+    }
+
     Vector<u64> downloads;
     for (auto& [id, transfer] : m_transfers) {
-        if (transfer.is_private == IsPrivate::Yes || transfer.detached_session != &session)
+        if (transfer.isolated_session_key != session_key)
             continue;
+        transfer.isolated_session_was_deleted = true;
         // NB: A download that ends lets go of its session later, which is too late for the caller.
-        transfer.detached_session = nullptr;
-        downloads.append(id);
+        if (exchange(transfer.detached_session, nullptr))
+            downloads.append(id);
     }
     for (auto id : downloads)
         fail_download(id, "The data of its folder was deleted"_string);

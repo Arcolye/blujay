@@ -126,6 +126,8 @@ public:
 
         IsPrivate is_private;
         RefPtr<BrowsingSession> private_session;
+        // Blujay: Neither private nor the default one.
+        RefPtr<BrowsingSession> isolated_session {};
     };
 
     // When the destination is inside subdirectories named by an extension, keep the partial file in the
@@ -156,8 +158,8 @@ public:
     void finish_download(u64 id);
     void cancel_unresumable_downloads();
     void discard_private_downloads(BrowsingSession* = nullptr);
-    // Blujay: Ends the downloads that keep an isolated session, whose storage is about to be deleted.
-    void release_isolated_session(BrowsingSession const&);
+    // Blujay: Ends the downloads of an isolated session, whose storage is about to be deleted.
+    void release_isolated_session(String const& session_key);
     void cancel_download(u64 id);
     void pause_download(u64 id);
     void resume_download(u64 id);
@@ -191,8 +193,11 @@ private:
         // Empty for a download that belongs to no private window.
         Optional<WeakPtr<BrowsingSession>> private_session;
         // A transfer can outlive its private windows. Keep the original network context for redirects and ranges.
-        // Blujay: Also that of an isolated session, for as long as its response arrives.
+        // Blujay: Also that of an isolated session, until the download ends.
         RefPtr<BrowsingSession> detached_session;
+        // Blujay: Names the isolated session of the download, to open it again for another try.
+        Optional<String> isolated_session_key {};
+        bool isolated_session_was_deleted { false };
         OwnPtr<UIRequestSession> request_session;
         // That of the request that started a download in a page, unless it was a top-level navigation.
         Optional<HTTP::NetworkIsolationKey> network_isolation_key;
@@ -202,6 +207,7 @@ private:
     };
 
     u64 add_download(DownloadSource const&, FFI::FfiNewDownload&, URL::URL const&, LexicalPath const&);
+    void keep_isolated_session_until_end(u64 id, BrowsingSession&);
     void perform(FFI::DownloadAction const&);
     void start_request(FFI::DownloadAction const&);
     void observe_request(u64 id, u64 request_id, NonnullRefPtr<Requests::Request>);

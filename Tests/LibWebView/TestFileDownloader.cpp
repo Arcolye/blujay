@@ -752,6 +752,109 @@ TEST_CASE(own_requests_of_a_download_use_the_cookies_of_its_context)
     }
 }
 
+// Blujay: The normal session can be signed in to the same site as someone else.
+TEST_CASE(own_requests_of_an_isolated_download_stay_in_its_session)
+{
+    Test::HeadlessTestEnvironment environment { "TestIsolatedDownloadCookies"sv };
+    signal(SIGPIPE, SIG_IGN);
+    auto profile_path = environment.directory();
+    auto app = TRY_OR_FAIL(environment.create_application<ApplicationWithDatabase>(Array { "--profile-path"sv, profile_path.view() }));
+    auto& downloader = app->file_downloader();
+    auto body = make_body(12 * MiB);
+    auto key = "isolated-container"_string;
+    HTTP::Cookie::SameSiteContext same_site_navigation { .status = HTTP::Cookie::SameSiteStatus::SameSite, .is_top_level_navigation = true, .is_safe_method = true };
+
+    TestHttpServer server { body, RangeSupport::Yes };
+    set_cookie(WebView::Application::default_session(), file_url(server), "marker=normal; Max-Age=3600"sv);
+
+    WeakPtr<WebView::BrowsingSession> weak_session;
+    DownloadWatcher watcher;
+    auto start = [&](StringView name) {
+        NonnullRefPtr session = WebView::Application::session_for_new_view(WebView::IsPrivate::No, key);
+        weak_session = session->make_weak_ptr();
+        set_cookie(session, file_url(server), "marker=isolated; Max-Age=3600"sv);
+        auto destination = LexicalPath::join(environment.directory(), name);
+        return adopt_download(server, destination, body.size(), { same_site_navigation, {}, WebView::FileDownloader::MayIssueOwnRequests::Yes, WebView::FileDownloader::RequestCredentials::Include }, session);
+    };
+    auto expect_isolated_cookies = [&] {
+        for (auto const& cookies : server.request_cookies())
+            EXPECT_EQ(cookies, "marker=isolated"sv);
+    };
+
+    // The parts of a split download.
+    watcher.watch(start("split.bin"sv));
+    Core::EventLoop::current().spin_until([&] { return watcher.is_finished(); });
+    EXPECT(!server.range_requests().is_empty());
+    expect_isolated_cookies();
+    expect_file_matches(LexicalPath::join(environment.directory(), "split.bin"sv).string(), body.bytes());
+    Core::EventLoop::current().spin_until([&] { return !weak_session; });
+
+    // Another try, after the session has ended.
+    auto id = start("retried.bin"sv);
+    downloader.fail_download(id, "Test"_string);
+    Core::EventLoop::current().spin_until([&] { return !weak_session; });
+    DownloadWatcher retry_watcher;
+    retry_watcher.watch(id);
+    downloader.retry_download(id);
+    Core::EventLoop::current().spin_until([&] { return downloader.download(id)->status != WebView::FileDownloader::DownloadStatus::InProgress; });
+    EXPECT_EQ(downloader.download(id)->status, WebView::FileDownloader::DownloadStatus::Completed);
+    expect_isolated_cookies();
+    expect_file_matches(LexicalPath::join(environment.directory(), "retried.bin"sv).string(), body.bytes());
+
+    // Once what the session stored is deleted, there is nothing to try again with.
+    id = start("deleted.bin"sv);
+    downloader.fail_download(id, "Test"_string);
+    Core::EventLoop::current().spin_until([&] { return !weak_session; });
+    app->delete_isolated_session_storage(key);
+    auto request_count = server.request_count();
+    downloader.retry_download(id);
+    Core::EventLoop::current().spin_until([&] { return downloader.download(id)->status != WebView::FileDownloader::DownloadStatus::InProgress; });
+    EXPECT_EQ(downloader.download(id)->status, WebView::FileDownloader::DownloadStatus::Failed);
+    EXPECT_EQ(server.request_count(), request_count);
+}
+
+TEST_CASE(a_paused_isolated_download_keeps_its_session_until_the_browser_quits)
+{
+    Test::HeadlessTestEnvironment environment { "TestPausedIsolatedDownload"sv };
+    signal(SIGPIPE, SIG_IGN);
+    auto profile_path = environment.directory();
+    auto body = make_body(12 * MiB);
+    TestHttpServer server { body, RangeSupport::Yes };
+    {
+        auto app = TRY_OR_FAIL(environment.create_application<ApplicationWithDatabase>(Array { "--profile-path"sv, profile_path.view() }));
+        auto& downloader = app->file_downloader();
+        WebView::Application::settings().set_config_variable(WebView::ConfigVariableID::MaximumConnectionsPerDownload, 1);
+        set_cookie(WebView::Application::default_session(), file_url(server), "marker=normal"sv);
+        HTTP::Cookie::SameSiteContext same_site_navigation { .status = HTTP::Cookie::SameSiteStatus::SameSite, .is_top_level_navigation = true, .is_safe_method = true };
+
+        WeakPtr<WebView::BrowsingSession> weak_session;
+        auto start_and_pause = [&](StringView name) {
+            NonnullRefPtr session = WebView::Application::session_for_new_view(WebView::IsPrivate::No, "isolated-container"_string);
+            weak_session = session->make_weak_ptr();
+            set_cookie(session, file_url(server), "marker=isolated"sv);
+            auto id = adopt_download(server, LexicalPath::join(environment.directory(), name), body.size(), { same_site_navigation }, session);
+            VERIFY(Test::spin_until([&] { return downloader.download(id)->can_resume; }));
+            downloader.pause_download(id);
+            VERIFY(downloader.download(id)->status == WebView::FileDownloader::DownloadStatus::Paused);
+            return id;
+        };
+
+        auto id = start_and_pause("resumed.bin"sv);
+        EXPECT(weak_session);
+        auto requests_before_resuming = server.request_count();
+        DownloadWatcher watcher;
+        watcher.watch(id);
+        downloader.resume_download(id);
+        Core::EventLoop::current().spin_until([&] { return watcher.is_finished(); });
+        expect_file_matches(LexicalPath::join(environment.directory(), "resumed.bin"sv).string(), body.bytes());
+        expect_cookies_of_own_requests(server, requests_before_resuming, "marker=isolated"sv);
+        Core::EventLoop::current().spin_until([&] { return !weak_session; });
+
+        start_and_pause("paused.bin"sv);
+        EXPECT(weak_session);
+    }
+}
+
 TEST_CASE(own_requests_of_a_download_use_partitioned_cookies_once_redirected_to_another_site)
 {
     Test::HeadlessTestEnvironment environment { "TestRedirectedDownloadCookies"sv };

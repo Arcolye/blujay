@@ -139,6 +139,29 @@ TEST_CASE(a_site_request_server_lives_while_its_navigation_client_does)
     Core::EventLoop::current().spin_until([&] { return instance->is_retired(); });
 }
 
+// Blujay: Downloads that go on after the last tab closes make requests of their own through it.
+TEST_CASE(the_request_server_with_no_site_lives_as_long_as_its_isolated_session)
+{
+    Test::HeadlessTestEnvironment environment { "TestIsolatedRequestServerLifetime"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    RefPtr<WebView::BrowsingSession> session = WebView::Application::session_for_new_view(WebView::IsPrivate::No, "isolated-container"_string);
+
+    RefPtr client = connect(*session, {});
+    auto instance = instance_of(*client);
+    EXPECT(!instance->site().has_value());
+    client = nullptr;
+    Core::EventLoop::current().spin_until([&] { return instance->client_ids().is_empty(); });
+
+    bool turned = false;
+    auto timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(50), [&] { turned = true; });
+    timer->start();
+    Core::EventLoop::current().spin_until([&] { return turned; });
+    EXPECT(!instance->is_retired());
+
+    session = nullptr;
+    EXPECT(instance->is_retired());
+}
+
 TEST_CASE(a_site_stays_on_the_fallback_request_server_until_its_last_client_disconnects)
 {
     Test::HeadlessTestEnvironment environment { "TestRequestServerFallbackLifetime"sv };

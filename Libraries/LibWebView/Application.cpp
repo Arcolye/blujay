@@ -2707,7 +2707,7 @@ void Application::delete_isolated_session_storage(String const& session_key)
             });
             if (has_live_view)
                 return;
-            file_downloader().release_isolated_session(*session);
+            file_downloader().release_isolated_session(session_key);
             if (m_request_server_manager)
                 m_request_server_manager->retire_session(*session);
         }
@@ -2716,6 +2716,8 @@ void Application::delete_isolated_session_storage(String const& session_key)
         if (auto still_live = m_isolated_sessions_by_key.get(session_key); still_live.has_value() && *still_live)
             return;
     }
+    // Downloads that have ended keep no session, but could still be tried again.
+    file_downloader().release_isolated_session(session_key);
     m_isolated_sessions_by_key.remove(session_key);
     if (m_browser_options.disable_sql_database == DisableSQLDatabase::Yes)
         return;

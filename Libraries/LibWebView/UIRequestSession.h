@@ -24,12 +24,13 @@ public:
     {
     }
 
-    UIRequestSession(IsPrivate is_private, BrowsingSession* private_session)
+    // Blujay: The session can also be an isolated one, which is not private.
+    UIRequestSession(IsPrivate is_private, BrowsingSession* session)
     {
-        if (is_private == IsPrivate::No) {
+        if (session) {
+            m_session = session->make_weak_ptr();
+        } else if (is_private == IsPrivate::No) {
             m_session = Application::default_session().make_weak_ptr();
-        } else if (private_session) {
-            m_session = private_session->make_weak_ptr();
         } else {
             m_standalone_session = BrowsingSession::create(IsPrivate::Yes);
             m_session = m_standalone_session->make_weak_ptr();

@@ -486,6 +486,9 @@ private:
     void edit_selected_shelf_item_address();
     void reload_selected_tab(bool bypass_cache);
     void toggle_mute_selected_tab();
+    // The tabs that share a screen or window, of those that a Desk row stands for.
+    Vector<Tab*> tabs_sharing_display_in_row(QListWidgetItem const&) const;
+    void stop_sharing_display_in_row(QListWidgetItem const&);
     bool is_dead_space_for_right_click(QPoint const& overlay_pos) const;
     struct TargetSession {
         WebView::IsPrivate is_private { WebView::IsPrivate::No };

@@ -502,6 +502,8 @@ void Tab::initialize(Optional<u64> hub_view_id)
             m_location_edit->set_in_use(indicator, visible);
             if (!visible && m_display_sharing_menu)
                 m_display_sharing_menu->close();
+            // Blujay: The address field is hidden, so the tab's row on the Desk shows this instead.
+            emit capture_in_use_changed();
             break;
         }
     };

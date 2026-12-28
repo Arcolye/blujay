@@ -81,6 +81,7 @@ inline constexpr int ROW_IS_CURRENT_ROLE = Qt::UserRole + 9;
 inline constexpr int ROW_AUDIO_ROLE = Qt::UserRole + 10;
 inline constexpr int ROW_IS_EMPTY_STATE_ROLE = Qt::UserRole + 11;
 inline constexpr int ROW_MIC_ACTIVE_ROLE = Qt::UserRole + 14;
+inline constexpr int ROW_SHARING_DISPLAY_ROLE = Qt::UserRole + 28;
 inline constexpr int ROW_DESCENDANT_COUNT_ROLE = Qt::UserRole + 15;
 inline constexpr int ROW_IS_COLLAPSED_ROLE = Qt::UserRole + 16;
 inline constexpr int ROW_SHELF_ID_ROLE = Qt::UserRole + 17;
@@ -356,6 +357,8 @@ public:
 
     bool row_has_hover_close(QModelIndex const& index) const;
     QRect close_button_rect_for(QRect const& item_rect) const;
+    bool row_has_stop_sharing(QModelIndex const& index) const;
+    QRect stop_sharing_button_rect_for(QRect const& item_rect, QModelIndex const& index) const;
     static bool row_has_chevron(QModelIndex const& index);
     QRect chevron_rect_for(QRect const& item_rect, int depth) const;
     QRect title_rect_for(QRect const& item_rect, QModelIndex const& index) const;

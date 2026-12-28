@@ -1655,6 +1655,21 @@ QRect OverlayRowDelegate::close_button_rect_for(QRect const& item_rect) const
     return QRect(x, y, button_size, button_size);
 }
 
+bool OverlayRowDelegate::row_has_stop_sharing(QModelIndex const& index) const
+{
+    return index.data(ROW_SHARING_DISPLAY_ROLE).toBool() && index.row() != m_editing_row;
+}
+
+// Leaves room for the close button even while that is hidden, so that hovering the row does not move this one away.
+QRect OverlayRowDelegate::stop_sharing_button_rect_for(QRect const& item_rect, QModelIndex const& index) const
+{
+    constexpr int button_width = 42;
+    constexpr int button_height = 22;
+    int right = row_has_hover_close(index) ? close_button_rect_for(item_rect).left() - 6 : item_rect.right() - 14;
+    int y = item_rect.top() + (item_rect.height() - button_height) / 2;
+    return QRect(right - button_width, y, button_width, button_height);
+}
+
 bool OverlayRowDelegate::row_has_chevron(QModelIndex const& index)
 {
     auto row_kind = static_cast<BlujayOverlayRowKind>(index.data(ROW_KIND_ROLE).toInt());
@@ -2092,6 +2107,25 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         blujay_draw_vector_symbol_text(painter, r, Qt::AlignCenter, text, pill_font, fm, fg);
         right_edge = r.left() - 6.0;
     };
+
+    // Screen sharing comes first, as the user has to be able to see and stop it.
+    if (row_has_stop_sharing(index)) {
+        auto button_rect = QRectF(stop_sharing_button_rect_for(option.rect, index));
+        bool button_hovered = m_hovered_pos.x() >= 0 && button_rect.contains(m_hovered_pos);
+        QColor sharing_color(235, 92, 92);
+        auto fg = has_solid_selection ? m_colors.selection_text : sharing_color;
+        painter.setPen(QPen(blujay_with_alpha(fg, 0.6), 1.0));
+        painter.setBrush(blujay_with_alpha(fg, button_hovered ? 0.34 : 0.0));
+        painter.drawRoundedRect(button_rect.adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0);
+        QFont button_font = option.font;
+        button_font.setPixelSize(11);
+        button_font.setWeight(QFont::DemiBold);
+        painter.setFont(button_font);
+        painter.setPen(fg);
+        painter.drawText(button_rect, Qt::AlignCenter, tr("Stop"));
+        right_edge = button_rect.left() - 6.0;
+        draw_pill(QStringLiteral("● ") + tr("Sharing"), blujay_with_alpha(fg, 0.18), fg, Qt::transparent, 0.0, 9.5);
+    }
 
     // ↵ keycap on the selected row while filtering so the active Enter target is unmistakable across both panes.
     if (is_selected && (m_is_filtering || row_kind == BlujayOverlayRowKind::Go)) {

@@ -3704,6 +3704,11 @@ void BlujayOverlay::handle_item_clicked(Pane pane, QListWidgetItem& item, QPoint
             return;
         }
     }
+    if (pane == Pane::Desk && m_desk_delegate->row_has_stop_sharing(index)
+        && m_desk_delegate->stop_sharing_button_rect_for(list->visualItemRect(&item), index).contains(click_pos)) {
+        stop_sharing_display_in_row(item);
+        return;
+    }
 
     set_active_pane(pane, false);
     list->setCurrentItem(&item);
@@ -3819,6 +3824,43 @@ void BlujayOverlay::toggle_mute_selected_tab()
                 rebuild_rows_keeping_selection();
         });
     }
+}
+
+Vector<Tab*> BlujayOverlay::tabs_sharing_display_in_row(QListWidgetItem const& item) const
+{
+    Vector<void*> tabs;
+    auto kind = static_cast<RowKind>(item.data(ROW_KIND_ROLE).toInt());
+    // The tabs inside have rows of their own unless the folder or branch is collapsed.
+    auto is_collapsed = item.data(ROW_IS_COLLAPSED_ROLE).toBool();
+    if (kind == RowKind::DeskFolder && is_collapsed) {
+        tabs = m_tab_tree.folder_tabs_preorder(item.data(ROW_DESK_FOLDER_ID_ROLE).toULongLong(), all_window_tabs());
+    } else if (kind == RowKind::OpenTab) {
+        if (auto* tab = tab_from_item(&item)) {
+            if (is_collapsed)
+                tabs = m_tab_tree.subtree_preorder(tab, all_window_tabs());
+            else
+                tabs.append(tab);
+        }
+    }
+
+    Vector<Tab*> sharing_tabs;
+    for (auto* raw_tab : tabs) {
+        auto* tab = static_cast<Tab*>(raw_tab);
+        if (tab->is_loaded() && tab->view().tab_indicator_visible(WebView::TabIndicator::SharingDisplay))
+            sharing_tabs.append(tab);
+    }
+    return sharing_tabs;
+}
+
+void BlujayOverlay::stop_sharing_display_in_row(QListWidgetItem const& item)
+{
+    auto tabs = tabs_sharing_display_in_row(item);
+    if (tabs.is_empty())
+        return;
+    for (auto* tab : tabs)
+        tab->view().stop_sharing_display();
+    // The mark stays for a few seconds after the sharing ends.
+    show_toast(tr("Stopped sharing"));
 }
 
 Tab* BlujayOverlay::untouched_blank_placeholder() const

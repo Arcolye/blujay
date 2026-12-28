@@ -321,6 +321,7 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         item->setData(ROW_IN_OTHER_WINDOW_ROLE, is_collapsed && !contains_current && contains_other_window_current);
         item->setData(ROW_AUDIO_ROLE, is_collapsed ? audio_state : AUDIO_STATE_NONE);
         item->setData(ROW_MIC_ACTIVE_ROLE, is_collapsed && mic_active);
+        item->setData(ROW_SHARING_DISPLAY_ROLE, !tabs_sharing_display_in_row(*item).is_empty());
         auto display_mode = show_effective_mode ? m_tab_tree.folder_mode(folder_id) : m_tab_tree.own_folder_mode(folder_id);
         item->setData(ROW_SESSION_MODE_ROLE, to_underlying(display_mode));
         return m_desk_rows->count() - 1;
@@ -365,8 +366,11 @@ BlujayOverlay::DeskRebuildResult BlujayOverlay::rebuild_desk_rows(bool is_switch
         if (shows_tree && entry.is_collapsed && entry.descendant_count > 0) {
             auto branch = m_tab_tree.subtree_preorder(tab, live_tabs);
             branch.remove_all_matching([&](void* member) { return member == tab; });
+            for (auto* member : branch)
+                connect_tab_refresh_signals(static_cast<Tab*>(member));
             item->setData(ROW_CONTENT_ICONS_ROLE, QVariant::fromValue(favicons_of_tabs(branch)));
         }
+        item->setData(ROW_SHARING_DISPLAY_ROLE, !tabs_sharing_display_in_row(*item).is_empty());
         auto tab_mode = mode_of_tab(tab);
         bool show_tab_mode_pill = false;
         if (tab_mode != BlujayTabTree::FolderMode::Default) {

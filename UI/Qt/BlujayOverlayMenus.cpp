@@ -272,6 +272,14 @@ void BlujayOverlay::show_row_context_menu(Pane pane, QListWidgetItem& item, QPoi
         }
     };
 
+    if (!tabs_sharing_display_in_row(item).is_empty()) {
+        connect(menu->addAction(tr("Stop Sharing")), &QAction::triggered, this, [this] {
+            if (auto* selected = m_desk_rows->currentItem())
+                stop_sharing_display_in_row(*selected);
+        });
+        menu->addSeparator();
+    }
+
     switch (kind) {
     case RowKind::OpenTab: {
         auto* tab = tab_from_item(&item);

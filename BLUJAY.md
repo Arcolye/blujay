@@ -72,7 +72,7 @@ Blujay is a content-forward, keyboard-friendly browser built on Ladybird's web e
   - **Currently displayed indicator** flush inside the left edge of Desk rows:
     - **Solid vertical accent bar** = currently displayed in *this* window (or inside a collapsed Desk folder).
     - **Dotted vertical accent bar** (3 vertical dots spanning the same 17px height) = currently displayed in *another* window (or inside a collapsed Desk folder).
-  - **Status accessories (right-aligned):** hover close (`×`) button on Desk tabs, `↵` keycap on the active match while filtering, `Private` (violet) / `Isolated` (teal) mode pills, up to 5 favicons of what a collapsed folder or branch holds (one per site, most recently used first on the Desk; never a count), session-aware "live on Desk" dot on Shelf items, `♪ Playing` / `Muted` audio pills, and `● Mic` indicator.
+  - **Status accessories (right-aligned):** hover close (`×`) button on Desk tabs, `↵` keycap on the active match while filtering, `Private` (violet) / `Isolated` (teal) mode pills, up to 5 favicons of what a collapsed folder or branch holds (one per site, most recently used first on the Desk; never a count), session-aware "live on Desk" dot on Shelf items, `♪ Playing` / `Muted` audio pills, `● Mic` indicator, and `● Sharing` with a **Stop** button while a tab shares a screen or window (also **Stop Sharing** in the row's context menu). A collapsed folder or branch shows it for the tabs inside. Upstream shows this in the address field, which is hidden here.
   - **Folder names in the address bar:** Selecting a folder shows its name there as a placeholder, so the bar never shows an address that isn't the selected row's.
   - **Quiet Desk rows:** Folders and collapsed branches have no outline of their own, so the selected and current rows are the only boxed ones. Folders and tabs have no tooltip, as the address bar already shows the selected one's name or address.
   - **Favicon contrast:** A favicon that would vanish against the theme (a black logo on a dark theme, or a white one on a light theme) sits slightly inset on a badge in the text color (`blujay_icon_needs_contrast()`).
@@ -391,9 +391,9 @@ Most of Blujay lives in self-contained `UI/Qt/Blujay*` files, keeping upstream d
 ### 3.4 Post-Merge Verification Checklist
 After merging upstream Ladybird, build and run:
 ```bash
-cmake --build Build/release --target ladybird Hub TestUIQt TestLibWebView libwebview_rust-test-binaries hub_service-test-binaries
+cmake --build Build/release --target ladybird Hub TestUIQt TestBlujayBrowser TestLibWebView libwebview_rust-test-binaries hub_service-test-binaries
 # QT_IM_MODULE: The fcitx5 input plugin crashes on the offscreen platform.
-QT_IM_MODULE=none QT_IM_MODULES= ctest --test-dir Build/release --output-on-failure -R "^(TestUIQt|TestLibWebView|Rust/(libwebview_rust|hub_service)/.*)$"
+QT_IM_MODULE=none QT_IM_MODULES= ctest --test-dir Build/release --output-on-failure -R "^(TestUIQt|TestBlujayBrowser|TestLibWebView|Rust/(libwebview_rust|hub_service)/.*)$"
 ```
 And manually sanity-check:
 1. Modifier tap (`Ctrl` / `⌘`) and dead-space right-click open/close the overlay with blurred backdrop and responsive single-key commands.

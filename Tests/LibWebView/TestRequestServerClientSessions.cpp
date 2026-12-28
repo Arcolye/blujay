@@ -541,6 +541,30 @@ private:
 
 }
 
+// Blujay: An isolated session is not private, but ends before the browser does all the same.
+TEST_CASE(request_servers_retire_when_an_isolated_session_ends)
+{
+    Test::HeadlessTestEnvironment environment { "TestIsolatedSessions"sv };
+    auto profile_arg = environment.directory();
+    auto app = TRY_OR_FAIL(environment.create_application<PersistentTestApplication>(Array { "--profile-path"sv, profile_arg.view() }));
+    auto& manager = WebView::Application::request_server_manager();
+
+    RefPtr<WebView::BrowsingSession> session = WebView::Application::session_for_new_view(WebView::IsPrivate::No, "isolated-container"_string);
+    EXPECT_NE(session.ptr(), &WebView::Application::default_session());
+    auto browser = TRY_OR_FAIL(manager.browser_instance(*session));
+    auto site = TRY_OR_FAIL(manager.instance_for_site(*session, "https://example.com"_utf16));
+    auto weak_session = session->make_weak_ptr();
+
+    session = nullptr;
+    EXPECT(!weak_session);
+    EXPECT(browser->is_retired());
+    EXPECT(site->is_retired());
+    manager.for_each_instance([&](WebView::RequestServerInstance& instance) {
+        EXPECT(instance.session() != nullptr);
+        return IterationDecision::Continue;
+    });
+}
+
 TEST_CASE(isolated_and_keyed_private_sessions_bind_initial_page_and_persist_container_storage)
 {
     Test::HeadlessTestEnvironment environment { "TestIsolatedSessions"sv };
@@ -628,10 +652,8 @@ TEST_CASE(isolated_and_keyed_private_sessions_bind_initial_page_and_persist_cont
         EXPECT(session_b.cookie_jar->get_cookie(url, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site()).is_empty());
         EXPECT(!session_b.storage_jar->get_item(WebView::StorageEndpointType::LocalStorage, storage_key, "logged_in_as"_utf16).has_value());
 
-        // Retire RequestServer instances for container A as the view drops so the BrowsingSession destroys and flushes to disk.
-        auto session_a_ref = NonnullRefPtr { session_a };
+        // The BrowsingSession is destroyed and flushes to disk once the view and its processes are gone.
         isolated_a = nullptr;
-        WebView::Application::request_server_manager().retire_all_for_session(*session_a_ref);
     }
 
     // Spin the event loop until the WebContent process for container A exits and releases its BrowsingSession reference.

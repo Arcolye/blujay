@@ -80,8 +80,8 @@ NonnullOwnPtr<HeadlessWebView> HeadlessWebView::create_child(HeadlessWebView& pa
     return view;
 }
 
-HeadlessWebView::HeadlessWebView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size, IsPrivate is_private)
-    : ViewImplementation(is_private)
+HeadlessWebView::HeadlessWebView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size, IsPrivate is_private, Optional<String> session_key)
+    : ViewImplementation(is_private, move(session_key))
     , m_theme(move(theme))
     , m_viewport_size(viewport_size)
 {

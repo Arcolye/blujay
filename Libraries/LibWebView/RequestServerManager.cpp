@@ -653,14 +653,6 @@ void RequestServerManager::clear_cache_for_session(BrowsingSession& session)
     }
 }
 
-void RequestServerManager::retire_all_for_session(BrowsingSession& session)
-{
-    for (auto& instance : Vector { m_instances }) {
-        if (instance->m_session.ptr() == &session)
-            retire(*instance);
-    }
-}
-
 void RequestServerManager::clear_cache_of_site(Utf16String const& site)
 {
     // FIXME: Without site RequestServers, the responses of all sites share one cache, which cannot tell them apart.

@@ -156,6 +156,8 @@ public:
     void finish_download(u64 id);
     void cancel_unresumable_downloads();
     void discard_private_downloads(BrowsingSession* = nullptr);
+    // Blujay: Ends the downloads that keep an isolated session, whose storage is about to be deleted.
+    void release_isolated_session(BrowsingSession const&);
     void cancel_download(u64 id);
     void pause_download(u64 id);
     void resume_download(u64 id);
@@ -189,6 +191,7 @@ private:
         // Empty for a download that belongs to no private window.
         Optional<WeakPtr<BrowsingSession>> private_session;
         // A transfer can outlive its private windows. Keep the original network context for redirects and ranges.
+        // Blujay: Also that of an isolated session, for as long as its response arrives.
         RefPtr<BrowsingSession> detached_session;
         OwnPtr<UIRequestSession> request_session;
         // That of the request that started a download in a page, unless it was a top-level navigation.

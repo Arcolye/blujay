@@ -157,7 +157,6 @@ public:
     NonnullRefPtr<Core::Promise<Requests::CacheSizes>> estimate_cache_size_accessed_since(UnixDateTime since);
     NonnullRefPtr<Core::Promise<Empty>> clear_cache(UnixDateTime since);
     void clear_cache_for_session(BrowsingSession&);
-    void retire_all_for_session(BrowsingSession&);
     // Clears what the disk cache keeps of the documents whose top-level site is the one given.
     void clear_cache_of_site(Utf16String const& site);
 

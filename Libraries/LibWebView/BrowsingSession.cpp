@@ -50,11 +50,12 @@ void BrowsingSession::remove_browsing_owner()
 
 BrowsingSession::~BrowsingSession()
 {
-    if (m_is_private == IsPrivate::Yes && Application::is_initialized()) {
+    // Blujay: Isolated sessions, which have a storage key, end before the browser does as well. Their RequestServers do
+    //     not keep them alive, and must not outlive them.
+    if ((m_is_private == IsPrivate::Yes || m_storage_key.has_value()) && Application::is_initialized())
         RequestServerManager::the().retire_session(*this);
-        if (!m_browsing_has_ended)
-            Application::the().private_browsing_did_end(*this);
-    }
+    if (m_is_private == IsPrivate::Yes && Application::is_initialized() && !m_browsing_has_ended)
+        Application::the().private_browsing_did_end(*this);
     if (fetch_executor)
         fetch_executor->shutdown();
     IndexedDBRegistry::the().remove_session(m_id);

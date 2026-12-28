@@ -1350,6 +1350,79 @@ TEST_CASE(private_hyperlink_download_outlives_its_window_before_headers)
     EXPECT(contents.bytes() == body.bytes());
 }
 
+namespace {
+
+bool has_isolated_client()
+{
+    bool found = false;
+    WebView::WebContentClient::for_each_client([&](WebView::WebContentClient& client) {
+        found |= client.session().storage_key().has_value();
+        return IterationDecision::Continue;
+    });
+    return found;
+}
+
+class IsolatedView final : public WebView::HeadlessWebView {
+public:
+    static OwnPtr<IsolatedView> create(Core::AnonymousBuffer theme)
+    {
+        auto view = adopt_own(*new IsolatedView(move(theme)));
+        MUST(view->initialize_tab(Web::HTML::VisibilityState::Visible));
+        return view;
+    }
+
+private:
+    explicit IsolatedView(Core::AnonymousBuffer theme)
+        : WebView::HeadlessWebView(move(theme), { 800, 600 }, WebView::IsPrivate::No, "isolated-container"_string)
+    {
+    }
+};
+
+}
+
+// Blujay: The response arrives through a RequestServer of the isolated session, which has to last until its end.
+TEST_CASE(download_outlives_the_last_view_of_its_isolated_session)
+{
+    Test::HeadlessTestEnvironment environment { "TestIsolatedDownload"sv };
+    VERIFY(setenv("XDG_DOWNLOAD_DIR", environment.directory().characters(), 1) == 0);
+    signal(SIGPIPE, SIG_IGN);
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto theme = TRY_OR_FAIL(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
+    auto body = make_body(4096);
+    TestHttpServer server { "Content-Type: application/octet-stream\r\n"sv, body, 2048 };
+
+    WeakPtr<WebView::BrowsingSession> session;
+    auto start_download_and_close_view = [&](FinishedDownloadRecorder const& recorder, StringView name) {
+        auto view = IsolatedView::create(theme);
+        session = view->session().make_weak_ptr();
+        EXPECT_NE(session.ptr(), &WebView::Application::default_session());
+        load_page(*view, server.page_url());
+        click_download_link(*view, server.url().serialize(), name);
+        Core::EventLoop::current().spin_until([&] { return recorder.has_started(); });
+    };
+
+    {
+        FinishedDownloadRecorder recorder;
+        start_download_and_close_view(recorder, "isolated.bin"sv);
+        auto download = finished_download("a download from a closed isolated folder"sv, recorder);
+        expect_download_holds_body("a download from a closed isolated folder"sv, download, body);
+        Core::EventLoop::current().spin_until([&] { return !session; });
+    }
+
+    // Deleting what the folder stored does not wait for its downloads.
+    {
+        FinishedDownloadRecorder recorder;
+        start_download_and_close_view(recorder, "deleted.bin"sv);
+        EXPECT(!recorder.finished().has_value());
+        Core::EventLoop::current().spin_until([] { return !has_isolated_client(); });
+        EXPECT(session);
+        app->delete_isolated_session_storage("isolated-container"_string);
+        EXPECT(!session);
+        auto download = finished_download("a download from a deleted isolated folder"sv, recorder);
+        EXPECT_EQ(download.status, WebView::FileDownloader::DownloadStatus::Failed);
+    }
+}
+
 TEST_CASE(resetting_private_browsing_stops_a_pending_hyperlink_request)
 {
     Test::HeadlessTestEnvironment environment { "TestResetPrivateHyperlink"sv };

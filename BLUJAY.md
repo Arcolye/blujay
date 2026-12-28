@@ -350,10 +350,10 @@ Most of Blujay lives in self-contained `UI/Qt/Blujay*` files, keeping upstream d
 
 | Upstream Area | What Blujay Hooks Into (Must Preserve) |
 | :--- | :--- |
-| `Libraries/LibWebView/BrowsingSession.{h,cpp}` | `m_storage_key`, `cache_directory`, and `database` declared *before* store `OwnPtr`s |
+| `Libraries/LibWebView/BrowsingSession.{h,cpp}` | `m_storage_key`, `cache_directory`, and `database` declared *before* store `OwnPtr`s; `~BrowsingSession()` retires the RequestServers of Isolated sessions too, not only Private ones |
 | `Libraries/LibWebView/Application.{h,cpp}` | `session_for_new_view(IsPrivate, Optional<String> const& session_key)` (setting `storage_key` on keyed Private sessions and wiring `CookieJar` change callbacks to `ExtensionCookies::cookie_did_change`), `active_browsing_sessions()`, `any_private_session_if_open()`, `is_current_private_session()` covering `m_private_sessions_by_key` (which `BrowsingSession::may_start_download()` and `private_browsing_did_end()` rely on), keyed sessions in `reset_private_browsing_session()`, `open_page_for_new_tab(BrowsingSession&)` (spare process only for `m_default_session`), `clear_session_site_data`, `delete_isolated_session_storage`, container DB creation & expiry iteration, skipping `about:welcome` on first run, and unscaled `1.0` default zoom for test/headless/WebDriver |
 | `Libraries/LibWebView/ViewImplementation.{h,cpp}` | `m_session_key` stored and passed to `session_for_new_view`; `initialize_tab` calls `open_page_for_new_tab(*m_session)` and aligns `m_session` with `page().client().session()`, moving the browsing-owner count to the session it adopts; `reset_zoom()` resets to `default_zoom_level_factor`; `traverse_the_history_by_delta_with_notification()` for the History Trail HUD |
-| `Libraries/LibWebView/RequestServerManager.{h,cpp}` | `cache_path_for_site` mixes `session.storage_key()` into HMAC; `clear_cache_for_session`; `retire_all_for_session`; `client_disconnected` retires idle non-default `RequestServerInstance`s |
+| `Libraries/LibWebView/RequestServerManager.{h,cpp}` | `cache_path_for_site` mixes `session.storage_key()` into HMAC; `clear_cache_for_session`; `client_disconnected` retires idle non-default `RequestServerInstance`s |
 | `Libraries/LibWebView/{CookieJar,WorkerAgentManager,CanonicalNavigable,CanonicalTraversable,WebContentPage,WebWorkerClient}.*` | Session isolation by `BrowsingSession` pointer / `id()` rather than `IsPrivate` boolean |
 | `Libraries/LibWebView/ApplyHistoryStep.h` & `CanonicalTraversable.cpp` | `has_begun_applying_continuations()` preventing mid-continuation history traversal superseding |
 | `Libraries/LibWebView/Rust/src/settings/{mod,json,content_blocker_lists,page}.rs` & `Libraries/LibWebView/Settings.{h,cpp}` | Defaults in `Values::new()`: `restore_previous_session`, DuckDuckGo with suggestions, content blocker and list updates on, `DEFAULT_ZOOM_LEVEL_FACTOR = 1.1` (`uses_unscaled_zoom` for tests); `LISTS_ENABLED_BY_DEFAULT`; `complete_first_run()` working without a file and reaching the Hub; `OverlayBlurMode` and its page feature flag; hiding `ShowFeedbackButton` and `UpdateCheckInterval` in `should_show_config_variable()` |
@@ -394,7 +394,7 @@ cmake --build Build/release --target ladybird Hub TestUIQt TestLibWebView libweb
 QT_IM_MODULE=none QT_IM_MODULES= ctest --test-dir Build/release --output-on-failure -R "^(TestUIQt|TestLibWebView|Rust/(libwebview_rust|hub_service)/.*)$"
 ```
 And manually sanity-check:
-1. Modifier tap (`Ctrl` / `⌘`) and dead-space right-click open/close the overlay with blurred backdrop and responsive single-key commands (including after alt-tabbing back to Blujay).
+1. Modifier tap (`Ctrl` / `⌘`) and dead-space right-click open/close the overlay with blurred backdrop and responsive single-key commands.
 2. `G` → Isolated folder → sign in → save to Shelf → close Desk folder → reopen from Shelf stays logged in; two separate Isolated bookmarks of the same site maintain separate logins.
 3. `Ctrl+N` opens a second viewport onto the same Desk; solid vs. dotted left bar distinguishes this window vs. another window; closing a non-last window preserves all its tabs on the shared Desk.
 4. `Ctrl+←`/`→` (or `⌘+←`/`→`) shows the History Trail HUD with deferred commit and `"Close tab?"` gate on forked child tabs.

@@ -2707,8 +2707,9 @@ void Application::delete_isolated_session_storage(String const& session_key)
             });
             if (has_live_view)
                 return;
+            file_downloader().release_isolated_session(*session);
             if (m_request_server_manager)
-                m_request_server_manager->retire_all_for_session(*session);
+                m_request_server_manager->retire_session(*session);
         }
         // Release local strong ref before checking whether anything else still holds the session open.
         session = nullptr;

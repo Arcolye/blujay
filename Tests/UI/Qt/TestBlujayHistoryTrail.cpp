@@ -406,16 +406,38 @@ TEST_CASE(history_trail_preview_matches_url_rejects_stale_intermediate_pages)
 TEST_CASE(history_trail_preview_dismiss_rejects_backup_and_stale_origin_frames)
 {
     // Never clear before navigation commits or while the outgoing page's backup frame is displayed.
-    EXPECT(!BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(false, false, false, 42u, 43u, 500));
-    EXPECT(!BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(true, true, true, 42u, 0u, 500));
+    EXPECT(!BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(false, false, false, 42u, 43u));
+    EXPECT(!BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(true, true, true, 42u, 0u));
 
     // Cross-process navigation: a real front bitmap from a new page_id clears immediately after commit.
-    EXPECT(BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(true, false, false, 42u, 43u, 0));
+    EXPECT(BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(true, false, false, 42u, 43u));
 
-    // Same-process navigation: an immediate trailing frame before load finishes does not flash the origin page.
-    EXPECT(!BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(true, false, false, 42u, 42u, 15));
+    // Same-process navigation: the frame may be the departing page's until the load finishes.
+    EXPECT(!BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(true, false, false, 42u, 42u));
+    EXPECT(BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(true, true, false, 42u, 42u));
+}
 
-    // Same-process navigation clears immediately once load finishes or after the post-commit settle window.
-    EXPECT(BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(true, true, false, 42u, 42u, 15));
-    EXPECT(BlujayHistoryTrail::should_clear_awaiting_preview_on_frame(true, false, false, 42u, 42u, 120));
+TEST_CASE(history_trail_nav_pill_waits_only_for_steps_that_can_follow)
+{
+    BlujayHistoryTrailState state;
+    for (int step = 0; step < 3; ++step)
+        state.nodes.append({ BlujayHistoryTrailNodeKind::CurrentTab, step, QStringLiteral("Page"), QStringLiteral("https://example.com"), QStringLiteral("example.com"), {} });
+
+    state.last_direction = -1;
+    state.current_index = 1;
+    EXPECT(BlujayHistoryTrail::nav_pill_commit_delay_ms(state, true) > 0);
+    EXPECT_EQ(BlujayHistoryTrail::nav_pill_commit_delay_ms(state, false), 0);
+    state.current_index = 0;
+    EXPECT_EQ(BlujayHistoryTrail::nav_pill_commit_delay_ms(state, true), 0);
+
+    state.last_direction = 1;
+    EXPECT(BlujayHistoryTrail::nav_pill_commit_delay_ms(state, true) > 0);
+    state.current_index = 2;
+    EXPECT_EQ(BlujayHistoryTrail::nav_pill_commit_delay_ms(state, true), 0);
+
+    // The page that a forked tab came from is a further step back.
+    auto forked_state = sample_forked_trail_state();
+    forked_state.last_direction = -1;
+    forked_state.current_index = forked_state.current_tab_start_index;
+    EXPECT(BlujayHistoryTrail::nav_pill_commit_delay_ms(forked_state, true) > 0);
 }

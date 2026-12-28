@@ -821,7 +821,7 @@ public:
     Function<void()> on_close;
     // The size in CSS pixels that the content of an extension's popup asks for, which nothing has checked.
     Function<void(Gfx::IntSize, Web::DevicePixelSize viewport_size)> on_preferred_size_change;
-    // A document in an extension's popup paints something, or content, for the first time.
+    // A document in a tab or an extension's popup paints something, or content, for the first time.
     Function<void(Web::HTML::CrossProcessId document_id, bool is_contentful, u64 frame_generation)> on_first_paint;
     Function<void()> on_frame_presented;
     Function<void(URL::URL const&)> on_link_hover;
@@ -920,7 +920,7 @@ public:
     Function<void(Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items)> on_update_select_dropdown;
     Function<void()> on_close_select_dropdown;
     Function<void(Web::KeyEvent const&)> on_finish_handling_key_event;
-    Function<void(i32 delta, Web::UIEvents::KeyModifier modifiers, size_t target_index, i32 committed_step, bool hit_boundary)> on_keyboard_history_traversal;
+    Function<void(i32 delta, Web::UIEvents::KeyModifier modifiers, size_t target_index, URL::URL const& target_url, i32 committed_step, bool hit_boundary)> on_keyboard_history_traversal;
     Function<void(Web::MouseEvent const&, Web::EventResult)> on_finish_handling_mouse_event;
     Function<void(Compositing::PictureInPictureControl)> on_picture_in_picture_control_activated;
     Function<void(Web::DragEvent const&)> on_finish_handling_drag_event;

@@ -13,7 +13,6 @@
 #include <LibWebView/Settings.h>
 #include <UI/Qt/BlujayTheme.h>
 
-#include <QElapsedTimer>
 #include <QHash>
 #include <QIcon>
 #include <QImage>
@@ -113,9 +112,10 @@ public:
     void hide();
 
     void begin_button_traversal(Tab&, i32 delta, QRect const& back_button_rect, QRect const& forward_button_rect);
-    void on_keyboard_history_traversal(Tab&, i32 delta, Web::UIEvents::KeyModifier modifiers, size_t target_index, i32 committed_step, bool hit_boundary);
+    void on_keyboard_history_traversal(Tab&, i32 delta, Web::UIEvents::KeyModifier modifiers, size_t target_index, URL::URL const& target_url, i32 committed_step, bool hit_boundary);
     void note_tab_load_started(Tab&);
     void note_tab_navigation_committed(Tab&);
+    void note_tab_first_content_shown(Tab&);
     void note_tab_url(Tab&, URL::URL const&);
     void note_tab_title(Tab const&, QString const& title);
     void note_tab_favicon(Tab const&, QIcon const& favicon);
@@ -133,7 +133,8 @@ public:
     static Optional<int> transient_hide_timeout_ms(bool nav_pill_active, bool nav_pill_hovered, bool is_close_gate);
     static QRect compute_preview_source_rect(QSize const& image_size, QSize const& target_size);
     static bool preview_matches_url(QString const& actual_url, QString const& target_url);
-    static bool should_clear_awaiting_preview_on_frame(bool navigation_committed, bool load_finished, bool is_backup_frame, Optional<u64> origin_page_id, u64 presented_page_id, i64 ms_since_commit);
+    static bool should_clear_awaiting_preview_on_frame(bool navigation_committed, bool load_finished, bool is_backup_frame, Optional<u64> origin_page_id, u64 presented_page_id);
+    static int nav_pill_commit_delay_ms(BlujayHistoryTrailState const&, bool nav_pill_hovered);
     static QString monogram_for_node(BlujayHistoryTrailNode const&);
     static bool apply_metadata_update_to_state(BlujayHistoryTrailState&, QString const& url, Optional<QString> const& title, Optional<QIcon> const& favicon);
     static void apply_initial_position_for_traversal(BlujayHistoryTrailState&, size_t target_index, int direction, bool hit_boundary);
@@ -175,12 +176,18 @@ private:
         bool awaiting_load_commit { false };
     };
 
+    // The entry of a tab's own history that a traversal leads to.
+    struct TraversalTarget {
+        size_t index { 0 };
+        Optional<URL::URL> url;
+    };
+
     virtual void appearance_changed() override;
 
     void apply_theme();
     Tab* live_source_tab_for(Tab const&) const;
-    void append_tab_history_nodes(BlujayHistoryTrailState&, Tab const&, BlujayHistoryTrailNodeKind, bool include_forward, Optional<i32> current_step) const;
-    BlujayHistoryTrailState build_trail_state(Tab const&, size_t target_index, Optional<i32> committed_step, int direction, bool hit_boundary) const;
+    void append_tab_history_nodes(BlujayHistoryTrailState&, Tab const&, BlujayHistoryTrailNodeKind, bool include_forward, Optional<i32> current_step, Optional<TraversalTarget const&> = {}) const;
+    BlujayHistoryTrailState build_trail_state(Tab const&, TraversalTarget const&, Optional<i32> committed_step, int direction, bool hit_boundary) const;
     void step_while_visible(int delta);
     void commit_pending_navigation();
     void close_active_tab_to_source(Optional<i32> source_step);
@@ -239,7 +246,6 @@ private:
     PreviewPhase m_preview_phase { PreviewPhase::Hidden };
     QString m_preview_target_url;
     Optional<u64> m_preview_origin_page_id;
-    QElapsedTimer m_preview_commit_elapsed;
     bool m_preview_navigation_committed { false };
     bool m_preview_load_finished { false };
     bool m_preview_saw_load_start { false };

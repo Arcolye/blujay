@@ -418,9 +418,14 @@ void Tab::initialize(Optional<u64> hub_view_id)
             trail->note_tab_navigation_committed(*this);
     };
 
-    view().on_keyboard_history_traversal = [this](i32 delta, Web::UIEvents::KeyModifier modifiers, size_t target_index, i32 committed_step, bool hit_boundary) {
+    view().on_first_content_shown = [this] {
         if (auto* trail = m_window->blujay_history_trail())
-            trail->on_keyboard_history_traversal(*this, delta, modifiers, target_index, committed_step, hit_boundary);
+            trail->note_tab_first_content_shown(*this);
+    };
+
+    view().on_keyboard_history_traversal = [this](i32 delta, Web::UIEvents::KeyModifier modifiers, size_t target_index, URL::URL const& target_url, i32 committed_step, bool hit_boundary) {
+        if (auto* trail = m_window->blujay_history_trail())
+            trail->on_keyboard_history_traversal(*this, delta, modifiers, target_index, target_url, committed_step, hit_boundary);
         else if (modifiers != Web::UIEvents::KeyModifier::Mod_None && !hit_boundary)
             view().traverse_the_history_by_delta(delta);
     };

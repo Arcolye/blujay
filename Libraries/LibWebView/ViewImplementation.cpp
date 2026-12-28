@@ -1698,10 +1698,13 @@ void ViewImplementation::traverse_the_history_by_delta_with_notification_impl(i3
     auto desired_index = static_cast<i64>(previous_index) + delta;
     bool hit_boundary = step_count == 0 || desired_index < 0 || static_cast<u64>(desired_index) >= step_count;
     auto target_index = hit_boundary ? previous_index : static_cast<size_t>(desired_index);
+    // NB: A traversal within the document can be over before the UI hears of it, so it is told where this one leads.
+    auto const* target_entry = target_index < step_count ? session_history.top_level_entry_for_step(used_steps[target_index]) : nullptr;
+    auto target_url = target_entry ? target_entry->url : url();
     if (traverse_immediately || !on_keyboard_history_traversal)
         traverse_the_history_by_delta_impl(delta, nullptr);
     if (on_keyboard_history_traversal)
-        on_keyboard_history_traversal(delta, modifiers, target_index, committed_step, hit_boundary);
+        on_keyboard_history_traversal(delta, modifiers, target_index, target_url, committed_step, hit_boundary);
 }
 
 void ViewImplementation::traverse_the_history_by_delta_impl(int delta, Function<void()> on_ready)

@@ -227,6 +227,11 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
   - Holding the modifier and tapping `←` / `→` moves the selection along the HUD **without** navigating the page yet; releasing the modifier commits the jump directly to the chosen node (and hides the HUD). No timer is used while the modifier is held.
 - **Transient HUD for Non-Keyboard Controls:**
   - Mouse Back/Forward buttons, trackpad swipes, and Back/Forward menu actions also show the HUD briefly on a timer.
+- **Blurred Page Previews:**
+  - Stepping along the trail shows a blurred snapshot of the selected page. Nothing loads until the step is committed, so going back several pages costs one load. The preview then covers the page until the destination is on screen; neither the page being left nor an empty page may flash in between.
+  - **What lifts it:** `view_did_show_first_content` (`Services/Hub/HubClient.ipc`), sent once the frame that holds the document's first contentful paint is shown. Upstream reports first paints for extension popups only; `PageClient::report_first_paints()` and `WebContentPage::did_first_paint()` report them for tabs too. The first frame of another process's page, the end of the load, and a timeout lift it as well. A step within the document has no first paint and lifts it after a short delay.
+  - `view_keyboard_history_traversal` carries the target's URL, as a step within the document can be over before the UI knows its new URL.
+- **Back/Forward Pill Debounce:** While the pointer is over the pill, a click waits `180ms` for another one before the page loads. The wait is paused while the button is down, and skipped at the end of the trail, where no further step can follow.
 - **Forked-Tab Back-to-Close Gate:**
   - When a tab was forked as a child of a source tab (`did_open_child_tab`), the source tab's history is prepended behind a **`"Close tab?"`** gate node (`BlujayHistoryTrailNodeKind::CloseTabGate`).
   - Stepping back onto `"Close tab?"` gives one step of resistance; releasing there (or stepping back past it onto a source-tab node) closes the forked child tab and returns to the source tab (jumping to that source history step if stepped past the gate).
@@ -234,7 +239,7 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 - **Engine Fix (`Libraries/LibWebView/ApplyHistoryStep.h` & `CanonicalTraversable.cpp`):**
   - Added `ApplyHistoryStep::has_begun_applying_continuations()` so rapid history traversals don't supersede an in-flight traversal once WebContent has already begun unloading/activating documents (covered by `Tests/LibWebView/TestBrowserHistoryTraversal.cpp`).
 
-**Key files:** `UI/Qt/BlujayHistoryTrail.{h,cpp}`, `Libraries/LibWebView/ApplyHistoryStep.h`, `Libraries/LibWebView/CanonicalTraversable.cpp`, `UI/Qt/BrowserWindow.cpp`, `Tests/UI/Qt/TestBlujayHistoryTrail.cpp`, `Tests/LibWebView/TestBrowserHistoryTraversal.cpp`.
+**Key files:** `UI/Qt/BlujayHistoryTrail.{h,cpp}`, `Libraries/LibWebView/ApplyHistoryStep.h`, `Libraries/LibWebView/CanonicalTraversable.cpp`, `UI/Qt/BrowserWindow.cpp`, `Services/Hub/View.cpp`, `Services/WebContent/PageClient.cpp`, `Tests/UI/Qt/TestBlujayHistoryTrail.cpp`, `Tests/UI/Qt/TestBlujayBrowser.cpp`, `Tests/LibWebView/TestBrowserHistoryTraversal.cpp`.
 
 ---
 

@@ -4499,11 +4499,13 @@ void WebContentPage::did_change_preferred_size(Gfx::IntSize size, Web::DevicePix
         view->on_preferred_size_change(size, viewport_size);
 }
 
-// Only the popup of an extension waits for its page to paint.
+// The popup of an extension waits for its page to paint, and so does the preview that covers a tab going back or forward.
 void WebContentPage::did_first_paint(Web::HTML::CrossProcessId document_id, bool is_contentful, u64 frame_generation)
 {
     auto* view = view_if_exists();
-    if (is_page_of_extension_popup(*this, view) && view->on_first_paint)
+    if (!view || &view->page() != this || (view->is_extension_popup() && !is_page_of_extension_popup(*this, view)))
+        return;
+    if (view->on_first_paint)
         view->on_first_paint(document_id, is_contentful, frame_generation);
 }
 

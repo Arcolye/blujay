@@ -1152,16 +1152,22 @@ void HubConnection::view_top_level_navigation_commit(u64 view_id, bool commits_l
         view->on_top_level_navigation_commit(commits_load);
 }
 
+void HubConnection::view_did_show_first_content(u64 view_id)
+{
+    if (auto* view = RemoteView::find(view_id); view && view->on_first_content_shown)
+        view->on_first_content_shown();
+}
+
 void HubConnection::view_browser_history_traversal_complete(u64 view_id)
 {
     if (auto* view = RemoteView::find(view_id); view && view->on_browser_history_traversal_complete)
         view->on_browser_history_traversal_complete();
 }
 
-void HubConnection::view_keyboard_history_traversal(u64 view_id, i32 delta, u32 modifiers, u64 target_index, i32 committed_step, bool hit_boundary)
+void HubConnection::view_keyboard_history_traversal(u64 view_id, i32 delta, u32 modifiers, u64 target_index, URL::URL target_url, i32 committed_step, bool hit_boundary)
 {
     if (auto* view = RemoteView::find(view_id); view && view->on_keyboard_history_traversal)
-        view->on_keyboard_history_traversal(delta, static_cast<Web::UIEvents::KeyModifier>(modifiers), static_cast<size_t>(target_index), committed_step, hit_boundary);
+        view->on_keyboard_history_traversal(delta, static_cast<Web::UIEvents::KeyModifier>(modifiers), static_cast<size_t>(target_index), target_url, committed_step, hit_boundary);
 }
 
 void HubConnection::view_cursor_change(u64 view_id, Gfx::Cursor cursor)

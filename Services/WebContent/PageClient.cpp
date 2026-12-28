@@ -1088,10 +1088,11 @@ void PageClient::report_preferred_size_if_changed()
 }
 
 // The browser shows the popup of an extension once it has something to show. Many popups stay blank, or transparent,
-// until the background page of their extension answers them, which may be long after they loaded.
+// until the background page of their extension answers them, which may be long after they loaded. A tab that goes back or
+// forward shows a preview until then.
 void PageClient::report_first_paints()
 {
-    if (m_has_reported_first_contentful_paint || !page().is_extension_popup() || !page().has_local_traversable())
+    if (m_has_reported_first_contentful_paint || !page().has_local_traversable())
         return;
     auto traversable = page().local_traversable();
     auto document = traversable->active_document();

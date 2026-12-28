@@ -414,6 +414,7 @@ public:
     decltype(Hub::View::on_url_change) on_url_change;
     decltype(Hub::View::on_loading_state_change) on_loading_state_change;
     Function<void(bool commits_load)> on_top_level_navigation_commit;
+    Function<void()> on_first_content_shown;
     decltype(Hub::View::on_browser_history_traversal_complete) on_browser_history_traversal_complete;
     decltype(Hub::View::on_keyboard_history_traversal) on_keyboard_history_traversal;
     decltype(Hub::View::on_request_dictionary_lookup) on_request_dictionary_lookup;

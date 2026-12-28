@@ -87,6 +87,7 @@ private:
     virtual void did_present_frame_in_remote_layer(Gfx::IntSize, double device_pixel_ratio) override;
 
     void forward_callbacks_to_ui(bool is_tab);
+    void report_first_content_if_shown();
 
     Core::AnonymousBuffer m_system_theme;
     Optional<ScreenRects> m_screen_rects;
@@ -94,6 +95,12 @@ private:
     bool m_websites_prefer_dark { false };
     bool m_is_tab { true };
     Optional<Utf16String> m_loading_navigation_id;
+    struct FirstContent {
+        Web::HTML::CrossProcessId document_id;
+        u64 frame_generation { 0 };
+    };
+    // Content that a document painted for the first time, until the view shows it.
+    Optional<FirstContent> m_first_content;
     IPC::ReplyScope m_replies;
     IPC::ReplyScope m_dialog_replies;
     IPC::ReplyScope m_file_picker_replies;

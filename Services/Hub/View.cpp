@@ -443,7 +443,16 @@ void View::forward_callbacks_to_ui(bool is_tab)
     on_top_level_navigation_commit = [this, forward = forward_event<Messages::HubClient::ViewTopLevelNavigationCommit>(*this)] {
         auto commits_load = m_loading_navigation_id.has_value() && traversable().active_document_load().navigation_id == m_loading_navigation_id;
         forward(commits_load);
+        report_first_content_if_shown();
     };
+    // NB: The popup of an extension replaces these two with its own.
+    on_first_paint = [this](Web::HTML::CrossProcessId document_id, bool is_contentful, u64 frame_generation) {
+        if (!is_contentful)
+            return;
+        m_first_content = FirstContent { document_id, frame_generation };
+        report_first_content_if_shown();
+    };
+    on_frame_presented = [this] { report_first_content_if_shown(); };
     on_browser_history_traversal_complete = forward_event<Messages::HubClient::ViewBrowserHistoryTraversalComplete>(*this);
     on_cursor_change = forward_event<Messages::HubClient::ViewCursorChange>(*this);
     on_input_method_state_change = forward_event<Messages::HubClient::ViewInputMethodStateChange>(*this);
@@ -528,10 +537,10 @@ void View::forward_callbacks_to_ui(bool is_tab)
     // NB: The UI is asked for one authentication at a time.
     on_cancel_authentication_request = [this](auto) { m_authentication_reply.cancel_all(); };
 
-    on_keyboard_history_traversal = [this](i32 delta, Web::UIEvents::KeyModifier modifiers, size_t target_index, i32 committed_step, bool hit_boundary) {
+    on_keyboard_history_traversal = [this](i32 delta, Web::UIEvents::KeyModifier modifiers, size_t target_index, URL::URL const& target_url, i32 committed_step, bool hit_boundary) {
         if (auto* ui = ConnectionFromUI::the()) {
             push_state_to_ui();
-            ui->send<Messages::HubClient::ViewKeyboardHistoryTraversal>(view_id(), delta, to_underlying(modifiers), static_cast<u64>(target_index), committed_step, hit_boundary);
+            ui->send<Messages::HubClient::ViewKeyboardHistoryTraversal>(view_id(), delta, to_underlying(modifiers), static_cast<u64>(target_index), target_url, committed_step, hit_boundary);
         }
     };
 
@@ -606,6 +615,20 @@ void View::forward_callbacks_to_ui(bool is_tab)
         if (auto* ui = ConnectionFromUI::the())
             ui->send<Messages::HubClient::ViewCompositorLayersChange>(view_id(), arguments...);
     };
+}
+
+// The Compositor can go on showing the document that a navigation left, so neither the commit nor the next frame says that
+// the new one is on screen. Its first paint names the frame that does.
+void View::report_first_content_if_shown()
+{
+    if (!m_first_content.has_value() || !has_traversable())
+        return;
+    if (m_first_content->document_id != traversable().active_document().id()
+        || page().presented_frame_generation() < m_first_content->frame_generation)
+        return;
+    m_first_content.clear();
+    if (auto* ui = ConnectionFromUI::the())
+        ui->send<Messages::HubClient::ViewDidShowFirstContent>(view_id());
 }
 
 ViewState View::current_state() const

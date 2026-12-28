@@ -124,6 +124,10 @@ jobs:
           sudo -E ./Meta/Docker/ci/install-build-dependencies.sh
           sudo chown -R "$(id -u):$(id -g)" /opt/rustup /opt/cargo
 
+      # The vcpkg dependencies need GNU Make 4.4, and Ubuntu 24.04 has 4.3.
+      - name: Install GNU Make
+        run: sudo ./Meta/install-make.sh
+
       - name: Set up Python environment
         run: |
           python_bin=$(python3 "${GITHUB_WORKSPACE}/Meta/Utils/python_environment.py" --print-bin | tr -d '\r')
@@ -243,10 +247,13 @@ jobs:
             bash \
             coreutils \
             libtool \
+            make \
             nasm \
             ninja \
             pkg-config \
             unzip
+          # The vcpkg dependencies need GNU Make 4.4, and Xcode has 3.81.
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
 
       - name: Set up Rust toolchain
         run: |
@@ -414,7 +421,7 @@ jobs:
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -w /workspace \
             -e "RELEASE_VERSION=${RELEASE_VERSION}" \
-            ghcr.io/flathub-infra/flatpak-github-actions:kde-6.11 \
+            ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08@sha256:111099b6eb3dab58357243adadd105d897457245c735dda9f81e58e95622b766 \
             bash -euo pipefail -c '
               cp -a /var/lib/flatpak /var/lib/flatpak.rw
               rm -rf /var/lib/flatpak

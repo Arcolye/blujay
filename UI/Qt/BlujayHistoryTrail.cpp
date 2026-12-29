@@ -1457,8 +1457,10 @@ void BlujayHistoryTrail::note_tab_load_started(Tab& tab)
 
 void BlujayHistoryTrail::note_tab_navigation_committed(Tab& tab)
 {
-    if (auto it = m_tab_metadata_cache.find(&tab); it != m_tab_metadata_cache.end())
+    if (auto it = m_tab_metadata_cache.find(&tab); it != m_tab_metadata_cache.end()) {
         it->awaiting_load_commit = false;
+        ++it->page_generation;
+    }
 
     if (m_preview_phase == PreviewPhase::AwaitingPaint && m_preview_tab == &tab && tab.is_loaded()) {
         auto current_url = qstring_from_ak_string(tab.view().url().serialize());
@@ -1511,6 +1513,8 @@ void BlujayHistoryTrail::note_tab_url(Tab& tab, URL::URL const& url)
     // snapshot of the departing view only if none was captured on load, then schedule a settled capture.
     if (!it->awaiting_load_commit && !it->last_settled_url.isEmpty() && it->last_settled_url != url_string) {
         capture_snapshot_for_tab(tab, it->last_settled_url, SnapshotCapturePolicy::OnlyIfMissing);
+        // NB: This also drops the snapshot above if it has yet to arrive, as it may show the new URL's content already.
+        ++it->page_generation;
         it->last_settled_url = url_string;
         schedule_settle_snapshot(tab, url_string, PREVIEW_SPA_SETTLE_CAPTURE_DELAY_MS);
     }
@@ -2550,14 +2554,20 @@ void BlujayHistoryTrail::capture_snapshot_for_tab(Tab& tab, QString const& url_o
         clamp(logical_size.width() / PREVIEW_DOWNSCALE_DIVISOR, PREVIEW_MIN_DIMENSION, PREVIEW_MAX_WIDTH),
         clamp(logical_size.height() / PREVIEW_DOWNSCALE_DIVISOR, PREVIEW_MIN_DIMENSION, PREVIEW_MAX_HEIGHT),
     };
-    auto snapshot = view.scaled_visible_snapshot(max_target);
-    if (snapshot.isNull())
-        return;
+    auto page_generation = m_tab_metadata_cache[&tab].page_generation;
+    view.take_scaled_visible_snapshot(max_target, [self = QPointer { this }, tab = QPointer { &tab }, url, logical_size, page_generation](QImage snapshot) {
+        if (!self || !tab || snapshot.isNull())
+            return;
+        // The tab may have gone to another page or left the window by the time that the Compositor answers.
+        auto it = self->m_tab_metadata_cache.constFind(tab.data());
+        if (it == self->m_tab_metadata_cache.constEnd() || it->page_generation != page_generation)
+            return;
 
-    auto scaled_sigma = PREVIEW_LOGICAL_BLUR_SIGMA * static_cast<qreal>(snapshot.width()) / static_cast<qreal>(logical_size.width());
-    int radius = max(1, static_cast<int>(qRound(scaled_sigma - 0.5)));
-    BlujayBackdrop::blur_image(snapshot, radius);
-    store_snapshot(tab, url, AK::move(snapshot));
+        auto scaled_sigma = PREVIEW_LOGICAL_BLUR_SIGMA * static_cast<qreal>(snapshot.width()) / static_cast<qreal>(logical_size.width());
+        int radius = max(1, static_cast<int>(qRound(scaled_sigma - 0.5)));
+        BlujayBackdrop::blur_image(snapshot, radius);
+        self->store_snapshot(*tab, url, AK::move(snapshot));
+    });
 }
 
 void BlujayHistoryTrail::schedule_settle_snapshot(Tab& tab, QString const& expected_url, int delay_ms)

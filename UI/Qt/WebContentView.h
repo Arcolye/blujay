@@ -192,6 +192,8 @@ public:
     void remove_floating_surface(QWidget&);
     // A downscaled copy of the currently displayed page frame, in RGB32 format, fitting within max_target_size.
     QImage scaled_visible_snapshot(QSize max_target_size) const;
+    // The same copy where the Compositor holds the frame as well, as it does on macOS. It arrives later then.
+    void take_scaled_visible_snapshot(QSize max_target_size, Function<void(QImage)>);
     struct DisplayedFrameInfo {
         bool has_frame { false };
         bool is_backup_frame { false };

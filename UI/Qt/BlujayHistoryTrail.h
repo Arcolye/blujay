@@ -174,6 +174,8 @@ private:
         QString live_favicon_url;
         QString last_settled_url;
         bool awaiting_load_commit { false };
+        // Counts the pages that the tab went to, so that a snapshot that arrives late is not taken for another page.
+        u64 page_generation { 0 };
     };
 
     // The entry of a tab's own history that a traversal leads to.

@@ -228,7 +228,7 @@ Blujay replaces separate "Private Windows" with a unified 3-mode session archite
 - **Transient HUD for Non-Keyboard Controls:**
   - Mouse Back/Forward buttons, trackpad swipes, and Back/Forward menu actions also show the HUD briefly on a timer.
 - **Blurred Page Previews:**
-  - Stepping along the trail shows a blurred snapshot of the selected page. Nothing loads until the step is committed, so going back several pages costs one load. The preview then covers the page until the destination is on screen; neither the page being left nor an empty page may flash in between.
+  - Stepping along the trail shows a blurred snapshot of the selected page. The snapshot is taken shortly after a page loaded; on macOS the Compositor holds the page's frame, so it is asked for the snapshot (`WebContentView::take_scaled_visible_snapshot()`), which is dropped if the tab went to another page before it arrived. Nothing loads until the step is committed, so going back several pages costs one load. The preview then covers the page until the destination is on screen; neither the page being left nor an empty page may flash in between.
   - **What lifts it:** `view_did_show_first_content` (`Services/Hub/HubClient.ipc`), sent once the frame that holds the document's first contentful paint is shown. Upstream reports first paints for extension popups only; `PageClient::report_first_paints()` and `WebContentPage::did_first_paint()` report them for tabs too. The first frame of another process's page, the end of the load, and a timeout lift it as well. A step within the document has no first paint and lifts it after a short delay.
   - `view_keyboard_history_traversal` carries the target's URL, as a step within the document can be over before the UI knows its new URL.
 - **Back/Forward Pill Debounce:** While the pointer is over the pill, a click waits `180ms` for another one before the page loads. The wait is paused while the button is down, and skipped at the end of the trail, where no further step can follow.
@@ -406,3 +406,8 @@ And manually sanity-check:
 3. `Ctrl+N` opens a second viewport onto the same Desk; solid vs. dotted left bar distinguishes this window vs. another window; closing a non-last window preserves all its tabs on the shared Desk.
 4. `Ctrl+←`/`→` (or `⌘+←`/`→`) shows the History Trail HUD with deferred commit and `"Close tab?"` gate on forked child tabs.
 5. Pinned extension icons and the puzzle overflow button work from the overlay footer (upward-anchored popups, sidebars closing the overlay), and extension cookie/tab APIs keep Isolated and Private folders in separate `cookieStoreId` stores.
+
+## 4. Common Pitfalls to Avoid
+
+- Don't expect Ladybird's TestBrowserUI to pass. It's mostly superseded by TestBlujayBrowser.
+- Only pass whole numbers into setPixelSize(). A value like `13.5` will cause Mac builds to fail.

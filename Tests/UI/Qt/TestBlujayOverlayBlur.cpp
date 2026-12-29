@@ -29,6 +29,13 @@
 using Ladybird::BlujayBackdrop;
 using Ladybird::BlujayOverlay;
 
+// Qt 6.12 added a constructor of QDragEnterEvent that takes a QPointF, and deprecated the one that takes a QPoint.
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+using DragEnterPosition = QPointF;
+#else
+using DragEnterPosition = QPoint;
+#endif
+
 TEST_CASE(blur_preserves_solid_color_without_edge_darkening)
 {
     QImage image(64, 48, QImage::Format_RGB32);
@@ -933,7 +940,7 @@ TEST_CASE(dropping_on_a_divider_goes_next_to_the_row_above_it)
     mime.setData("application/x-blujay-desk-tab", "1");
     // Qt only delivers a drop to a widget that accepted the drag when it entered.
     auto position = list.visualItemRect(divider).center();
-    QDragEnterEvent enter(QPointF(position), Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QDragEnterEvent enter(DragEnterPosition { position }, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
     QCoreApplication::sendEvent(list.viewport(), &enter);
     QDropEvent drop(position, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
     QCoreApplication::sendEvent(list.viewport(), &drop);
@@ -961,7 +968,7 @@ TEST_CASE(dropping_just_below_an_expanded_folder_or_parent_targets_above_its_fir
 
         QMimeData mime;
         mime.setData("application/x-blujay-desk-tab", "1");
-        QDragEnterEvent enter(QPointF(pos), Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QDragEnterEvent enter(DragEnterPosition { pos }, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(list.viewport(), &enter);
         QDropEvent drop(pos, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(list.viewport(), &drop);

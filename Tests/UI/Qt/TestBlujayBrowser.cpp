@@ -150,15 +150,21 @@ public:
     }
 
     bool has_lifted() const { return m_has_lifted; }
-    QColor revealed_color() const { return m_revealed_color; }
+    QColor revealed_color() const
+    {
+        // On macOS, the Compositor holds the frame, and sends the snapshot of it later.
+        EXPECT(QTest::qWaitFor([&] { return m_revealed_color.isValid(); }, 1000));
+        return m_revealed_color;
+    }
 
     virtual bool eventFilter(QObject* object, QEvent* event) override
     {
         if (event->type() == QEvent::Hide && object->objectName() == "BlujayHistoryPreview" && !m_has_lifted) {
             m_has_lifted = true;
-            auto snapshot = m_window.view().scaled_visible_snapshot({ 64, 64 });
-            if (!snapshot.isNull())
-                m_revealed_color = snapshot.pixelColor(snapshot.width() / 2, snapshot.height() - 4);
+            m_window.view().take_scaled_visible_snapshot({ 64, 64 }, [self = QPointer { this }](QImage snapshot) {
+                if (self && !snapshot.isNull())
+                    self->m_revealed_color = snapshot.pixelColor(snapshot.width() / 2, snapshot.height() - 4);
+            });
         }
         return false;
     }

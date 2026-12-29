@@ -1752,6 +1752,15 @@ QImage WebContentView::visible_snapshot() const
     return {};
 }
 
+static QImage snapshot_scaled_to_fit(QImage const& snapshot, QSize max_target_size)
+{
+    if (snapshot.isNull())
+        return {};
+    if (snapshot.width() <= max_target_size.width() && snapshot.height() <= max_target_size.height())
+        return snapshot.convertToFormat(QImage::Format_RGB32);
+    return snapshot.scaled(max_target_size, Qt::KeepAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB32);
+}
+
 QImage WebContentView::scaled_visible_snapshot(QSize max_target_size) const
 {
     if (max_target_size.isEmpty())
@@ -1815,13 +1824,18 @@ QImage WebContentView::scaled_visible_snapshot(QSize max_target_size) const
     }
 #endif
 
-    auto full = visible_snapshot();
-    if (full.isNull())
-        return {};
-    if (full.width() <= max_target_size.width() && full.height() <= max_target_size.height())
-        return full.format() == QImage::Format_RGB32 ? full : full.convertToFormat(QImage::Format_RGB32);
-    auto scaled = full.scaled(max_target_size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    return scaled.format() == QImage::Format_RGB32 ? scaled : scaled.convertToFormat(QImage::Format_RGB32);
+    return snapshot_scaled_to_fit(visible_snapshot(), max_target_size);
+}
+
+void WebContentView::take_scaled_visible_snapshot(QSize max_target_size, Function<void(QImage)> on_snapshot)
+{
+    if (max_target_size.isEmpty() || holds_displayed_frame()) {
+        on_snapshot(scaled_visible_snapshot(max_target_size));
+        return;
+    }
+    take_visible_snapshot([max_target_size, on_snapshot = AK::move(on_snapshot)](QImage snapshot) {
+        on_snapshot(snapshot_scaled_to_fit(snapshot, max_target_size));
+    });
 }
 
 WebContentView::DisplayedFrameInfo WebContentView::displayed_frame_info() const

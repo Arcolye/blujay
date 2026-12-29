@@ -299,3 +299,146 @@ TEST_CASE(slow_presses_on_the_history_pill_load_only_the_last_page)
     EXPECT(QTest::qWaitFor([&] { return window.view().url() == url("/a"sv); }, 1000));
     EXPECT_EQ(middle_page_requests, 1u);
 }
+
+static void press_key(BrowserWindow& window, Qt::Key key, QString const& text)
+{
+    for (auto type : { QEvent::ShortcutOverride, QEvent::KeyPress, QEvent::KeyRelease }) {
+        QKeyEvent event(type, key, Qt::NoModifier, text);
+        QApplication::sendEvent(&window.view(), &event);
+    }
+}
+
+static BrowserWindow& new_window_in_command_mode(URL::URL const& url)
+{
+    auto& window = Application::the().new_window({ url });
+    window.resize(1200, 800);
+    window.show();
+    window.activateWindow();
+    VERIFY(QTest::qWaitFor([&] { return window.view().url() == url && !window.view().is_loading(); }, 10000));
+    window.view().setFocus();
+    VERIFY(QTest::qWaitFor([&] { return QApplication::focusWidget() == &window.view(); }));
+    window.blujay_overlay()->toggle_command_mode();
+    return window;
+}
+
+static void close_window_in_command_mode(BrowserWindow* window)
+{
+    // All windows share the mode.
+    if (window)
+        window->blujay_overlay()->toggle_command_mode();
+    delete window;
+}
+
+TEST_CASE(command_mode_pauses_while_a_text_field_of_the_page_has_focus)
+{
+    Test::PageServer server { [](StringView) { return Test::PageResponse { .body = R"~~~(
+        <style>body > * { position: absolute; left: 0; width: 200px; height: 40px; margin: 0; box-sizing: border-box }</style>
+        <input style="top: 0">
+        <input type=password style="top: 50px">
+        <textarea style="top: 100px"></textarea>
+        <div contenteditable style="top: 150px"></div>
+        <iframe style="top: 200px; border: 0" srcdoc="<body style='margin: 0'><input style='width: 200px; height: 40px'>"></iframe>
+        <input readonly style="top: 250px">
+        <input type=checkbox style="top: 300px">
+        <button style="top: 350px">button</button>
+        <script>
+            let keys = "";
+            const listen = target => target.addEventListener("keydown", event => { document.title = keys += event.key });
+            listen(window);
+            onload = () => listen(frames[0]);
+        </script>)~~~"sv }; } };
+    auto& window = new_window_in_command_mode(server.url("127.0.0.1"sv, "/"sv));
+    ScopeGuard cleanup = [window = QPointer { &window }] { close_window_in_command_mode(window.data()); };
+    auto& overlay = *window.blujay_overlay();
+    auto& view = window.view();
+
+    EXPECT(overlay.is_command_mode_active());
+
+    size_t typed_keys = 0;
+    for (int top : { 0, 50, 100, 150, 200 }) {
+        click(view, { 100, top + 20 });
+        EXPECT(QTest::qWaitFor([&] { return !overlay.is_command_mode_active(); }));
+        press_key(window, Qt::Key_T, "t");
+        ++typed_keys;
+        EXPECT(QTest::qWaitFor([&] { return view.title() == Utf16String::repeated('t', typed_keys); }));
+        EXPECT(!overlay.is_open());
+
+        // It resumes once the field loses focus.
+        click(view, { 600, 600 });
+        EXPECT(QTest::qWaitFor([&] { return overlay.is_command_mode_active(); }));
+    }
+
+    for (int top : { 250, 300, 350 }) {
+        click(view, { 100, top + 20 });
+        QTest::qWait(200);
+        EXPECT(overlay.is_command_mode_active());
+    }
+
+    press_key(window, Qt::Key_T, "t");
+    EXPECT(overlay.is_open());
+    EXPECT_EQ(view.title(), Utf16String::repeated('t', typed_keys));
+}
+
+TEST_CASE(command_mode_resumes_when_the_text_field_goes_away)
+{
+    Test::PageServer server { [](StringView path) {
+        if (path == "/results"sv)
+            return Test::PageResponse { .body = "results"sv };
+        // The page changes itself, as with a search field that closes after a while.
+        return Test::PageResponse { .body = R"~~~(
+            <body><script>
+                const isFrame = location.search.includes("frame");
+                const field = document.createElement(isFrame ? "iframe" : "input");
+                if (isFrame) field.srcdoc = "<input>";
+                document.body.append(field);
+                const focus = () => {
+                    (isFrame ? field.contentDocument.querySelector("input") : field).focus();
+                    document.title = "focused";
+                };
+                isFrame ? field.onload = focus : focus();
+                onresize = () => {
+                    if (location.search.includes("blur")) field.blur();
+                    if (location.search.includes("remove")) field.remove();
+                    if (location.search.includes("hide")) field.style.display = "none";
+                    if (location.search.includes("disable")) field.disabled = true;
+                    if (location.search.includes("navigate")) { field.onload = null; field.removeAttribute("srcdoc"); field.src = "/results"; }
+                };
+            </script>)~~~"sv };
+    } };
+    for (auto query : { "blur"sv, "remove"sv, "hide"sv, "disable"sv, "frame-remove"sv, "frame-navigate"sv }) {
+        auto url = server.url("127.0.0.1"sv, "/"sv);
+        url.set_query(query);
+        auto& window = new_window_in_command_mode(url);
+        ScopeGuard cleanup = [window = QPointer { &window }] { close_window_in_command_mode(window.data()); };
+        auto& overlay = *window.blujay_overlay();
+        EXPECT(QTest::qWaitFor([&] { return window.view().title() == "focused"_utf16 && !overlay.is_command_mode_active(); }));
+
+        window.resize(1000, 700);
+        auto resumed = QTest::qWaitFor([&] { return overlay.is_command_mode_active(); });
+        if (!resumed)
+            warnln("Command Mode did not resume: {}", query);
+        EXPECT(resumed);
+    }
+}
+
+TEST_CASE(command_mode_resumes_when_the_page_with_the_text_field_is_left)
+{
+    Test::PageServer server { [](StringView path) {
+        return Test::PageResponse { .body = path == "/form"sv ? "<title>form</title><input autofocus>"sv : "<title>results</title><p>results</p>"sv };
+    } };
+    // The page on localhost is in another process.
+    for (auto host : { "127.0.0.1"sv, "localhost"sv }) {
+        auto form_url = server.url("127.0.0.1"sv, "/form"sv);
+        auto& window = new_window_in_command_mode(form_url);
+        ScopeGuard cleanup = [window = QPointer { &window }] { close_window_in_command_mode(window.data()); };
+        auto& overlay = *window.blujay_overlay();
+        EXPECT(QTest::qWaitFor([&] { return !overlay.is_command_mode_active(); }));
+
+        window.current_tab()->navigate(server.url(host, "/results"sv));
+        EXPECT(QTest::qWaitFor([&] { return window.view().title() == "results"_utf16; }, 10000));
+        EXPECT(QTest::qWaitFor([&] { return overlay.is_command_mode_active(); }));
+
+        window.view().traverse_the_history_by_delta(-1);
+        EXPECT(QTest::qWaitFor([&] { return window.view().title() == "form"_utf16 && !overlay.is_command_mode_active(); }, 10000));
+    }
+}

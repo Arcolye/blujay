@@ -149,7 +149,8 @@ public:
     static Optional<String> session_key_for_closed_tab(SessionTabId, bool fallback_to_persisted = true);
     BlujayTabTree const& tab_tree() const { return m_tab_tree; }
     bool is_open() const { return isVisible(); }
-    bool is_command_mode() const { return m_command_mode; }
+    // Command Mode pauses while a text field has focus, in the page or in the chrome.
+    bool is_command_mode_active() const;
     void toggle_command_mode();
 
     // A key that toggles the overlay by itself. Blujay hears a modifier tap on its own (left Ctrl on Linux, Command on

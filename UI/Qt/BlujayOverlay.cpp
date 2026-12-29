@@ -2265,6 +2265,25 @@ void BlujayOverlay::toggle()
         open();
 }
 
+static bool is_text_field_focused()
+{
+    auto* focused = QApplication::focusWidget();
+    if (!focused)
+        return false;
+    // A page takes input methods only while a field that can be edited has focus in it.
+    if (auto* view = as_if<WebContentView>(focused))
+        return view->input_method_state().is_enabled;
+    return qobject_cast<QLineEdit*>(focused)
+        || focused->inherits("QTextEdit")
+        || focused->inherits("QPlainTextEdit")
+        || focused->inherits("QAbstractSpinBox");
+}
+
+bool BlujayOverlay::is_command_mode_active() const
+{
+    return m_command_mode && !is_text_field_focused();
+}
+
 void BlujayOverlay::toggle_command_mode()
 {
     m_command_mode = !m_command_mode;
@@ -6499,15 +6518,7 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
     auto is_overlay_target = widget == this || isAncestorOf(widget);
     auto is_command_key = isVisible() && !m_is_editing && !is_inline_editing && m_mode != Mode::Switcher;
     auto command = is_command_key ? blujay_binding_for(key_event) : Optional<BlujayBinding const&> {};
-    auto is_focused_chrome_text_input = []() {
-        auto* focused = QApplication::focusWidget();
-        return focused
-            && (qobject_cast<QLineEdit*>(focused)
-                || focused->inherits("QTextEdit")
-                || focused->inherits("QPlainTextEdit")
-                || focused->inherits("QAbstractSpinBox"));
-    };
-    auto is_page_command_mode = !isVisible() && m_command_mode && !is_focused_chrome_text_input()
+    auto is_page_command_mode = !isVisible() && is_command_mode_active()
         && !QApplication::activePopupWidget() && !(m_extension_popover && m_extension_popover->isVisible());
     auto page_command = is_page_command_mode ? blujay_command_mode_resolution_for(key_event) : BlujayCommandModeResolution {};
     auto is_bare_modifier_key = [](int key) {

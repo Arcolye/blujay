@@ -1299,6 +1299,10 @@ void PageClient::page_did_change_active_document_in_top_level_browsing_context(W
 
     if (Web::HTML::attach_devtools_console(document))
         m_top_level_console_document = document;
+
+    // Nothing in the document has focus yet, so it reports no change of it, and a text field of the last one would seem
+    // to still have it.
+    page_did_change_input_method_context();
 }
 
 void PageClient::page_did_change_active_document_in_child_navigable(Web::DOM::Document& document)
@@ -1307,6 +1311,8 @@ void PageClient::page_did_change_active_document_in_child_navigable(Web::DOM::Do
     // NB: Only an active document has its console read, so a document gets one when it becomes active, and the many
     //     documents that never do (such as those DOMParser creates) never incur one.
     (void)Web::HTML::attach_devtools_console(document);
+
+    page_did_change_input_method_context();
 }
 
 void PageClient::page_did_finish_loading(Web::HTML::CrossProcessId navigable_id, Web::HTML::CrossProcessId document_id)

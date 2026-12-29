@@ -75,6 +75,7 @@ WEBVIEW_API Vector<ImportableBrowserProfile> discover_chromium_profiles(StringVi
 WEBVIEW_API Vector<ImportableBrowserProfile> discover_firefox_profiles(StringView browser_name, ByteString const& profiles_root_dir);
 
 WEBVIEW_API ErrorOr<Vector<ImportedBookmarkNode>> import_chromium_bookmarks(ByteString const& bookmarks_json_path);
+WEBVIEW_API ErrorOr<Vector<ImportedBookmarkNode>> import_arc_bookmarks(ByteString const& sidebar_json_path, StringView profile_dir_name);
 WEBVIEW_API ErrorOr<Vector<ImportedBookmarkNode>> import_firefox_bookmarks(ByteString const& places_sqlite_path);
 
 WEBVIEW_API ErrorOr<ByteBuffer> derive_chromium_cookie_key(StringView password, int pbkdf2_iterations);

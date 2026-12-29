@@ -10,6 +10,7 @@
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
 #include <AK/LexicalPath.h>
+#include <AK/Noncopyable.h>
 #include <AK/Platform.h>
 #include <AK/QuickSort.h>
 #include <AK/Random.h>
@@ -37,7 +38,26 @@ namespace {
 static constexpr i64 CHROMIUM_EPOCH_OFFSET_SECONDS = 11644473600LL;
 static constexpr size_t SHA256_DIGEST_SIZE = 32;
 
+// Owns the temporary directory holding a copied database, and removes it on destruction. Move-only: a copy (e.g. the
+// one `return scoped;` used to make) would delete the directory while the other still has the database open, which
+// breaks SQLite as soon as it needs to create the copy's -wal / -shm files.
 struct ScopedTempSQLiteCopy {
+    AK_MAKE_NONCOPYABLE(ScopedTempSQLiteCopy);
+
+public:
+    explicit ScopedTempSQLiteCopy(ByteString directory)
+        : temp_dir(move(directory))
+    {
+    }
+
+    ScopedTempSQLiteCopy(ScopedTempSQLiteCopy&& other)
+        : temp_dir(exchange(other.temp_dir, {}))
+        , database(move(other.database))
+    {
+    }
+
+    ScopedTempSQLiteCopy& operator=(ScopedTempSQLiteCopy&&) = delete;
+
     ByteString temp_dir;
     RefPtr<Database::Database> database;
 
@@ -71,7 +91,7 @@ static ErrorOr<ScopedTempSQLiteCopy> open_sqlite_copy(ByteString const& source_d
                         .string();
     TRY(Core::Directory::create(temp_dir, Core::Directory::CreateDirectories::Yes));
 
-    ScopedTempSQLiteCopy scoped { temp_dir, nullptr };
+    ScopedTempSQLiteCopy scoped { temp_dir };
 
     auto dest_db = LexicalPath::join(temp_dir, "import.db"sv).string();
     TRY(copy_file_bytes(source_db_path, dest_db));
@@ -178,6 +198,84 @@ static bool parse_chromium_bookmark_node(JsonObject const& object, ImportedBookm
 
     return false;
 }
+
+// Arc does not show its bookmarks from Chromium's Bookmarks file. Its sidebar, which has them for all profiles, is
+// stored next to the directory of the profiles.
+static Optional<ByteString> find_arc_sidebar_path(ByteString const& profile_path)
+{
+    auto sidebar_path = LexicalPath(profile_path).parent().parent().append("StorableSidebar.json"sv).string();
+    if (FileSystem::exists(sidebar_path))
+        return sidebar_path;
+    return {};
+}
+
+// Arc writes a profile as { "default": true } or { "custom": { "_0": { "directoryBasename": "Profile 1" } } }.
+static bool is_arc_profile(JsonObject const& profile, StringView profile_dir_name)
+{
+    if (auto custom = profile.get_object("custom"sv); custom.has_value()) {
+        auto value = custom->get_object("_0"sv);
+        if (!value.has_value())
+            return false;
+        auto directory = value->get_string("directoryBasename"sv);
+        return directory.has_value() && *directory == profile_dir_name;
+    }
+    return profile_dir_name == "Default"sv;
+}
+
+// The items of Arc's sidebar are a flat list, in which each has the IDs of its children.
+struct ArcSidebarItems {
+    HashMap<String, JsonObject const*> by_id;
+    HashTable<String> visited;
+
+    void append_children(String const& id, Vector<ImportedBookmarkNode>& out_nodes)
+    {
+        auto item = by_id.get(id);
+        // Items that contain each other must not make this recurse forever.
+        if (!item.has_value() || visited.set(id) != HashSetResult::InsertedNewEntry)
+            return;
+        auto children = (*item)->get_array("childrenIds"sv);
+        if (!children.has_value())
+            return;
+        children->for_each([&](JsonValue const& child_id) {
+            if (child_id.is_string())
+                append_item(child_id.as_string(), out_nodes);
+        });
+    }
+
+private:
+    void append_item(String const& id, Vector<ImportedBookmarkNode>& out_nodes)
+    {
+        auto item = by_id.get(id);
+        if (!item.has_value())
+            return;
+        auto data = (*item)->get_object("data"sv);
+        if (!data.has_value())
+            return;
+        auto title = (*item)->get_string("title"sv).value_or(String {});
+
+        if (auto tab = data->get_object("tab"sv); tab.has_value()) {
+            auto url = tab->get_string("savedURL"sv);
+            if (!url.has_value() || !is_importable_bookmark_url(*url))
+                return;
+            // Only a tab that was renamed has a title of its own.
+            if (title.is_empty())
+                title = tab->get_string("savedTitle"sv).value_or(String {});
+            out_nodes.append({
+                .is_folder = false,
+                .title = title.is_empty() ? *url : title,
+                .url = *url,
+                .children = {},
+            });
+        } else if (data->has_object("list"sv)) {
+            ImportedBookmarkNode folder { .is_folder = true, .title = title.is_empty() ? "Untitled"_string : title, .url = {}, .children = {} };
+            append_children(id, folder.children);
+            if (!folder.children.is_empty())
+                out_nodes.append(move(folder));
+        } else if (data->has_object("splitView"sv)) {
+            append_children(id, out_nodes);
+        }
+    }
+};
 
 static HTTP::Cookie::SameSite chromium_samesite_to_cookie(int value)
 {
@@ -317,7 +415,8 @@ Vector<ImportableBrowserProfile> discover_chromium_profiles(StringView browser_n
         if (!FileSystem::is_directory(profile_path))
             continue;
 
-        bool has_bookmarks = FileSystem::exists(LexicalPath::join(profile_path, "Bookmarks"sv).string());
+        bool has_bookmarks = find_arc_sidebar_path(profile_path).has_value()
+            || FileSystem::exists(LexicalPath::join(profile_path, "Bookmarks"sv).string());
         bool has_cookies = find_chromium_cookies_db_path(profile_path).has_value();
         if (!has_bookmarks && !has_cookies)
             continue;
@@ -555,6 +654,96 @@ ErrorOr<Vector<ImportedBookmarkNode>> import_chromium_bookmarks(ByteString const
     return result;
 }
 
+ErrorOr<Vector<ImportedBookmarkNode>> import_arc_bookmarks(ByteString const& sidebar_json_path, StringView profile_dir_name)
+{
+    auto file = TRY(Core::File::open(sidebar_json_path, Core::File::OpenMode::Read));
+    auto bytes = TRY(file->read_until_eof());
+    auto json = TRY(JsonValue::from_string(bytes));
+    if (!json.is_object())
+        return Error::from_string_literal("Invalid Arc sidebar JSON");
+
+    auto sidebar = json.as_object().get_object("sidebar"sv);
+    auto containers = sidebar.has_value() ? sidebar->get_array("containers"sv) : Optional<JsonArray const&> {};
+    if (!containers.has_value())
+        return Error::from_string_literal("Arc sidebar has no containers");
+
+    Vector<ImportedBookmarkNode> result;
+    bool found_spaces = false;
+
+    containers->for_each([&](JsonValue const& container_value) {
+        if (!container_value.is_object())
+            return;
+        auto const& container = container_value.as_object();
+        auto items = container.get_array("items"sv);
+        auto spaces = container.get_array("spaces"sv);
+        if (!items.has_value() || !spaces.has_value())
+            return;
+        found_spaces = true;
+
+        // Both arrays alternate between the ID of an object and the object, which has its ID as well.
+        ArcSidebarItems sidebar_items;
+        items->for_each([&](JsonValue const& item) {
+            if (!item.is_object())
+                return;
+            if (auto id = item.as_object().get_string("id"sv); id.has_value())
+                sidebar_items.by_id.set(*id, &item.as_object());
+        });
+
+        // The favorites alternate between a profile and the ID of the item that contains its favorites.
+        if (auto favorites = container.get_array("topAppsContainerIDs"sv); favorites.has_value()) {
+            ImportedBookmarkNode folder { .is_folder = true, .title = "Favorites"_string, .url = {}, .children = {} };
+            bool is_requested_profile = false;
+            favorites->for_each([&](JsonValue const& value) {
+                if (value.is_object())
+                    is_requested_profile = is_arc_profile(value.as_object(), profile_dir_name);
+                else if (value.is_string() && is_requested_profile)
+                    sidebar_items.append_children(value.as_string(), folder.children);
+            });
+            if (!folder.children.is_empty())
+                result.append(move(folder));
+        }
+
+        spaces->for_each([&](JsonValue const& space_value) {
+            if (!space_value.is_object())
+                return;
+            auto const& space = space_value.as_object();
+            auto profile = space.get_object("profile"sv);
+            if (profile.has_value() ? !is_arc_profile(*profile, profile_dir_name) : profile_dir_name != "Default"sv)
+                return;
+            auto container_ids = space.get_array("containerIDs"sv);
+            if (!container_ids.has_value())
+                return;
+
+            auto title = space.get_string("title"sv).value_or(String {});
+            ImportedBookmarkNode folder { .is_folder = true, .title = title.is_empty() ? "Untitled"_string : title, .url = {}, .children = {} };
+
+            // These alternate between "pinned" or "unpinned" and the ID of the item that contains those tabs. The
+            // unpinned ones are only open tabs, which Arc archives after some time.
+            bool is_pinned = false;
+            container_ids->for_each([&](JsonValue const& value) {
+                if (!value.is_string())
+                    return;
+                auto const& id = value.as_string();
+                if (id == "pinned"sv || id == "unpinned"sv)
+                    is_pinned = id == "pinned"sv;
+                else if (is_pinned)
+                    sidebar_items.append_children(id, folder.children);
+            });
+            if (!folder.children.is_empty())
+                result.append(move(folder));
+        });
+    });
+
+    if (!found_spaces)
+        return Error::from_string_literal("Arc sidebar has no Spaces");
+
+    // As for Chromium, a single folder at the root is redundant.
+    if (result.size() == 1)
+        return move(result[0].children);
+
+    return result;
+}
+
 ErrorOr<Vector<ImportedBookmarkNode>> import_firefox_bookmarks(ByteString const& places_sqlite_path)
 {
     auto copy = TRY(open_sqlite_copy(places_sqlite_path));
@@ -577,7 +766,7 @@ ErrorOr<Vector<ImportedBookmarkNode>> import_firefox_bookmarks(ByteString const&
     HashMap<i64, Vector<Row>> children_by_parent;
     HashMap<i64, Row> rows_by_id;
 
-    db.execute_statement(statement, [&](auto stmt_id) -> ErrorOr<void> {
+    TRY(db.try_execute_statement(statement, [&](auto stmt_id) -> ErrorOr<void> {
         Row row;
         row.id = db.result_column<i64>(stmt_id, 0);
         row.parent = db.result_column<i64>(stmt_id, 1);
@@ -595,7 +784,7 @@ ErrorOr<Vector<ImportedBookmarkNode>> import_firefox_bookmarks(ByteString const&
         rows_by_id.set(row.id, row);
         children_by_parent.ensure(row.parent).append(move(row));
         return {};
-    });
+    }));
 
     // Identify standard root folders by guid if available, falling back to children of parent=1.
     Vector<i64> top_root_ids;
@@ -603,12 +792,15 @@ ErrorOr<Vector<ImportedBookmarkNode>> import_firefox_bookmarks(ByteString const&
             "SELECT id, guid FROM moz_bookmarks WHERE guid IN ('toolbar_____', 'menu________', 'unfiled_____', 'mobile______');"sv);
         !guid_stmt.is_error()) {
         HashMap<ByteString, i64> id_by_guid;
-        db.execute_statement(guid_stmt.value(), [&](auto stmt_id) -> ErrorOr<void> {
+        auto guid_result = db.try_execute_statement(guid_stmt.value(), [&](auto stmt_id) -> ErrorOr<void> {
             auto id = db.result_column<i64>(stmt_id, 0);
             auto guid = db.result_column<ByteString>(stmt_id, 1);
             id_by_guid.set(guid, id);
             return {};
         });
+        // The roots can also be found from parent=1 below, so a failed lookup is not fatal.
+        if (guid_result.is_error())
+            id_by_guid.clear();
         for (auto guid : { "toolbar_____"sv, "menu________"sv, "unfiled_____"sv, "mobile______"sv }) {
             if (auto id = id_by_guid.get(guid); id.has_value())
                 top_root_ids.append(*id);
@@ -763,12 +955,13 @@ ErrorOr<ImportedCookiesOutcome> import_chromium_cookies(ByteString const& cookie
 
     int db_version = 0;
     if (auto meta_stmt = db.prepare_statement("SELECT value FROM meta WHERE key = 'version';"sv); !meta_stmt.is_error()) {
-        db.execute_statement(meta_stmt.value(), [&](Database::StatementID stmt_id) -> ErrorOr<void> {
+        // Unlike a missing meta table (no prepared statement), a failure to read it means the copy is unreadable.
+        TRY(db.try_execute_statement(meta_stmt.value(), [&](Database::StatementID stmt_id) -> ErrorOr<void> {
             auto value_str = db.result_column<ByteString>(stmt_id, 0);
             if (auto parsed = value_str.to_number<int>(); parsed.has_value())
                 db_version = *parsed;
             return {};
-        });
+        }));
     }
     bool const has_domain_digest_prefix = db_version >= 24;
 
@@ -833,7 +1026,7 @@ ErrorOr<ImportedCookiesOutcome> import_chromium_cookies(ByteString const& cookie
     ImportedCookiesOutcome outcome;
     auto now = UnixDateTime::now();
 
-    db.execute_statement(statement, [&](auto stmt_id) -> ErrorOr<void> {
+    TRY(db.try_execute_statement(statement, [&](auto stmt_id) -> ErrorOr<void> {
         auto raw_host = db.result_column<ByteString>(stmt_id, 0);
         auto raw_name = db.result_column<ByteString>(stmt_id, 1);
         auto raw_value = db.result_column<ByteString>(stmt_id, 2);
@@ -913,7 +1106,7 @@ ErrorOr<ImportedCookiesOutcome> import_chromium_cookies(ByteString const& cookie
         cookie.persistent = persistent;
         outcome.cookies.append(move(cookie));
         return {};
-    });
+    }));
 
     if (outcome.skipped_encrypted > 0 && platform_secret_unavailable) {
         outcome.warning = MUST(String::formatted(
@@ -940,7 +1133,7 @@ ErrorOr<ImportedCookiesOutcome> import_firefox_cookies(ByteString const& cookies
     ImportedCookiesOutcome outcome;
     auto now = UnixDateTime::now();
 
-    db.execute_statement(statement, [&](auto stmt_id) -> ErrorOr<void> {
+    TRY(db.try_execute_statement(statement, [&](auto stmt_id) -> ErrorOr<void> {
         auto raw_host = db.result_column<ByteString>(stmt_id, 0);
         auto raw_name = db.result_column<ByteString>(stmt_id, 1);
         auto raw_value = db.result_column<ByteString>(stmt_id, 2);
@@ -993,7 +1186,7 @@ ErrorOr<ImportedCookiesOutcome> import_firefox_cookies(ByteString const& cookies
         cookie.persistent = persistent;
         outcome.cookies.append(move(cookie));
         return {};
-    });
+    }));
 
     return outcome;
 }
@@ -1015,7 +1208,16 @@ ErrorOr<BrowserImportResult> import_browser_data(BrowserImportRequest const& req
     BrowserImportResult result;
 
     if (request.import_bookmarks) {
-        if (request.family == BrowserFamily::Chromium) {
+        if (auto sidebar_path = find_arc_sidebar_path(request.profile_path); request.family == BrowserFamily::Chromium && sidebar_path.has_value()) {
+            // Do not fall back to the Bookmarks file, which can be long out of date.
+            auto bookmarks = import_arc_bookmarks(*sidebar_path, LexicalPath::basename(request.profile_path));
+            if (!bookmarks.is_error()) {
+                result.bookmarks = bookmarks.release_value();
+                result.bookmark_count = count_imported_bookmarks(result.bookmarks);
+            } else {
+                result.warning = MUST(String::formatted("Could not read the bookmarks in Arc's sidebar: {}.", bookmarks.error()));
+            }
+        } else if (request.family == BrowserFamily::Chromium) {
             auto bookmarks_path = LexicalPath::join(request.profile_path, "Bookmarks"sv).string();
             if (FileSystem::exists(bookmarks_path)) {
                 auto bookmarks = import_chromium_bookmarks(bookmarks_path);
@@ -1037,15 +1239,20 @@ ErrorOr<BrowserImportResult> import_browser_data(BrowserImportRequest const& req
     }
 
     if (request.import_cookies) {
+        auto add_warning = [&](String warning) {
+            result.warning = result.warning.has_value() ? MUST(String::formatted("{} {}", *result.warning, warning)) : move(warning);
+        };
+
         if (request.family == BrowserFamily::Chromium) {
             if (auto cookies_path = find_chromium_cookies_db_path(request.profile_path); cookies_path.has_value()) {
                 auto cookies = import_chromium_cookies(*cookies_path, request.storage_key_name);
                 if (!cookies.is_error()) {
                     result.cookies = move(cookies.value().cookies);
                     result.skipped_encrypted_cookies = cookies.value().skipped_encrypted;
-                    result.warning = move(cookies.value().warning);
+                    if (auto& warning = cookies.value().warning; warning.has_value())
+                        add_warning(warning.release_value());
                 } else {
-                    result.warning = MUST(String::formatted("Could not read cookies database: {}", cookies.error()));
+                    add_warning(MUST(String::formatted("Could not read cookies database: {}", cookies.error())));
                 }
             }
         } else {
@@ -1055,9 +1262,10 @@ ErrorOr<BrowserImportResult> import_browser_data(BrowserImportRequest const& req
                 if (!cookies.is_error()) {
                     result.cookies = move(cookies.value().cookies);
                     result.skipped_encrypted_cookies = cookies.value().skipped_encrypted;
-                    result.warning = move(cookies.value().warning);
+                    if (auto& warning = cookies.value().warning; warning.has_value())
+                        add_warning(warning.release_value());
                 } else {
-                    result.warning = MUST(String::formatted("Could not read cookies database: {}", cookies.error()));
+                    add_warning(MUST(String::formatted("Could not read cookies database: {}", cookies.error())));
                 }
             }
         }

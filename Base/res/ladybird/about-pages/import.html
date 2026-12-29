@@ -413,7 +413,8 @@
 
                     if (parts.length > 0) {
                         let message = `Imported ${parts.join(" and ")} from ${data.browserName || "browser"}.`;
-                        if (data.skippedEncryptedCookies > 0)
+                        if (data.warning) message += ` ${data.warning}`;
+                        else if (data.skippedEncryptedCookies > 0)
                             message += ` (${data.skippedEncryptedCookies} encrypted cookies skipped.)`;
                         showStatus(message, false);
                     } else if (data.warning) {

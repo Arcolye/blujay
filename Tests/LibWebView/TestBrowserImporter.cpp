@@ -132,13 +132,112 @@ TEST_CASE(chromium_profile_discovery_and_bookmarks)
     EXPECT_EQ(WebView::count_imported_bookmarks(bookmarks), 2u);
 }
 
+TEST_CASE(arc_sidebar_bookmarks)
+{
+    auto root = make_temp_dir("arc-sidebar"sv);
+    ScopeGuard cleanup = [&] { (void)FileSystem::remove(root, FileSystem::RecursionMode::Allowed); };
+
+    auto sidebar_path = LexicalPath::join(root, "StorableSidebar.json"sv).string();
+    write_text_file(sidebar_path, R"({
+        "sidebar": { "containers": [
+            { "global": {} },
+            {
+                "topAppsContainerIDs": [
+                    { "default": true }, "favorites",
+                    { "custom": { "_0": { "directoryBasename": "Profile 1" } } }, "work-favorites"
+                ],
+                "spaces": [
+                    "s1", { "id": "s1", "title": "Home", "profile": { "default": true }, "containerIDs": ["unpinned", "s1-unpinned", "pinned", "s1-pinned"] },
+                    "s2", { "id": "s2", "title": "Work", "profile": { "custom": { "_0": { "directoryBasename": "Profile 1" } } }, "containerIDs": ["pinned", "s2-pinned", "unpinned", "s2-unpinned"] }
+                ],
+                "items": [
+                    "favorites", { "id": "favorites", "title": null, "childrenIds": ["mail"], "data": { "itemContainer": {} } },
+                    "mail", { "id": "mail", "title": null, "childrenIds": [], "data": { "tab": { "savedTitle": "Mail", "savedURL": "https://mail.example.com/" } } },
+                    "work-favorites", { "id": "work-favorites", "title": null, "childrenIds": [], "data": { "itemContainer": {} } },
+                    "s1-unpinned", { "id": "s1-unpinned", "title": null, "childrenIds": ["open"], "data": { "itemContainer": {} } },
+                    "open", { "id": "open", "title": null, "childrenIds": [], "data": { "tab": { "savedTitle": "Open", "savedURL": "https://open.example.com/" } } },
+                    "s1-pinned", { "id": "s1-pinned", "title": null, "childrenIds": ["renamed", "folder", "empty", "internal", "missing"], "data": { "itemContainer": {} } },
+                    "folder", { "id": "folder", "title": "Folder", "childrenIds": ["split", "untitled", "folder"], "data": { "list": {} } },
+                    "split", { "id": "split", "title": null, "childrenIds": ["left", "right"], "data": { "splitView": {} } },
+                    "right", { "id": "right", "title": null, "childrenIds": [], "data": { "tab": { "savedTitle": "Right", "savedURL": "https://right.example.com/" } } },
+                    "left", { "id": "left", "title": null, "childrenIds": [], "data": { "tab": { "savedTitle": "Left", "savedURL": "https://left.example.com/" } } },
+                    "untitled", { "id": "untitled", "title": null, "childrenIds": [], "data": { "tab": { "savedURL": "https://untitled.example.com/" } } },
+                    "renamed", { "id": "renamed", "title": "My name", "childrenIds": [], "data": { "tab": { "savedTitle": "Page title", "savedURL": "https://renamed.example.com/" } } },
+                    "empty", { "id": "empty", "title": "Empty", "childrenIds": [], "data": { "list": {} } },
+                    "internal", { "id": "internal", "title": null, "childrenIds": [], "data": { "tab": { "savedTitle": "Settings", "savedURL": "arc://settings" } } },
+                    "s2-pinned", { "id": "s2-pinned", "title": null, "childrenIds": ["tracker"], "data": { "itemContainer": {} } },
+                    "tracker", { "id": "tracker", "title": null, "childrenIds": [], "data": { "tab": { "savedTitle": "Tracker", "savedURL": "https://tracker.example.com/" } } }
+                ]
+            }
+        ] }
+    })"sv);
+
+    // Arc can also have this file, with bookmarks that are out of date.
+    auto user_data = LexicalPath::join(root, "User Data"sv).string();
+    write_text_file(LexicalPath::join(user_data, "Default/Bookmarks"sv).string(),
+        R"({ "roots": { "bookmark_bar": { "type": "folder", "name": "Old", "children": [{ "type": "url", "name": "Old", "url": "https://old.example.com/" }] } } })"sv);
+    MUST(Core::Directory::create(LexicalPath::join(user_data, "Profile 1"sv).string(), Core::Directory::CreateDirectories::Yes));
+
+    auto profiles = WebView::discover_chromium_profiles("Arc"sv, "Arc Safe Storage"sv, user_data);
+    EXPECT_EQ(profiles.size(), 2u);
+    EXPECT(profiles[0].has_bookmarks);
+    EXPECT(profiles[1].has_bookmarks);
+
+    auto import_profile = [&](WebView::ImportableBrowserProfile const& profile) {
+        return MUST(WebView::import_browser_data({
+            .profile_path = profile.profile_path,
+            .family = profile.family,
+            .browser_name = profile.browser_name,
+            .storage_key_name = profile.storage_key_name,
+            .import_bookmarks = true,
+            .import_cookies = true,
+        }));
+    };
+
+    auto result = import_profile(profiles[0]);
+    EXPECT(!result.warning.has_value());
+    EXPECT_EQ(result.bookmark_count, 5u);
+    EXPECT_EQ(result.bookmarks.size(), 2u);
+    EXPECT_EQ(result.bookmarks[0].title, "Favorites"sv);
+    EXPECT_EQ(result.bookmarks[0].children.size(), 1u);
+    EXPECT_EQ(result.bookmarks[0].children[0].title, "Mail"sv);
+
+    auto const& home = result.bookmarks[1];
+    EXPECT_EQ(home.title, "Home"sv);
+    EXPECT_EQ(home.children.size(), 2u);
+    EXPECT_EQ(home.children[0].title, "My name"sv);
+    EXPECT_EQ(home.children[0].url.value(), "https://renamed.example.com/"sv);
+
+    auto const& folder = home.children[1];
+    EXPECT(folder.is_folder);
+    EXPECT_EQ(folder.title, "Folder"sv);
+    EXPECT_EQ(folder.children.size(), 3u);
+    EXPECT_EQ(folder.children[0].title, "Left"sv);
+    EXPECT_EQ(folder.children[1].title, "Right"sv);
+    EXPECT_EQ(folder.children[2].title, "https://untitled.example.com/"sv);
+
+    // The only folder of the other profile is unwrapped.
+    result = import_profile(profiles[1]);
+    EXPECT_EQ(result.bookmarks.size(), 1u);
+    EXPECT_EQ(result.bookmarks[0].title, "Tracker"sv);
+
+    // A sidebar that cannot be read is reported, and does not import the old bookmarks instead.
+    write_text_file(sidebar_path, R"({ "sidebar": {} })"sv);
+    result = import_profile(profiles[0]);
+    EXPECT(result.bookmarks.is_empty());
+    EXPECT(result.warning.has_value());
+}
+
 TEST_CASE(chromium_cookie_decryption_v24_and_import)
 {
     auto root = make_temp_dir("chromium-cookies"sv);
     ScopeGuard cleanup = [&] { (void)FileSystem::remove(root, FileSystem::RecursionMode::Allowed); };
 
     {
-        auto db = MUST(Database::Database::create(root, "Cookies"sv));
+        // Chromium keeps its Cookies database in rollback-journal (DELETE) mode. The importer switches its copy to
+        // WAL, so SQLite creates the copy's -wal / -shm files on the first query: this is what crashed when the copy's
+        // directory had already been removed.
+        auto db = MUST(Database::Database::create(root, "Cookies"sv, { .journal_mode = Database::Database::JournalMode::Delete }));
         auto create_meta = MUST(db->prepare_statement("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);"sv));
         db->execute_statement(create_meta, {});
         auto insert_meta = MUST(db->prepare_statement("INSERT INTO meta (key, value) VALUES ('version', '24');"sv));

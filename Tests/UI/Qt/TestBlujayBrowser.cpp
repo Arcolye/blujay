@@ -7,6 +7,8 @@
 #include "../../LibWebView/PageServer.h"
 #include "BrowserTest.h"
 #include <AK/ScopeGuard.h>
+#include <LibURL/InternalURLs.h>
+#include <LibURL/Parser.h>
 #include <UI/Qt/BlujayHistoryTrail.h>
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BlujayOverlayWidgets.h>
@@ -14,6 +16,7 @@
 #include <UI/Qt/Tab.h>
 #include <UI/Qt/WebContentView.h>
 
+#include <QAccessible>
 #include <QApplication>
 #include <QCursor>
 #include <QKeyEvent>
@@ -447,4 +450,83 @@ TEST_CASE(command_mode_resumes_when_the_page_with_the_text_field_is_left)
         window.view().traverse_the_history_by_delta(-1);
         EXPECT(QTest::qWaitFor([&] { return window.view().title() == "form"_utf16 && !overlay.is_command_mode_active(); }, 10000));
     }
+}
+
+static QAccessibleInterface* find_accessible(QAccessibleInterface* root, QAccessible::Role role, QString const& name_prefix)
+{
+    if (!root || !root->isValid())
+        return nullptr;
+    if (root->role() == role && root->text(QAccessible::Name).trimmed().startsWith(name_prefix))
+        return root;
+    int count = root->childCount();
+    for (int i = 0; i < count; ++i) {
+        if (auto* found = find_accessible(root->child(i), role, name_prefix))
+            return found;
+    }
+    return nullptr;
+}
+
+TEST_CASE(settings_reaches_shortcuts_and_import_pages)
+{
+    bool previous_accessible = QAccessible::isActive();
+    QAccessible::setActive(true);
+    ScopeGuard restore_accessible = [&] { QAccessible::setActive(previous_accessible); };
+
+    auto& window = Application::the().new_window({ URL::about_settings() });
+    window.resize(1200, 800);
+    ScopeGuard cleanup = [window = QPointer { &window }] { delete window.data(); };
+
+    auto wait_for_page = [&](URL::URL const& expected_url, Utf16String const& expected_title) {
+        VERIFY(QTest::qWaitFor([&] {
+            return window.view().url() == expected_url && !window.view().is_loading() && window.view().title() == expected_title;
+        }, 10000));
+    };
+
+    auto wait_for_control = [&](QAccessible::Role role, QString const& name) -> QAccessibleInterface* {
+        QAccessibleInterface* found = nullptr;
+        VERIFY(QTest::qWaitFor([&] {
+            auto* root = QAccessible::queryAccessibleInterface(&window.view());
+            found = find_accessible(root, role, name);
+            return found != nullptr;
+        }, 10000));
+        return found;
+    };
+
+    wait_for_page(URL::about_settings(), "Settings"_utf16);
+
+    auto* shortcuts_link = wait_for_control(QAccessible::Link, QStringLiteral("Keyboard shortcuts"));
+    auto* import_link = wait_for_control(QAccessible::Link, QStringLiteral("Import from another browser"));
+    VERIFY(shortcuts_link->actionInterface());
+    VERIFY(import_link->actionInterface());
+
+    shortcuts_link->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+    wait_for_page(URL::about_shortcuts(), "Keyboard Shortcuts"_utf16);
+
+    window.current_tab()->navigate(URL::about_settings());
+    wait_for_page(URL::about_settings(), "Settings"_utf16);
+
+    import_link = wait_for_control(QAccessible::Link, QStringLiteral("Import from another browser"));
+    VERIFY(import_link->actionInterface());
+    import_link->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+    wait_for_page(URL::about_import(), "Import from Another Browser"_utf16);
+
+    auto browsing_url = URL::Parser::basic_parse("about:settings#browsing"sv).release_value();
+    window.current_tab()->navigate(browsing_url);
+    wait_for_page(browsing_url, "Settings"_utf16);
+
+    auto* open_shortcuts_button = wait_for_control(QAccessible::Button, QStringLiteral("Keyboard shortcuts"));
+    auto* open_import_button = wait_for_control(QAccessible::Button, QStringLiteral("Import from another browser"));
+    VERIFY(open_shortcuts_button->actionInterface());
+    VERIFY(open_import_button->actionInterface());
+
+    open_shortcuts_button->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+    wait_for_page(URL::about_shortcuts(), "Keyboard Shortcuts"_utf16);
+
+    window.current_tab()->navigate(browsing_url);
+    wait_for_page(browsing_url, "Settings"_utf16);
+
+    open_import_button = wait_for_control(QAccessible::Button, QStringLiteral("Import from another browser"));
+    VERIFY(open_import_button->actionInterface());
+    open_import_button->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+    wait_for_page(URL::about_import(), "Import from Another Browser"_utf16);
 }

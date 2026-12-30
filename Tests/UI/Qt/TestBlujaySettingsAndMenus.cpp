@@ -269,4 +269,16 @@ TEST_CASE(blujay_settings_deny_list_ids_exist_in_settings_html)
         EXPECT(html.contains(expected_button));
         EXPECT(html.contains(expected_panel));
     }
+
+    auto anchor_ids = extract_quoted_js_array_entries(js, "BLUJAY_SETTINGS_ANCHOR_IDS"sv);
+    EXPECT(!anchor_ids.is_empty());
+    for (auto const& id : anchor_ids) {
+        auto expected_attr = ByteString::formatted("id=\"{}\"", id);
+        EXPECT(html.contains(expected_attr));
+    }
+
+    EXPECT(html.contains("class=\"settings-sidebar\""sv));
+    EXPECT(html.contains("class=\"tab-bar\""sv));
+    EXPECT(js.contains("about:shortcuts"sv));
+    EXPECT(js.contains("about:import"sv));
 }

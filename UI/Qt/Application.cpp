@@ -3010,7 +3010,7 @@ void Application::display_update_check_result(WebView::UpdateCheckResult::Kind k
         Vector<PageCard::Button> buttons;
         buttons.append({ "Close", PageCard::ButtonRole::Secondary, {} });
         buttons.append({ "Go to downloads", PageCard::ButtonRole::Primary, [] {
-                            if (auto url = URL::Parser::basic_parse("https://github.com/Arcolye/blujay/releases"sv); url.has_value())
+                            if (auto url = URL::Parser::basic_parse("https://blujaybrowser.com/"sv); url.has_value())
                                 Application::the().open_url_in_new_tab(*url, Web::HTML::ActivateTab::Yes, {}, WebView::IsPrivate::No);
                         } });
         show_result(title, text, move(buttons));
@@ -3181,7 +3181,7 @@ void Application::show_update_popover(BrowserWindow& window)
         };
     };
 
-    // The release page on GitHub holds the downloads of a release, and the release notes of one that names none of its own.
+    auto downloads_page = URL::Parser::basic_parse("https://blujaybrowser.com/"sv);
     auto release_page = URL::Parser::basic_parse(WebView::release_page_url(offer.version));
     Optional<MessagePopover::Action> release_notes = MessagePopover::Action { "Release notes", open_url(offer.release_notes.has_value() ? offer.release_notes : release_page) };
     // A version skipped for the debug action would also be skipped when it is offered for real.
@@ -3192,7 +3192,7 @@ void Application::show_update_popover(BrowserWindow& window)
                                  } };
 
     auto text = qformatted("You're on {}.", current_version);
-    MessagePopover::Action primary { "Download", open_url(move(release_page)) };
+    MessagePopover::Action primary { "Download", open_url(move(downloads_page)) };
     if (WebView::updates_from_repository(offer.install_method)) {
         text = qformatted("You're on {}. Your system's software updater installs it.", current_version);
         primary = release_notes.release_value();
@@ -3213,8 +3213,7 @@ void Application::show_update_popover(BrowserWindow& window)
 #    endif
 
     // Blujay hides the toolbar, and with it the update button that would bring back a popover that a click elsewhere, or
-    // the compositor, closed. A card stays over the page until the user answers it. The page that Download opens has the
-    // release notes.
+    // the compositor, closed. A card stays over the page until the user answers it. Download opens the Blujay website.
     Vector<PageCard::Button> buttons;
     buttons.append({ skip.label, PageCard::ButtonRole::Secondary, move(skip.on_click) });
     buttons.append({ "Not now", PageCard::ButtonRole::Secondary, {} });

@@ -13,6 +13,7 @@
 #include <UI/Qt/BlujayOverlay.h>
 #include <UI/Qt/BlujayOverlayWidgets.h>
 #include <UI/Qt/BrowserWindow.h>
+#include <UI/Qt/HubConnection.h>
 #include <UI/Qt/Tab.h>
 #include <UI/Qt/Theme.h>
 #include <UI/Qt/WebContentView.h>
@@ -24,6 +25,7 @@
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPointer>
+#include <QPushButton>
 #include <QtCore/qtestsupport_core.h>
 
 using namespace Ladybird;
@@ -631,3 +633,56 @@ TEST_CASE(overlay_tints_only_header_for_private_and_isolated_and_folder_bar_on_m
     EXPECT_NE(top_band->styleSheet(), dark_normal_top_style);
     EXPECT_NE(top_band->styleSheet(), dark_private_top_style);
 }
+
+#if defined(LADYBIRD_HAS_UPDATE_CHECK)
+TEST_CASE(update_check_download_buttons_link_to_blujay_website)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    window.resize(1200, 800);
+    window.show();
+    window.activateWindow();
+    ScopeGuard cleanup = [window = QPointer { &window }] { delete window.data(); };
+
+    auto click_card_button = [&](QString const& label) {
+        QPushButton* button = nullptr;
+        VERIFY(QTest::qWaitFor([&] {
+            for (auto* candidate : window.findChildren<QPushButton*>()) {
+                if (candidate->isVisible() && candidate->text() == label) {
+                    button = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }, 5000));
+        button->click();
+    };
+
+    auto expected_url = URL::Parser::basic_parse("https://blujaybrowser.com/"sv).release_value();
+
+    HubClientStub& ui = HubConnection::the();
+
+    // UpdateAvailable -> Download button opens https://blujaybrowser.com/
+    int tabs_before = window.tab_count();
+    ui.app_display_update_check_result(
+        WebView::UpdateCheckResult::Kind::UpdateAvailable,
+        "9.9.9"_string,
+        {},
+        WebView::InstallMethod::AppImage,
+        WebView::UpdateCheckTrigger::UserInitiated);
+    click_card_button(QStringLiteral("Download"));
+    VERIFY(QTest::qWaitFor([&] { return window.tab_count() == tabs_before + 1 && window.current_tab()->view().url() == expected_url; }, 5000));
+    EXPECT_EQ(window.current_tab()->view().url(), expected_url);
+
+    // NoReleaseForSystem -> Go to downloads button opens https://blujaybrowser.com/
+    tabs_before = window.tab_count();
+    ui.app_display_update_check_result(
+        WebView::UpdateCheckResult::Kind::NoReleaseForSystem,
+        {},
+        {},
+        WebView::InstallMethod::AppImage,
+        WebView::UpdateCheckTrigger::UserInitiated);
+    click_card_button(QStringLiteral("Go to downloads"));
+    VERIFY(QTest::qWaitFor([&] { return window.tab_count() == tabs_before + 1 && window.current_tab()->view().url() == expected_url; }, 5000));
+    EXPECT_EQ(window.current_tab()->view().url(), expected_url);
+}
+#endif

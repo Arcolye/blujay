@@ -1446,3 +1446,92 @@ TEST_CASE(overlay_list_and_header_animations_render_and_stop_cleanly)
     EXPECT(!shelf.is_animating());
     EXPECT(!shelf.is_pulsing());
 }
+
+TEST_CASE(folder_badges_use_mode_colors_independent_of_theme_accent)
+{
+    using Ladybird::BlujayOverlayColors;
+    using Ladybird::BlujayOverlayList;
+    using Ladybird::BlujayOverlayPane;
+    using Ladybird::BlujayOverlayRowKind;
+    using Ladybird::BlujayTabTree;
+    using Ladybird::DESK_LEFT_GUTTER_PX;
+    using Ladybird::OverlayRowDelegate;
+
+    // Deliberately pick a vivid purple theme accent so any unintended accent leakage into Normal or Isolated
+    // folder badges shows up immediately in the rendered pixels.
+    BlujayOverlayColors colors;
+    colors.backdrop = QColor(18, 18, 22);
+    colors.text = QColor(240, 240, 240);
+    colors.muted_text = QColor(168, 168, 168);
+    colors.accent = QColor(160, 70, 255);
+    colors.selection = QColor(80, 50, 140);
+    colors.selection_text = QColor(255, 255, 255);
+    colors.hover = QColor(255, 255, 255, 20);
+    colors.guide = QColor(140, 140, 140);
+    colors.is_dark = true;
+
+    BlujayOverlayList desk(BlujayOverlayPane::Desk);
+    auto* delegate = new OverlayRowDelegate(DESK_LEFT_GUTTER_PX, &desk);
+    delegate->set_colors(colors);
+    desk.setItemDelegate(delegate);
+    desk.set_colors(colors);
+    desk.resize(320, 180);
+
+    auto add_folder = [&](QString const& title, BlujayTabTree::FolderMode mode) {
+        auto* item = new QListWidgetItem(title, &desk);
+        item->setData(Ladybird::ROW_KIND_ROLE, to_underlying(BlujayOverlayRowKind::DeskFolder));
+        item->setData(Ladybird::ROW_TITLE_ROLE, title);
+        item->setData(Ladybird::ROW_DEPTH_ROLE, 0);
+        item->setData(Ladybird::ROW_IS_COLLAPSED_ROLE, true);
+        item->setData(Ladybird::ROW_SESSION_MODE_ROLE, to_underlying(mode));
+        return item;
+    };
+
+    add_folder(QStringLiteral("Normal"), BlujayTabTree::FolderMode::Default);
+    add_folder(QStringLiteral("Isolated"), BlujayTabTree::FolderMode::Isolated);
+    add_folder(QStringLiteral("Private"), BlujayTabTree::FolderMode::Private);
+    desk.clearSelection();
+    desk.setCurrentRow(-1);
+    desk.doItemsLayout();
+
+    QImage image(320, 140, QImage::Format_ARGB32_Premultiplied);
+    image.fill(colors.backdrop);
+    QPainter painter(&image);
+    constexpr int row_height = 42;
+    for (int row = 0; row < desk.count(); ++row) {
+        QStyleOptionViewItem option;
+        option.rect = QRect(0, row * row_height, 320, row_height);
+        option.font = desk.font();
+        option.state = QStyle::State_Enabled;
+        delegate->paint(&painter, option, desk.model()->index(row, 0));
+    }
+    painter.end();
+
+    // DeskFolder has a chevron gutter (16px), so its 24x24 badge sits at x = DESK_LEFT_GUTTER_PX + 10 + 16.
+    // Sample both the badge background near its corner and the folder glyph near its center.
+    auto sample_badge = [&](int row) -> QPair<QColor, QColor> {
+        int badge_x = DESK_LEFT_GUTTER_PX + 26;
+        int cy = row * row_height + row_height / 2;
+        return { image.pixelColor(badge_x + 3, cy - 9), image.pixelColor(badge_x + 12, cy + 2) };
+    };
+
+    auto [normal_bg, normal_glyph] = sample_badge(0);
+    auto [isolated_bg, isolated_glyph] = sample_badge(1);
+    auto [private_bg, private_glyph] = sample_badge(2);
+
+    // Normal folder uses warm retro-82 amber (#faa968): R > G > B on both badge background and glyph (no purple bleed).
+    EXPECT(normal_bg.red() > normal_bg.blue() + 10);
+    EXPECT(normal_glyph.red() > normal_glyph.green() + 10);
+    EXPECT(normal_glyph.green() > normal_glyph.blue() + 10);
+
+    // Isolated folder badge background and glyph are teal/cyan (G and B clearly above R, not purple).
+    EXPECT(isolated_bg.green() > isolated_bg.red() + 10);
+    EXPECT(isolated_bg.blue() > isolated_bg.red() + 10);
+    EXPECT(isolated_glyph.green() > isolated_glyph.red() + 20);
+    EXPECT(isolated_glyph.blue() > isolated_glyph.red() + 20);
+
+    // Private folder badge background and glyph are violet/purple (B clearly above G, R above G).
+    EXPECT(private_bg.blue() > private_bg.green() + 10);
+    EXPECT(private_glyph.blue() > private_glyph.green() + 20);
+    EXPECT(private_glyph.red() > private_glyph.green() + 5);
+}

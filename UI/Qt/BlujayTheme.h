@@ -37,6 +37,35 @@ struct BlujayOverlayColors {
     bool operator==(BlujayOverlayColors const&) const = default;
 };
 
+enum class BlujaySessionTone {
+    Normal,
+    Isolated,
+    Private,
+};
+
+struct BlujaySessionSurfaceColors {
+    QColor band_background;
+    QColor bar_background;
+    QColor border;
+    QColor divider;
+    QColor field_background;
+    QColor field_border;
+    QColor accent;
+    QColor chip_background;
+    QColor chip_text;
+    QColor text;
+    QColor muted_text;
+    QColor hover;
+    QColor selection;
+    QColor selection_text;
+
+    bool operator==(BlujaySessionSurfaceColors const&) const = default;
+};
+
+QColor blujay_session_tone_accent(BlujayOverlayColors const& base, BlujaySessionTone);
+QColor blujay_folder_tone_accent(BlujayOverlayColors const& base, BlujaySessionTone);
+BlujaySessionSurfaceColors resolve_blujay_session_surface_colors(BlujayOverlayColors const& base, BlujaySessionTone);
+
 inline QString blujay_qss_color(QColor const& color)
 {
     return QStringLiteral("rgba(%1, %2, %3, %4)").arg(color.red()).arg(color.green()).arg(color.blue()).arg(color.alpha());

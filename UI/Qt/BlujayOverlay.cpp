@@ -333,6 +333,7 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
     // Inline editor bar for creating Desk or Shelf folders with an integrated Normal / Isolated / Private selector.
     m_inline_edit_bar = new QWidget(center_inner);
     m_inline_edit_bar->setObjectName("BlujayInlineEditBar");
+    m_inline_edit_bar->setAttribute(Qt::WA_StyledBackground, true);
     auto* inline_layout = new QHBoxLayout(m_inline_edit_bar);
     inline_layout->setContentsMargins(10, 6, 10, 6);
     inline_layout->setSpacing(8);
@@ -1075,6 +1076,47 @@ bool BlujayOverlay::is_private_context() const
     return false;
 }
 
+static BlujaySessionTone session_tone_for_mode(BlujayTabTree::FolderMode mode)
+{
+    switch (mode) {
+    case BlujayTabTree::FolderMode::Private:
+        return BlujaySessionTone::Private;
+    case BlujayTabTree::FolderMode::Isolated:
+        return BlujaySessionTone::Isolated;
+    case BlujayTabTree::FolderMode::Default:
+        return BlujaySessionTone::Normal;
+    }
+    return BlujaySessionTone::Normal;
+}
+
+BlujaySessionTone BlujayOverlay::active_header_session_tone() const
+{
+    if (m_pending_new_tab_mode != BlujayTabTree::FolderMode::Default)
+        return session_tone_for_mode(m_pending_new_tab_mode);
+    if (m_window.is_private() == WebView::IsPrivate::Yes || is_in_private_scope())
+        return BlujaySessionTone::Private;
+    if (is_in_isolated_scope())
+        return BlujaySessionTone::Isolated;
+    if (m_is_editing && m_edit_target_tab)
+        return session_tone_for_mode(mode_of_tab(m_edit_target_tab));
+    return BlujaySessionTone::Normal;
+}
+
+BlujaySessionTone BlujayOverlay::active_inline_folder_session_tone() const
+{
+    if (m_inline_edit_kind != InlineEditKind::NewDeskFolder && m_inline_edit_kind != InlineEditKind::NewShelfFolder)
+        return BlujaySessionTone::Normal;
+    if (m_inline_edit_mode != BlujayTabTree::FolderMode::Default)
+        return session_tone_for_mode(m_inline_edit_mode);
+
+    auto parent_mode = BlujayTabTree::FolderMode::Default;
+    if (m_inline_edit_kind == InlineEditKind::NewDeskFolder && m_inline_edit_desk_parent_folder_id.has_value() && m_tab_tree.has_folder(*m_inline_edit_desk_parent_folder_id))
+        parent_mode = m_tab_tree.folder_mode(*m_inline_edit_desk_parent_folder_id);
+    else if (m_inline_edit_kind == InlineEditKind::NewShelfFolder && m_inline_edit_parent_folder_id.has_value())
+        parent_mode = shelf_item_session(*m_inline_edit_parent_folder_id).mode;
+    return session_tone_for_mode(parent_mode);
+}
+
 Optional<String> BlujayOverlay::scoped_folder_session_key() const
 {
     if (!m_scoped_desk_folder_id.has_value() || !m_tab_tree.has_folder(*m_scoped_desk_folder_id))
@@ -1544,22 +1586,26 @@ void BlujayOverlay::apply_theme()
 #if defined(AK_OS_LINUX)
     omarchy = BlujayOmarchyThemeWatcher::the().colors();
 #endif
-    bool use_private_theme = m_window.is_private() == WebView::IsPrivate::Yes
-        || is_in_private_scope()
-        || m_pending_new_tab_mode == BlujayTabTree::FolderMode::Private
-        || ((m_inline_edit_kind == InlineEditKind::NewDeskFolder || m_inline_edit_kind == InlineEditKind::NewShelfFolder)
-            && m_inline_edit_mode == BlujayTabTree::FolderMode::Private);
+    // Keep the overlay backdrop, tabs area, and footer in the user's normal theme; only the header band (for Private /
+    // Isolated tab and folder scopes) and the inline folder bar (when choosing a folder mode) tint to reflect mode.
     auto colors = resolve_blujay_overlay_colors(
         m_window,
-        use_private_theme,
+        false,
         Application::settings().appearance(),
         omarchy);
-    if (m_has_applied_theme && colors == m_colors)
+    auto header_tone = active_header_session_tone();
+    auto inline_bar_tone = active_inline_folder_session_tone();
+    if (m_has_applied_theme && colors == m_colors && header_tone == m_header_tone && inline_bar_tone == m_inline_bar_tone)
         return;
 
     TemporaryChange applying { m_is_applying_theme, true };
     m_colors = colors;
+    m_header_tone = header_tone;
+    m_inline_bar_tone = inline_bar_tone;
     m_has_applied_theme = true;
+
+    auto header_surface = resolve_blujay_session_surface_colors(colors, header_tone);
+    auto inline_surface = resolve_blujay_session_surface_colors(colors, inline_bar_tone);
 
     auto overlay_palette = palette();
     overlay_palette.setColor(QPalette::Window, colors.backdrop);
@@ -1572,11 +1618,21 @@ void BlujayOverlay::apply_theme()
     overlay_palette.setColor(QPalette::Highlight, colors.selection);
     overlay_palette.setColor(QPalette::HighlightedText, colors.selection_text);
     setPalette(overlay_palette);
-    m_location->setPalette(overlay_palette);
-    m_inline_edit->setPalette(overlay_palette);
     m_in_place_edit->setPalette(overlay_palette);
     m_desk_rows->setPalette(overlay_palette);
     m_shelf_rows->setPalette(overlay_palette);
+
+    auto make_field_palette = [&](BlujaySessionSurfaceColors const& surface) {
+        auto field_palette = overlay_palette;
+        field_palette.setColor(QPalette::Base, surface.field_background);
+        field_palette.setColor(QPalette::Text, surface.text);
+        field_palette.setColor(QPalette::PlaceholderText, surface.muted_text);
+        field_palette.setColor(QPalette::Highlight, surface.selection);
+        field_palette.setColor(QPalette::HighlightedText, surface.selection_text);
+        return field_palette;
+    };
+    m_location->setPalette(make_field_palette(header_surface));
+    m_inline_edit->setPalette(make_field_palette(inline_surface));
 
     m_desk_delegate->set_colors(colors);
     m_shelf_delegate->set_colors(colors);
@@ -1586,21 +1642,20 @@ void BlujayOverlay::apply_theme()
     m_shelf_header->set_colors(colors);
     m_hint->set_colors(colors);
 
-    auto band_bg = blujay_with_alpha(colors.field_background, colors.is_dark ? 0.28 : 0.42);
-    auto band_style = QStringLiteral("background: %1;").arg(blujay_qss_color(band_bg));
-    m_top_band->setStyleSheet(QStringLiteral("#BlujayTopBand { %1 }").arg(band_style));
-    m_bottom_band->setStyleSheet(QStringLiteral("#BlujayBottomBand { %1 }").arg(band_style));
+    auto bottom_band_bg = blujay_with_alpha(colors.field_background, colors.is_dark ? 0.28 : 0.42);
+    m_top_band->setStyleSheet(QStringLiteral("#BlujayTopBand { background: %1; }").arg(blujay_qss_color(header_surface.band_background)));
+    m_bottom_band->setStyleSheet(QStringLiteral("#BlujayBottomBand { background: %1; }").arg(blujay_qss_color(bottom_band_bg)));
 
     auto divider_style = QStringLiteral("background: %1;").arg(blujay_qss_color(blujay_with_alpha(colors.guide, 0.28)));
-    m_top_divider->setStyleSheet(divider_style);
+    m_top_divider->setStyleSheet(QStringLiteral("background: %1;").arg(blujay_qss_color(header_surface.divider)));
     m_bottom_divider->setStyleSheet(divider_style);
     m_center_divider->setStyleSheet(QStringLiteral("background: %1;").arg(blujay_qss_color(blujay_with_alpha(colors.guide, 0.22))));
     if (m_footer_divider)
         m_footer_divider->setStyleSheet(divider_style);
 
-    auto nav_icon_color = colors.text.isValid() ? colors.text : palette().color(QPalette::ButtonText);
-    auto nav_disabled_icon_color = colors.muted_text.isValid()
-        ? blujay_with_alpha(colors.muted_text, 0.55)
+    auto nav_icon_color = header_surface.text.isValid() ? header_surface.text : palette().color(QPalette::ButtonText);
+    auto nav_disabled_icon_color = header_surface.muted_text.isValid()
+        ? blujay_with_alpha(header_surface.muted_text, 0.55)
         : palette().color(QPalette::Disabled, QPalette::ButtonText);
     if (m_back_button)
         m_back_button->setIcon(create_chrome_icon(ChromeIcon::Back, nav_icon_color, nav_disabled_icon_color, TOOLBAR_ICON_SIZE));
@@ -1621,39 +1676,55 @@ void BlujayOverlay::apply_theme()
 
     auto scrollbar_thumb = blujay_with_alpha(colors.muted_text, 0.42);
     auto scrollbar_thumb_hover = blujay_with_alpha(colors.muted_text, 0.72);
-    auto subtle_border = blujay_with_alpha(colors.field_border, 0.65);
+    auto inline_label_color = inline_bar_tone == BlujaySessionTone::Normal ? inline_surface.muted_text : inline_surface.text;
 
-    auto overlay_style = QStringLiteral(R"(
+    auto header_style = QStringLiteral(R"(
         #BlujayLocation { font-size: 19px; padding: 9px 14px; border-radius: 11px;
                           border: 2px solid %1; background: %2; color: %3;
                           selection-background-color: %4; selection-color: %5; }
         #BlujayLocation:focus { border-color: %6; }
-        #BlujayRows { font-size: 14px; border: none; background: transparent; outline: none; color: %3; }
         #BlujayNavButton { padding: 0; border-radius: 9px; color: %3; background: transparent; border: none; }
         #BlujayNavButton:hover { background: %8; }
         #BlujayNavButton:disabled { color: %7; }
-        #BlujayFooterButton { font-size: 12px; font-weight: 600; padding: 0; border-radius: 7px; color: %7; background: transparent; border: none; }
-        #BlujayFooterButton:hover, #BlujayFooterButton:checked { background: %8; color: %3; }
-        #BlujayInlineEditBar { background: %9; border: 1px solid %10; border-radius: 9px; }
-        #BlujayInlineEditLabel { font-size: 12px; font-weight: 600; color: %7; }
+    )")
+                            .arg(blujay_qss_color(header_surface.field_border), blujay_qss_color(header_surface.field_background), blujay_qss_color(header_surface.text),
+                                blujay_qss_color(header_surface.selection), blujay_qss_color(header_surface.selection_text), blujay_qss_color(header_surface.accent),
+                                blujay_qss_color(header_surface.muted_text), blujay_qss_color(header_surface.hover));
+
+    auto inline_bar_style = QStringLiteral(R"(
+        #BlujayInlineEditBar { background: %1; border: 1px solid %2; border-radius: 9px; }
+        #BlujayInlineEditLabel { font-size: 12px; font-weight: 600; color: %3; }
         #BlujayInlineEdit { font-size: 13px; padding: 4px 8px; border-radius: 6px;
-                            border: 1px solid %6; background: %2; color: %3;
-                            selection-background-color: %4; selection-color: %5; }
+                            border: 1.5px solid %4; background: %5; color: %6;
+                            selection-background-color: %7; selection-color: %8; }
+    )")
+                                .arg(blujay_qss_color(inline_surface.bar_background), blujay_qss_color(inline_surface.border), blujay_qss_color(inline_label_color),
+                                    blujay_qss_color(inline_surface.accent), blujay_qss_color(inline_surface.field_background), blujay_qss_color(inline_surface.text),
+                                    blujay_qss_color(inline_surface.selection), blujay_qss_color(inline_surface.selection_text));
+
+    auto inline_chip_style = QStringLiteral(R"(
         #BlujayModeChip { font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 9px;
-                          border: 1px solid %10; background: transparent; color: %7; }
-        #BlujayModeChip:hover { background: %8; color: %3; }
-        #BlujayModeChip:checked { background: %4; color: %5; border-color: %6; }
+                          border: 1px solid %1; background: transparent; color: %2; }
+        #BlujayModeChip:hover { background: %3; color: %4; }
+        #BlujayModeChip:checked { background: %5; color: %6; border-color: %7; }
+    )")
+                                 .arg(blujay_qss_color(inline_surface.border), blujay_qss_color(inline_surface.muted_text), blujay_qss_color(inline_surface.hover),
+                                     blujay_qss_color(inline_surface.text), blujay_qss_color(inline_surface.chip_background), blujay_qss_color(inline_surface.chip_text),
+                                     blujay_qss_color(inline_surface.accent));
+
+    auto overlay_style = QStringLiteral(R"(
+        #BlujayRows { font-size: 14px; border: none; background: transparent; outline: none; color: %1; }
+        #BlujayFooterButton { font-size: 12px; font-weight: 600; padding: 0; border-radius: 7px; color: %2; background: transparent; border: none; }
+        #BlujayFooterButton:hover, #BlujayFooterButton:checked { background: %3; color: %1; }
         #BlujayInPlaceEdit { font-size: 13.5px; font-weight: 600; padding: 0 8px; border-radius: 6px;
-                             border: 1.5px solid %6; background: %2; color: %3;
-                             selection-background-color: %4; selection-color: %5; }
+                             border: 1.5px solid %4; background: %5; color: %1;
+                             selection-background-color: %6; selection-color: %7; }
         #BlujayInPlaceEdit[scopeEdit="true"] { font-size: 16px; }
         #BlujayInPlaceEdit[addressEdit="true"] { font-size: 12.5px; font-weight: 400; }
     )")
-                             .arg(blujay_qss_color(subtle_border), blujay_qss_color(colors.field_background), blujay_qss_color(colors.text),
-                                 blujay_qss_color(colors.selection), blujay_qss_color(colors.selection_text), blujay_qss_color(colors.accent),
-                                 blujay_qss_color(colors.muted_text), blujay_qss_color(colors.hover),
-                                 blujay_qss_color(blujay_with_alpha(colors.text, colors.is_dark ? 0.06 : 0.05)),
-                                 blujay_qss_color(blujay_with_alpha(colors.guide, 0.25)));
+                             .arg(blujay_qss_color(colors.text), blujay_qss_color(colors.muted_text), blujay_qss_color(colors.hover),
+                                 blujay_qss_color(colors.accent), blujay_qss_color(colors.field_background),
+                                 blujay_qss_color(colors.selection), blujay_qss_color(colors.selection_text));
 
     auto scrollbar_style = QStringLiteral(R"(
         #BlujayRows QScrollBar:vertical { background: transparent; border: none; width: 10px; margin: 2px 0 2px 4px; }
@@ -1667,7 +1738,7 @@ void BlujayOverlay::apply_theme()
     )")
                                .arg(blujay_qss_color(scrollbar_thumb), blujay_qss_color(scrollbar_thumb_hover), blujay_qss_color(colors.accent));
 
-    setStyleSheet(overlay_style + scrollbar_style);
+    setStyleSheet(header_style + inline_bar_style + inline_chip_style + overlay_style + scrollbar_style);
     m_toast.apply_theme(colors);
     if (m_new_tab_tip)
         m_new_tab_tip->set_colors(colors);
@@ -1886,6 +1957,7 @@ void BlujayOverlay::did_focus_location()
     }
     m_edit_target_tab = selected_tab();
     m_is_editing = true;
+    apply_theme();
     update_hint();
     rebuild_rows_keeping_selection();
 }

@@ -227,3 +227,53 @@ TEST_CASE(omarchy_theme_watcher_reloads_on_theme_file_change)
     EXPECT_EQ(watcher.colors()->accent, QColor("#1e66f5"));
     EXPECT(!watcher.colors()->is_dark);
 }
+
+TEST_CASE(session_surface_colors_tint_private_purple_and_isolated_cyan_with_high_contrast)
+{
+    QWidget window;
+    Optional<OmarchyThemeColors> no_omarchy;
+
+    for (auto preference : { WebView::ThemePreference::Dark, WebView::ThemePreference::Light }) {
+        WebView::Appearance settings;
+        settings.interface_theme = preference;
+        settings.color_theme = WebView::ColorTheme::Neutral;
+        Theme::set_interface_theme(preference);
+        Theme::set_color_theme(WebView::ColorTheme::Neutral);
+
+        auto base = resolve_blujay_overlay_colors(window, false, settings, no_omarchy);
+        auto normal = resolve_blujay_session_surface_colors(base, BlujaySessionTone::Normal);
+        auto isolated = resolve_blujay_session_surface_colors(base, BlujaySessionTone::Isolated);
+        auto priv = resolve_blujay_session_surface_colors(base, BlujaySessionTone::Private);
+
+        EXPECT_EQ(normal.accent, base.accent);
+        EXPECT_EQ(normal.field_background, base.field_background);
+
+        // Private uses the violet/purple hue and Isolated uses the teal/cyan badge hue.
+        EXPECT_EQ(priv.accent, blujay_session_tone_accent(base, BlujaySessionTone::Private));
+        EXPECT_EQ(isolated.accent, blujay_session_tone_accent(base, BlujaySessionTone::Isolated));
+        auto normal_folder = blujay_folder_tone_accent(base, BlujaySessionTone::Normal);
+        if (base.is_dark)
+            EXPECT_EQ(normal_folder, QColor(0xfa, 0xa9, 0x68));
+        else
+            EXPECT(blujay_contrast_ratio(normal_folder, base.backdrop) >= 4.0);
+        EXPECT_NE(normal_folder, priv.accent);
+        EXPECT_NE(normal_folder, isolated.accent);
+        EXPECT_NE(priv.band_background, normal.band_background);
+        EXPECT_NE(isolated.band_background, normal.band_background);
+        EXPECT_NE(priv.band_background, isolated.band_background);
+        EXPECT_NE(priv.bar_background, normal.bar_background);
+        EXPECT_NE(isolated.bar_background, normal.bar_background);
+        EXPECT_NE(priv.bar_background, isolated.bar_background);
+
+        // Text on tinted band, field, and checked mode chip must keep strong WCAG readability.
+        for (auto const& surface : { isolated, priv }) {
+            QColor opaque_band(surface.band_background.red(), surface.band_background.green(), surface.band_background.blue());
+            EXPECT(blujay_contrast_ratio(surface.text, opaque_band) >= 7.0);
+            EXPECT(blujay_contrast_ratio(surface.text, surface.field_background) >= 7.0);
+            EXPECT(blujay_contrast_ratio(surface.chip_text, surface.chip_background) >= 4.5);
+        }
+    }
+
+    Theme::set_interface_theme(WebView::ThemePreference::System);
+    Theme::set_color_theme(WebView::ColorTheme::Neutral);
+}

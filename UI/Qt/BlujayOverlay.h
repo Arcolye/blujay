@@ -509,6 +509,8 @@ private:
     bool is_in_isolated_scope() const;
     BlujayTabTree::FolderMode scoped_folder_mode() const;
     bool is_private_context() const;
+    BlujaySessionTone active_header_session_tone() const;
+    BlujaySessionTone active_inline_folder_session_tone() const;
     Optional<String> scoped_folder_session_key() const;
     String next_private_session_key();
     String next_isolated_container_id();
@@ -643,6 +645,8 @@ private:
     OwnPtr<SharedState> m_owned_shared_state;
     SharedState& m_shared;
     BlujayOverlayColors m_colors;
+    BlujaySessionTone m_header_tone { BlujaySessionTone::Normal };
+    BlujaySessionTone m_inline_bar_tone { BlujaySessionTone::Normal };
     bool m_has_applied_theme { false };
     bool m_is_applying_theme { false };
     Mode m_mode { Mode::CurrentTab };

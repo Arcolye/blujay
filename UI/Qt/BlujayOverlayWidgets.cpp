@@ -54,10 +54,10 @@ static auto const MIME_SHELF_ITEM = QStringLiteral("application/x-blujay-shelf-i
 static QColor session_mode_accent(BlujayOverlayColors const& colors, BlujayTabTree::FolderMode mode)
 {
     if (mode == BlujayTabTree::FolderMode::Private)
-        return colors.is_dark ? QColor(0xb2, 0x8a, 0xff) : QColor(0x6d, 0x42, 0xc7);
+        return blujay_folder_tone_accent(colors, BlujaySessionTone::Private);
     if (mode == BlujayTabTree::FolderMode::Isolated)
-        return colors.is_dark ? QColor(0x4f, 0xd1, 0xc5) : QColor(0x0d, 0x7a, 0x72);
-    return colors.accent;
+        return blujay_folder_tone_accent(colors, BlujaySessionTone::Isolated);
+    return blujay_folder_tone_accent(colors, BlujaySessionTone::Normal);
 }
 
 static void draw_folder_icon(QPainter& painter, QRectF const& bounds, bool is_collapsed, QColor const& color, qreal stroke_width, qreal fill_alpha, bool draw_open_flap)
@@ -1123,7 +1123,7 @@ void PaneHeaderWidget::paint_title_and_crumbs(QPainter& painter, Layout const& l
             }
 
             // Crisp vector folder glyph sized to match the stepped-in header text.
-            auto folder_color = m_active ? m_colors.accent : m_colors.muted_text;
+            auto folder_color = m_active ? session_mode_accent(m_colors, m_scope_mode) : m_colors.muted_text;
             QRectF folder_rect(layout.scope_rect.left() + 6.0, layout.scope_rect.center().y() - 5.5, 14.5, 11.0);
             draw_folder_icon(painter, folder_rect, true, folder_color, 1.35, 0.16, false);
 
@@ -1164,12 +1164,12 @@ void PaneHeaderWidget::paint_title_and_crumbs(QPainter& painter, Layout const& l
             auto pill_font = make_pill_font();
             QRectF pill_rect(layout.mode_pill_rect);
             bool is_private = m_scope_mode == BlujayTabTree::FolderMode::Private;
-            QColor pill_accent = is_private ? m_colors.accent : session_mode_accent(m_colors, m_scope_mode);
+            QColor pill_accent = session_mode_accent(m_colors, m_scope_mode);
             painter.setPen(QPen(blujay_with_alpha(pill_accent, 0.50), 1.0));
             painter.setBrush(blujay_with_alpha(pill_accent, m_colors.is_dark ? 0.22 : 0.14));
             painter.drawRoundedRect(pill_rect, 9.5, 9.5);
             painter.setFont(pill_font);
-            painter.setPen(is_private ? m_colors.text : pill_accent);
+            painter.setPen(pill_accent);
             painter.drawText(pill_rect, Qt::AlignCenter, is_private ? tr("Private") : tr("Isolated"));
         }
     }
@@ -2015,10 +2015,11 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
     qreal const cursor_x = compact_icon_x + (expanded_icon_x - compact_icon_x) * expand;
     QRectF badge_rect(cursor_x, header_center_y - badge_size / 2.0, badge_size, badge_size);
     bool is_folder_row = row_kind == BlujayOverlayRowKind::ShelfFolder || row_kind == BlujayOverlayRowKind::DeskFolder;
+    auto folder_accent = is_folder_row ? session_mode_accent(m_colors, session_mode) : QColor {};
     auto badge_bg = has_solid_selection
         ? blujay_with_alpha(m_colors.selection_text, 0.16)
         : (is_folder_row
-                  ? blujay_with_alpha(m_colors.accent, m_colors.is_dark ? (is_selected ? 0.22 : 0.14) : (is_selected ? 0.16 : 0.11))
+                  ? blujay_with_alpha(folder_accent, m_colors.is_dark ? (is_selected ? 0.22 : 0.14) : (is_selected ? 0.16 : 0.11))
                   : blujay_with_alpha(m_colors.text, m_colors.is_dark ? (is_selected ? 0.10 : 0.07) : (is_selected ? 0.06 : 0.05)));
 
     painter.save();
@@ -2033,7 +2034,7 @@ void OverlayRowDelegate::paint_item(QPainter& painter, QStyleOptionViewItem cons
         auto glyph_color = has_solid_selection
             ? m_colors.selection_text
             : (is_folder_row
-                      ? session_mode_accent(m_colors, session_mode)
+                      ? folder_accent
                       : ((row_kind == BlujayOverlayRowKind::Go || is_verbatim_search) ? m_colors.accent : (is_selected ? secondary_color : m_colors.muted_text)));
         draw_fallback_row_icon(painter, badge_rect, row_kind, is_collapsed, glyph_color);
     }

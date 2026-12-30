@@ -14,6 +14,7 @@
 #include <UI/Qt/BlujayOverlayWidgets.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/Tab.h>
+#include <UI/Qt/Theme.h>
 #include <UI/Qt/WebContentView.h>
 
 #include <QAccessible>
@@ -529,4 +530,104 @@ TEST_CASE(settings_reaches_shortcuts_and_import_pages)
     VERIFY(open_import_button->actionInterface());
     open_import_button->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
     wait_for_page(URL::about_import(), "Import from Another Browser"_utf16);
+}
+
+TEST_CASE(overlay_tints_only_header_for_private_and_isolated_and_folder_bar_on_mode_cycle)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    window.resize(1200, 800);
+    ScopeGuard cleanup = [window = QPointer { &window }] { delete window.data(); };
+
+    auto& overlay = *window.blujay_overlay();
+    overlay.open();
+
+    auto* top_band = overlay.findChild<QWidget*>("BlujayTopBand");
+    auto* bottom_band = overlay.findChild<QWidget*>("BlujayBottomBand");
+    auto* inline_bar = overlay.findChild<QWidget*>("BlujayInlineEditBar");
+    VERIFY(top_band);
+    VERIFY(bottom_band);
+    VERIFY(inline_bar);
+
+    auto const normal_backdrop = overlay.palette().color(QPalette::Window);
+    auto const normal_top_style = top_band->styleSheet();
+    auto const normal_bottom_style = bottom_band->styleSheet();
+    auto const normal_overlay_style = overlay.styleSheet();
+
+    // Pressing P tints only the header band purple; backdrop and footer stay untouched.
+    overlay.open(BlujayOverlay::Mode::NewTab, BlujayOverlay::Focus::Address, BlujayTabTree::FolderMode::Private);
+    EXPECT_EQ(overlay.palette().color(QPalette::Window), normal_backdrop);
+    EXPECT_EQ(bottom_band->styleSheet(), normal_bottom_style);
+    EXPECT_NE(top_band->styleSheet(), normal_top_style);
+    auto const private_top_style = top_band->styleSheet();
+
+    // Pressing I tints only the header band cyan/teal; backdrop and footer stay untouched.
+    overlay.open(BlujayOverlay::Mode::NewTab, BlujayOverlay::Focus::Address, BlujayTabTree::FolderMode::Isolated);
+    EXPECT_EQ(overlay.palette().color(QPalette::Window), normal_backdrop);
+    EXPECT_EQ(bottom_band->styleSheet(), normal_bottom_style);
+    EXPECT_NE(top_band->styleSheet(), normal_top_style);
+    EXPECT_NE(top_band->styleSheet(), private_top_style);
+
+    // Returning to Command Mode restores the normal header.
+    overlay.open();
+    EXPECT_EQ(top_band->styleSheet(), normal_top_style);
+    EXPECT_EQ(bottom_band->styleSheet(), normal_bottom_style);
+
+    // Pressing G opens the folder creation bar; Tab cycles Normal -> Isolated (cyan) -> Private (purple) -> Normal,
+    // tinting the folder bar while keeping the top header band, backdrop, and footer untouched.
+    QKeyEvent g_press(QEvent::KeyPress, Qt::Key_G, Qt::NoModifier, "g");
+    QApplication::sendEvent(&overlay, &g_press);
+    EXPECT(inline_bar->isVisible());
+    EXPECT_EQ(top_band->styleSheet(), normal_top_style);
+    EXPECT_EQ(bottom_band->styleSheet(), normal_bottom_style);
+    EXPECT_EQ(overlay.styleSheet(), normal_overlay_style);
+
+    auto* inline_edit = overlay.findChild<QWidget*>("BlujayInlineEdit");
+    VERIFY(inline_edit);
+    auto send_tab = [&] {
+        QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+        QApplication::sendEvent(inline_edit, &tab);
+    };
+
+    // Normal -> Isolated
+    send_tab();
+    EXPECT_EQ(overlay.palette().color(QPalette::Window), normal_backdrop);
+    EXPECT_EQ(top_band->styleSheet(), normal_top_style);
+    EXPECT_EQ(bottom_band->styleSheet(), normal_bottom_style);
+    auto const isolated_folder_style = overlay.styleSheet();
+    EXPECT_NE(isolated_folder_style, normal_overlay_style);
+
+    // Isolated -> Private
+    send_tab();
+    EXPECT_EQ(overlay.palette().color(QPalette::Window), normal_backdrop);
+    EXPECT_EQ(top_band->styleSheet(), normal_top_style);
+    EXPECT_EQ(bottom_band->styleSheet(), normal_bottom_style);
+    auto const private_folder_style = overlay.styleSheet();
+    EXPECT_NE(private_folder_style, normal_overlay_style);
+    EXPECT_NE(private_folder_style, isolated_folder_style);
+
+    // Private -> Normal
+    send_tab();
+    EXPECT_EQ(overlay.styleSheet(), normal_overlay_style);
+
+    // Dark mode also tints only the header band on P/I while keeping backdrop and footer normal.
+    Theme::set_interface_theme(WebView::ThemePreference::Dark);
+    ScopeGuard restore_theme = [&] {
+        Theme::set_interface_theme(WebView::ThemePreference::System);
+    };
+    overlay.open();
+    auto const dark_backdrop = overlay.palette().color(QPalette::Window);
+    auto const dark_normal_top_style = top_band->styleSheet();
+    auto const dark_normal_bottom_style = bottom_band->styleSheet();
+
+    overlay.open(BlujayOverlay::Mode::NewTab, BlujayOverlay::Focus::Address, BlujayTabTree::FolderMode::Private);
+    EXPECT_EQ(overlay.palette().color(QPalette::Window), dark_backdrop);
+    EXPECT_EQ(bottom_band->styleSheet(), dark_normal_bottom_style);
+    EXPECT_NE(top_band->styleSheet(), dark_normal_top_style);
+    auto const dark_private_top_style = top_band->styleSheet();
+
+    overlay.open(BlujayOverlay::Mode::NewTab, BlujayOverlay::Focus::Address, BlujayTabTree::FolderMode::Isolated);
+    EXPECT_EQ(overlay.palette().color(QPalette::Window), dark_backdrop);
+    EXPECT_EQ(bottom_band->styleSheet(), dark_normal_bottom_style);
+    EXPECT_NE(top_band->styleSheet(), dark_normal_top_style);
+    EXPECT_NE(top_band->styleSheet(), dark_private_top_style);
 }

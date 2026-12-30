@@ -253,6 +253,134 @@ static BlujayOverlayColors blujay_colors_from_ladybird_appearance()
     return colors;
 }
 
+static QColor with_alpha(QColor color, qreal alpha)
+{
+    color.setAlphaF(clamp(alpha, 0.0, 1.0));
+    return color;
+}
+
+QColor blujay_session_tone_accent(BlujayOverlayColors const& base, BlujaySessionTone tone)
+{
+    switch (tone) {
+    case BlujaySessionTone::Private:
+        return base.is_dark ? QColor(0xb2, 0x8a, 0xff) : QColor(0x6d, 0x42, 0xc7);
+    case BlujaySessionTone::Isolated:
+        return base.is_dark ? QColor(0x4f, 0xd1, 0xc5) : QColor(0x0d, 0x7a, 0x72);
+    case BlujaySessionTone::Normal:
+        return base.accent;
+    }
+    return base.accent;
+}
+
+QColor blujay_folder_tone_accent(BlujayOverlayColors const& base, BlujaySessionTone tone)
+{
+    if (tone == BlujaySessionTone::Normal) {
+        // Warm amber from Omarchy's retro-82 theme (#faa968) on dark surfaces, darkened along the same hue on light
+        // surfaces so Normal folders stay distinct from both Private (violet) and Isolated (cyan/teal) on every theme.
+        return base.is_dark ? QColor(0xfa, 0xa9, 0x68) : QColor(0xb0, 0x5d, 0x1a);
+    }
+    return blujay_session_tone_accent(base, tone);
+}
+
+BlujaySessionSurfaceColors resolve_blujay_session_surface_colors(BlujayOverlayColors const& base, BlujaySessionTone tone)
+{
+    if (tone == BlujaySessionTone::Normal) {
+        return BlujaySessionSurfaceColors {
+            .band_background = with_alpha(base.field_background, base.is_dark ? 0.28 : 0.42),
+            .bar_background = with_alpha(base.text, base.is_dark ? 0.06 : 0.05),
+            .border = with_alpha(base.guide, 0.25),
+            .divider = with_alpha(base.guide, 0.28),
+            .field_background = base.field_background,
+            .field_border = with_alpha(base.field_border, 0.65),
+            .accent = base.accent,
+            .chip_background = base.selection,
+            .chip_text = base.selection_text,
+            .text = base.text,
+            .muted_text = base.muted_text,
+            .hover = base.hover,
+            .selection = base.selection,
+            .selection_text = base.selection_text,
+        };
+    }
+
+    auto accent = blujay_session_tone_accent(base, tone);
+    if (tone == BlujaySessionTone::Private) {
+        QColor chip_bg(0x6d, 0x42, 0xc7);
+        auto chip_text = contrasting_text_color(chip_bg);
+        if (base.is_dark) {
+            return BlujaySessionSurfaceColors {
+                .band_background = QColor(0x36, 0x24, 0x5c, 224),
+                .bar_background = QColor(0x36, 0x24, 0x5c, 194),
+                .border = with_alpha(accent, 0.55),
+                .divider = with_alpha(accent, 0.45),
+                .field_background = QColor(0x22, 0x18, 0x38),
+                .field_border = with_alpha(accent, 0.62),
+                .accent = accent,
+                .chip_background = chip_bg,
+                .chip_text = chip_text,
+                .text = QColor(0xf3, 0xf0, 0xfa),
+                .muted_text = QColor(0xc4, 0xb8, 0xde),
+                .hover = with_alpha(accent, 0.20),
+                .selection = chip_bg,
+                .selection_text = chip_text,
+            };
+        }
+        return BlujaySessionSurfaceColors {
+            .band_background = QColor(0xe2, 0xd7, 0xf8, 232),
+            .bar_background = QColor(0xe2, 0xd7, 0xf8, 224),
+            .border = with_alpha(accent, 0.45),
+            .divider = with_alpha(accent, 0.38),
+            .field_background = QColor(Qt::white),
+            .field_border = with_alpha(accent, 0.52),
+            .accent = accent,
+            .chip_background = chip_bg,
+            .chip_text = chip_text,
+            .text = QColor(0x25, 0x15, 0x46),
+            .muted_text = QColor(0x55, 0x3d, 0x82),
+            .hover = with_alpha(accent, 0.14),
+            .selection = chip_bg,
+            .selection_text = chip_text,
+        };
+    }
+
+    QColor chip_bg(0x0d, 0x7a, 0x72);
+    auto chip_text = contrasting_text_color(chip_bg);
+    if (base.is_dark) {
+        return BlujaySessionSurfaceColors {
+            .band_background = QColor(0x11, 0x3e, 0x40, 224),
+            .bar_background = QColor(0x11, 0x3e, 0x40, 194),
+            .border = with_alpha(accent, 0.55),
+            .divider = with_alpha(accent, 0.45),
+            .field_background = QColor(0x0f, 0x2b, 0x2d),
+            .field_border = with_alpha(accent, 0.62),
+            .accent = accent,
+            .chip_background = chip_bg,
+            .chip_text = chip_text,
+            .text = QColor(0xeb, 0xf9, 0xf8),
+            .muted_text = QColor(0x9f, 0xd1, 0xce),
+            .hover = with_alpha(accent, 0.20),
+            .selection = chip_bg,
+            .selection_text = chip_text,
+        };
+    }
+    return BlujaySessionSurfaceColors {
+        .band_background = QColor(0xcc, 0xf0, 0xec, 232),
+        .bar_background = QColor(0xcc, 0xf0, 0xec, 224),
+        .border = with_alpha(accent, 0.45),
+        .divider = with_alpha(accent, 0.38),
+        .field_background = QColor(Qt::white),
+        .field_border = with_alpha(accent, 0.52),
+        .accent = accent,
+        .chip_background = chip_bg,
+        .chip_text = chip_text,
+        .text = QColor(0x0c, 0x35, 0x33),
+        .muted_text = QColor(0x28, 0x5f, 0x5b),
+        .hover = with_alpha(accent, 0.14),
+        .selection = chip_bg,
+        .selection_text = chip_text,
+    };
+}
+
 BlujayOverlayColors resolve_blujay_overlay_colors(QWidget const& window, bool is_private, WebView::Appearance const& appearance, Optional<OmarchyThemeColors> const& omarchy)
 {
     if (is_private) {

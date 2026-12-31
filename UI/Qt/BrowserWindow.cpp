@@ -1290,6 +1290,8 @@ void BrowserWindow::initialize_tab(Tab* tab, Optional<SessionStore::ReopenedTab>
     QObject::connect(tab, &Tab::audio_state_changed, this, &BrowserWindow::tab_audio_state_changed);
     QObject::connect(tab, &Tab::capture_in_use_changed, this, [this] {
         m_tabs_container->tab_bar()->update_capture_indicators();
+        if (m_blujay_overlay)
+            m_blujay_overlay->notify_sharing_state_changed();
     });
     QObject::connect(tab, &Tab::loading_changed, this, [this] {
         m_tabs_container->tab_bar()->update_loading_ring_animation();
@@ -2200,6 +2202,8 @@ void BrowserWindow::tab_title_changed(int index, QString const& title)
 
     if (m_tabs_container->current_index() == index)
         update_window_title(title);
+    if (auto* tab = tab_at(index); tab && tab->is_loaded() && tab->view().tab_indicator_visible(WebView::TabIndicator::SharingDisplay) && m_blujay_overlay)
+        m_blujay_overlay->notify_sharing_state_changed();
 }
 
 void BrowserWindow::tab_favicon_changed(int index, QIcon const& icon)

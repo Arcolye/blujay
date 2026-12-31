@@ -35,6 +35,7 @@ add_library(ladybird_impl STATIC
     BlujayOverlayRows.cpp
     BlujayOverlayUndo.cpp
     BlujayOverlayWidgets.cpp
+    BlujayScreenSharingPill.cpp
     BlujayShortcutsPage.cpp
     BlujayTabTree.cpp
     BlujayTheme.cpp

@@ -24,6 +24,7 @@
 #include <UI/Qt/BlujayHistoryTrail.h>
 #include <UI/Qt/BlujayKeymap.h>
 #include <UI/Qt/BlujayOverlay.h>
+#include <UI/Qt/BlujayScreenSharingPill.h>
 #include <UI/Qt/BookmarkStore.h>
 #include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/BrowserWindow.h>
@@ -596,6 +597,28 @@ BlujayOverlay::BlujayOverlay(BrowserWindow& window)
         dismiss_new_tab_tip();
         start_editing(Mode::NewTab, false);
     };
+
+    m_sharing_pill = new BlujayScreenSharingPill(m_window);
+    m_sharing_pill->on_activate = [this] {
+        auto sharing_tabs = all_tabs_sharing_display();
+        if (sharing_tabs.is_empty())
+            return;
+        Tab* target = sharing_tabs[0];
+        for (auto* tab : sharing_tabs) {
+            if (tab != m_window.current_tab()) {
+                target = tab;
+                break;
+            }
+        }
+        activate_desk_tab(target);
+    };
+    m_sharing_pill->on_stop = [this] {
+        for (auto* tab : all_tabs_sharing_display()) {
+            if (tab && tab->is_loaded())
+                tab->view().stop_sharing_display();
+        }
+    };
+    update_sharing_pill();
 #if defined(AK_OS_LINUX)
     connect(&BlujayOmarchyThemeWatcher::the(), &BlujayOmarchyThemeWatcher::changed, this, [this] { apply_theme(); });
 #endif
@@ -1476,7 +1499,59 @@ void BlujayOverlay::notify_desk_changed()
             overlay->set_desk_scope_folder({});
         if (overlay->isVisible())
             overlay->schedule_rows_refresh();
+        overlay->update_sharing_pill();
     }
+}
+
+void BlujayOverlay::notify_sharing_state_changed()
+{
+    for (auto* window : desk_windows()) {
+        auto* overlay = window->blujay_overlay();
+        if (!overlay)
+            continue;
+        overlay->update_sharing_pill();
+        if (overlay->isVisible())
+            overlay->schedule_rows_refresh();
+    }
+}
+
+Vector<Tab*> BlujayOverlay::all_tabs_sharing_display() const
+{
+    Vector<Tab*> sharing;
+    for (auto* window : desk_windows()) {
+        for (int i = 0; i < window->tab_count(); ++i) {
+            auto* tab = window->tab_at(i);
+            if (tab && tab->is_loaded() && tab->view().tab_indicator_visible(WebView::TabIndicator::SharingDisplay))
+                sharing.append(tab);
+        }
+    }
+    return sharing;
+}
+
+void BlujayOverlay::update_sharing_pill()
+{
+    if (!m_sharing_pill)
+        return;
+
+    auto sharing_tabs = all_tabs_sharing_display();
+    auto* current = m_window.current_tab();
+    if (sharing_tabs.is_empty() || isVisible() || !current) {
+        m_sharing_pill->hide_pill();
+        return;
+    }
+
+    if (sharing_tabs.size() == 1) {
+        auto* tab = sharing_tabs[0];
+        bool is_current = tab == current;
+        auto title = display_title_for_tab(tab);
+        auto label = is_current ? tr("Sharing") : tr("Sharing · %1").arg(title);
+        auto tooltip = is_current ? tr("This tab is sharing your screen") : tr("Switch to %1").arg(title);
+        m_sharing_pill->update_state(label, tr("Stop"), !is_current, tooltip);
+    } else {
+        auto label = tr("Sharing (%1 tabs)").arg(sharing_tabs.size());
+        m_sharing_pill->update_state(label, tr("Stop all"), true, tr("Switch to a sharing tab"));
+    }
+    m_sharing_pill->show_over(current);
 }
 
 Tab* BlujayOverlay::find_open_tab_with_url(URL::URL const& url, WebView::IsPrivate want_private, Optional<String> const& want_session_key, Optional<BlujayTabTree::DeskFolderId> scope_folder_id) const
@@ -1834,6 +1909,7 @@ void BlujayOverlay::open(Mode mode, Focus focus, BlujayTabTree::FolderMode new_t
 
     show();
     raise();
+    update_sharing_pill();
     m_backdrop.sync_theme(m_colors.is_dark);
     sync_backdrop_to_selection();
 #if defined(AK_OS_MACOS)
@@ -2315,6 +2391,7 @@ void BlujayOverlay::close()
     set_appkit_window_controls_visible(m_window, false);
 #endif
     detach_from_tab_under_overlay();
+    update_sharing_pill();
 
     if (auto* tab = m_window.current_tab(); tab && tab->is_loaded()) {
 #if defined(AK_OS_MACOS)
@@ -2725,6 +2802,8 @@ void BlujayOverlay::did_change_tab_url(Tab& tab)
 {
     if (!is_blank_url(tab.url()))
         schedule_deduplicate_unloaded_tabs();
+    if (tab.is_loaded() && tab.view().tab_indicator_visible(WebView::TabIndicator::SharingDisplay))
+        notify_sharing_state_changed();
 }
 
 Vector<void*> BlujayOverlay::find_unloaded_duplicate_tabs(ReadonlySpan<DedupTabCandidate> tabs_by_recency)
@@ -6248,6 +6327,7 @@ void BlujayOverlay::refresh_after_tab_change()
     bool had_extension_popover = m_extension_popover != nullptr;
     if (m_extension_popover && (!current || !current->is_loaded() || m_extension_popover->owner_view_id() != current->view().view_id()))
         dismiss_extension_popover();
+    update_sharing_pill();
     if (!isVisible())
         return;
 
@@ -6456,6 +6536,8 @@ bool BlujayOverlay::eventFilter(QObject* object, QEvent* event)
                 if (m_new_tab_tip && m_new_tab_tip->isVisible())
                     reposition_new_tab_tip();
             }
+            if (m_sharing_pill && m_sharing_pill->isVisible())
+                m_sharing_pill->reposition();
             position_extension_popover();
             return false;
         }

@@ -686,3 +686,39 @@ TEST_CASE(update_check_download_buttons_link_to_blujay_website)
     EXPECT_EQ(window.current_tab()->view().url(), expected_url);
 }
 #endif
+
+TEST_CASE(screen_sharing_pill_shows_over_page_switches_to_sharing_tab_and_stops)
+{
+    Test::PageServer server { [](StringView) { return Test::PageResponse { .body = page_that_shares_a_screen }; } };
+    auto& window = new_window_with_sharing_tab(server);
+    window.show();
+    ScopeGuard cleanup = [window = QPointer { &window }] { delete window.data(); };
+
+    auto* sharing_tab = window.tab_at(0);
+    auto* other_tab = window.current_tab();
+    auto& overlay = *window.blujay_overlay();
+    auto* pill = window.findChild<QWidget*>("BlujayScreenSharingPill");
+    auto* stop_button = window.findChild<QPushButton*>("BlujaySharingPillStop");
+    VERIFY(pill);
+    VERIFY(stop_button);
+
+    // Visible over the page while viewing another tab (even without ever opening the overlay).
+    EXPECT(QTest::qWaitFor([&] { return pill->isVisible(); }, 5000));
+    EXPECT_EQ(window.current_tab(), other_tab);
+
+    // Hides while the overlay is open (where the Desk row shows it) and reappears when closed.
+    overlay.open();
+    EXPECT(QTest::qWaitFor([&] { return !pill->isVisible(); }, 5000));
+    overlay.close();
+    EXPECT(QTest::qWaitFor([&] { return pill->isVisible(); }, 5000));
+
+    // Clicking the pill's label area while on another tab jumps straight to the sharing tab.
+    click(*pill, QPoint(28, pill->height() / 2));
+    EXPECT(QTest::qWaitFor([&] { return window.current_tab() == sharing_tab; }, 5000));
+    EXPECT(pill->isVisible());
+
+    // Clicking Stop ends screen sharing and hides the pill.
+    stop_button->click();
+    EXPECT(QTest::qWaitFor([&] { return sharing_tab->view().title() == "stopped"_utf16; }, 5000));
+    EXPECT(QTest::qWaitFor([&] { return !pill->isVisible(); }, 15000));
+}

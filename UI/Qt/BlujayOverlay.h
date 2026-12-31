@@ -55,6 +55,7 @@ struct ContextMenuRequest;
 
 namespace Ladybird {
 
+class BlujayScreenSharingPill;
 class BrowserWindow;
 class ExtensionPopover;
 struct BlujayBinding;
@@ -136,6 +137,7 @@ public:
     void did_detach_tab(Tab&);
     void did_replace_tab(Tab& old_tab, Tab& new_tab);
     void did_change_tab_url(Tab&);
+    void notify_sharing_state_changed();
     Tab* preferred_tab_after_closing(Tab const& closing_tab) const;
     Tab* find_hidden_desk_tab_for_viewport() const;
     bool is_untouched_blank_tab(Tab const*) const;
@@ -490,6 +492,8 @@ private:
     // The tabs that share a screen or window, of those that a Desk row stands for.
     Vector<Tab*> tabs_sharing_display_in_row(QListWidgetItem const&) const;
     void stop_sharing_display_in_row(QListWidgetItem const&);
+    Vector<Tab*> all_tabs_sharing_display() const;
+    void update_sharing_pill();
     bool is_dead_space_for_right_click(QPoint const& overlay_pos) const;
     struct TargetSession {
         WebView::IsPrivate is_private { WebView::IsPrivate::No };
@@ -754,6 +758,7 @@ private:
     OverlayRowDelegate* m_shelf_delegate { nullptr };
     KeycapHintBar* m_hint { nullptr };
     BlujayNewTabTip* m_new_tab_tip { nullptr };
+    BlujayScreenSharingPill* m_sharing_pill { nullptr };
 
     QVariantAnimation* m_shelf_layout_animation { nullptr };
     bool m_shelf_layout_initialized { false };

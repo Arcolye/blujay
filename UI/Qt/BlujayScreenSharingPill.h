@@ -47,10 +47,18 @@ protected:
     virtual void mouseReleaseEvent(QMouseEvent*) override;
     virtual void mouseMoveEvent(QMouseEvent*) override;
     virtual void leaveEvent(QEvent*) override;
+#if defined(AK_OS_MACOS)
+    virtual void hideEvent(QHideEvent*) override;
+    virtual void moveEvent(QMoveEvent*) override;
+    virtual void resizeEvent(QResizeEvent*) override;
+#endif
 
 private:
     QRect label_hit_rect() const;
     void relayout();
+#if defined(AK_OS_MACOS)
+    void update_appkit_chrome();
+#endif
 
     BrowserWindow& m_window;
     QPointer<Tab> m_attached_tab;

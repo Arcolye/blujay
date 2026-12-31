@@ -11,6 +11,7 @@
 #include <UI/Qt/WebContentView.h>
 
 #include <QFontMetrics>
+#include <QMargins>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPen>
@@ -171,8 +172,7 @@ void BlujayScreenSharingPill::show_over(Tab* current_tab)
     show();
     raise();
 #if defined(AK_OS_MACOS)
-    round_appkit_view_corners(*this, height() / 2.0, PILL_BORDER_COLOR);
-    m_appkit_shadow.install(*this);
+    update_appkit_chrome();
 #endif
 }
 
@@ -184,7 +184,45 @@ void BlujayScreenSharingPill::hide_pill()
         m_attached_tab->view().remove_floating_surface(*this);
     m_attached_tab = nullptr;
     hide();
+#if defined(AK_OS_MACOS)
+    m_appkit_shadow.hide();
+#endif
 }
+
+#if defined(AK_OS_MACOS)
+void BlujayScreenSharingPill::update_appkit_chrome()
+{
+    if (!isVisible()) {
+        m_appkit_shadow.hide();
+        return;
+    }
+    qreal radius = height() / 2.0;
+    round_appkit_view_corners(*this, radius, PILL_BORDER_COLOR);
+    static constexpr QMargins shadow_room { 20, 14, 20, 24 };
+    QColor shadow_color(0, 0, 0, 115);
+    m_appkit_shadow.follow(*this, shadow_room, radius, 10, 5, shadow_color, PILL_SURFACE_COLOR);
+}
+
+void BlujayScreenSharingPill::hideEvent(QHideEvent* event)
+{
+    QWidget::hideEvent(event);
+    m_appkit_shadow.hide();
+}
+
+void BlujayScreenSharingPill::moveEvent(QMoveEvent* event)
+{
+    QWidget::moveEvent(event);
+    if (isVisible())
+        update_appkit_chrome();
+}
+
+void BlujayScreenSharingPill::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    if (isVisible())
+        update_appkit_chrome();
+}
+#endif
 
 void BlujayScreenSharingPill::paintEvent(QPaintEvent*)
 {
